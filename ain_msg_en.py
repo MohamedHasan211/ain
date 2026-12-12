@@ -10,7 +10,59 @@ report always says how much is still untranslated instead of pretending.
 
 import re
 
+ARABIC = re.compile(r"[\u0600-\u06ff]")
+
+
 RULES = [
+    # --- brain setup (long download, progress lines)
+    (r"^عين: تنزيل العقل\. كله جوه (.+)، ومفيش أي حاجة بتتسطب على النظام\.$",
+     r"ain: downloading the brain. all of it inside \1, nothing is installed on the system."),
+    (r"^اللي هننزّله: (.+) \((.+)\)\.$", r"about to download: \1 (\2)."),
+    (r"^  الفاضي على (.+): (.+) من (.+)\.$", r"  free on \1: \2 of \3."),
+    (r"^  الفاضي في (.+) بعد التنزيل: (.+)\.$", r"  free in \1 after the download: \2."),
+    (r"^  (\S+\.gguf)  \((.+)\)  الترخيص: (.+)$", r"  \1  (\2)  license: \3"),
+    (r"^الموديل (.+) براميترز، والترخيص (.+) — مسموح للاستخدام الشخصي والتجاري بشرط ذكر الترخيص\.$",
+     r"the model has \1 parameters, license \2 - personal and commercial use allowed with attribution."),
+    (r"^  نزل (.+) في (.+)$", r"  downloaded \1 in \2"),
+    (r"^  بفك الضغط جوه (.+)$", r"  unpacking into \1"),
+    (r"^  بصمة الملف منشورة، وهتتأكد بعد التنزيل\.$",
+     "  the file's published hash will be checked after the download."),
+    (r"^(\d+)\) بنتأكد إنه بيشتغل فعلاً \(سؤال صغير، مش من الذاكرة\):$",
+     r"\1) checking that it really runs (a tiny question, not from memory):"),
+    (r"^  المشغّل شغال ورد على الاختبار\.$", "  the runner works and answered the test."),
+    (r"^خلص\. العقل جاهز: (.+) \+ (.+)\.$", r"Done. The brain is ready: \1 + \2."),
+    (r"^  `ain ask \"سؤالك\" --answer` هيجاوب من الذاكرة بمصادره\.$",
+     "  `ain ask \"your question\" --answer` answers from memory, with its sources."),
+    (r"^  `ain brain status` هيوريك الموديل وحجمه ورام الجهاز\.$",
+     "  `ain brain status` shows the model, its size and the machine's RAM."),
+    (r"^  \[محاولة (\d+)\] الكاتب فشل: (.+)$", r"  [attempt \1] the writer failed: \2"),
+    (r"^تشوف المحاولات والكود: ain skills show (.+) \| تمسحها: ain skills remove (.+)$",
+     r"see the attempts and the code: ain skills show \1 | remove it: ain skills remove \2"),
+    (r"^VERIFIED: (.+)$", r"VERIFIED: \1"),
+    # --- skills build (long command progress lines)
+    (r"^عين: محتاجة حاجة مش موجودة كأمر — هبنيها\.$",
+     "ain: this needs something I do not have as a command - building it."),
+    (r"^  الطلب: (.+)$", r"  request: \1"),
+    (r"^  هدوّر الأول في اللي اتعلمته، وبعدين أكتب الكود وأشغّله\.$",
+     "  first I look in what I already learned, then I write the code and run it."),
+    (r"^  \[بحث\] مفيش مصدر في الذاكرة عن الحاجة دي، فهكتب من اللي أعرفه\.$",
+     "  [search] nothing in memory about this, so I write it from what I know."),
+    (r"^  \[محاولة (\d+)\] (.+)$", r"  [attempt \1] \2"),
+    (r"^    كتبت (\d+) سطر في (.+)$", r"    wrote \1 lines in \2"),
+    (r"^    اشتغل\. النتيجة: (.+)$", r"    it ran. result: \1"),
+    (r"^    فشل: (.+)$", r"    failed: \1"),
+    (r"^  الرقم ده اتأكد على عيّنة أنا عملتها: (.+)$",
+     r"  that number was checked on fixtures I built: \1"),
+    (r"^النتيجة: (.+)$", r"result: \1"),
+    (r"^الكود اللي كتبته: (.+)$", r"the code I wrote: \1"),
+    (r"^شغّلها تاني: ain skills run (.+)$", r"run it again: ain skills run \1"),
+    (r"^تشوفها: ain skills show (.+) \| تمسحها: ain skills remove (.+)$",
+     r"see it: ain skills show \1 | remove it: ain skills remove \2"),
+    (r"^وقفت بعد (\d+) محاولات، والمهارة مسجلة باسم «(.+)» في (.+)\.$",
+     r"stopped after \1 attempts. the skill is saved as \"\2\" in \3."),
+    (r"^آخر خطأ: (.+)$", r"last error: \1"),
+    (r"^  (\d+) ملف أكبر من ([\d.]+) ميجا \(من (\d+) ملف\)\.$",
+     r"  \1 files larger than \2 MB (out of \3 files)."),
     (r"^  مفيش عقل متسطب\. `ain ask --answer` هيرجع للبحث العادي ويقولك كده\.$",
      "  no brain installed. `ain ask --answer` falls back to plain search and says so."),
     (r"^  رام الجهاز: (.+) \(فاضي (.+)\) — (\d+) معالج\.$",
@@ -266,6 +318,19 @@ _ORDERED = sorted(WORDS.items(), key=lambda kv: -len(kv[0]))
 
 
 WORDS = [
+    ("أول محاولة: كتبت من الموديل المحلي", "first try: written by the local model"),
+    ("السكربت قال إنه فشل: ", "the script said it failed: "),
+    ("سطر النتيجة مش JSON مفهوم", "its result line is not valid JSON"),
+    ("مفيش سطر نتيجة", "no result line"),
+    ("الموديل المحلي مش متسطّب", "the local model is not installed"),
+    ("المدخلات", "inputs"),
+    ("أول محاولة: الوصفة زي ما هي", "first try: the recipe as it is"),
+    ("غيّرت الطريقة: جرّبت نفس الوصفة بمُدخل مختلف (فولدر المستخدم)",
+     "changed the approach: same recipe on a different input (the user folder)"),
+    ("غيّرت حاجة واحدة: بسّطت الكود (من غير مشي في الفولدرات الفرعية)",
+     "changed one thing: simplified the code (no walking subfolders)"),
+    ("نفس الكود اللي كتبته قبل كده، شغّلته بمُدخل مختلف",
+     "the same code as before, run with a different input"),
     ("بايثون", "python"), ("فولدرين", "2 folders"), ("فولدرات", "folders"),
     ("فولدر", "folder"), ("ملفات", "files"), ("ملف", "file"),
     ("من أقل من دقيقة", "less than a minute"), ("ثانية", "s"), ("ثواني", "s"),
@@ -276,10 +341,13 @@ WORDS = [
 
 
 def _units(text):
+    text = text.lstrip("\ufeff")
     for ar, en in WORDS:
         text = text.replace(ar, en)
     for ar, en in _ORDERED:
         text = text.replace(ar, en)
+    text = re.sub(r"(\d+)\s*سطر", r"\1 lines", text)
+    text = re.sub(r"(\d+)\s*سطور", r"\1 lines", text)
     text = text.replace("،", ",")
     text = re.sub(r"لأ(?!ن)", "no", text)
     out = []
@@ -296,6 +364,7 @@ def normalize(text):
 
 def translate(line):
     """بيرجع النص الإنجليزي، أو None لو مفيش ترجمة للسطر ده."""
+    line = line.lstrip("\ufeff")
     for pattern, repl in COMPILED:
         if pattern.match(line):
             return _units(pattern.sub(repl, line))
@@ -305,4 +374,8 @@ def translate(line):
         for pattern, repl in COMPILED_ANY:
             if pattern.match(stripped):
                 return lead + _units(pattern.sub(repl, stripped))
-    return None
+    if not ARABIC.search(line):
+        return line
+    if ARABIC.search(_units(line)):
+        return None
+    return _units(line)
