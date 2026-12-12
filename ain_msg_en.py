@@ -11,6 +11,55 @@ report always says how much is still untranslated instead of pretending.
 import re
 
 RULES = [
+    (r"^  مفيش عقل متسطب\. `ain ask --answer` هيرجع للبحث العادي ويقولك كده\.$",
+     "  no brain installed. `ain ask --answer` falls back to plain search and says so."),
+    (r"^  رام الجهاز: (.+) \(فاضي (.+)\) — (\d+) معالج\.$",
+     r"  machine RAM: \1 (free \2) - \3 cores."),
+    (r"^  التركيب: ain brain setup  \(بينزّل مشغّل \+ موديل جوه (.+)\)$",
+     r"  to install: ain brain setup (downloads a runner + a model into \1)"),
+    (r"^  الووكر بالرست: (.+)  \((.+)\)$", r"  rust walker: \1 (\2)"),
+    (r"^  آخر فهرسة مشت بـ: (.+)$", r"  last index ran with: \1"),
+    (r"^لقيت (\d+) ملفات في فهرسة (.+)\.$", r"Found \1 files in the index of \2."),
+    (r"^لقيت ملف واحد في فهرسة (.+)\.$", r"Found 1 file in the index of \1."),
+    (r"^مفيش أي ملف في المسارات المفهرسة فيه: (.+)$", r"No file under the indexed roots contains: \1"),
+    (r"^جرّب كلمة أقصر، أو زوّد مسار: (.+)$", r"Try a shorter word, or add a root: \1"),
+    (r"^  اللي اتفهرس آخر مرة: (.+)$", r"  indexed last time: \1"),
+    (r"^  آخر فهرسة: (.+) \((.+)، خدت (.+)\)$", r"  last index: \1 (\2, took \3)"),
+    (r"^  فيه فهرسة قديمة محفوظة من (.+)، فـ`ain changes` شغال\.$",
+     r"  an older index from \1 is saved, so `ain changes` works."),
+    (r"^  حجم بيانات الأداة نفسها: (.+)$", r"  the tool's own data size: \1"),
+    (r"^  حد البصمة: (.+)$", r"  fingerprint limit: \1"),
+    (r"^  شفت (\d+) ملفات في (.+)\.$", r"  saw \1 files in \2."),
+    (r"^  الفهرسة اللي قبلها محفوظة، و`ain changes` بيقارن بيها\.$",
+     "  the previous index is saved, and `ain changes` compares against it."),
+    (r"^  اللي مقدرتش أقراه: ولا فولدر$", "  could not read: none"),
+    (r"^  فيه فهرسة قديمة محفوظة من (.+)\.$", r"  an older index from \1 is saved."),
+    # --- status
+    (r"^عين — الحالة$", "ain - status"),
+    (r"^  البيانات: (.+)$", r"  data: \1"),
+    (r"^  الإعدادات: (.+)$", r"  config: \1"),
+    (r"^  المسارات في الإعدادات: (.+)$", r"  roots in the config: \1"),
+    (r"^  الذاكرة: (\d+) مستند \((\d+) صفحات، (\d+) ملفات\)، (.+) حرف، (.+) على القرص\.$",
+     r"  memory: \1 documents (\2 pages, \3 files), \4 chars, \5 on disk."),
+    (r"^  آخر فهرسة: مفيش\. شغّل: ain index$", "  last index: none. Run: ain index"),
+    (r"^  الملفات: (.+)$", r"  files: \1"),
+    (r"^  الحجم: (.+)$", r"  size: \1"),
+    (r"^  الفولدرات المقروءة: (.+)$", r"  folders read: \1"),
+    (r"^  اللي مقدرتش أقراه: (.+)$", r"  could not read: \1"),
+
+    # --- index
+    (r"^عين بيفهرس دلوقت\. قراءة بس\.$", "ain is indexing. Read only."),
+    (r"^  المسارات: (.+)$", r"  roots: \1"),
+    (r"^  البصمة بتتحسب للملفات لحد (.+) بس، والباقي بالاسم والحجم والتاريخ\.$",
+     r"  fingerprints are computed for files up to \1 only; the rest by name, size and date."),
+    (r"^خلصت في (.+)\.$", r"Finished in \1."),
+    (r"^  المسار: بايثون\.$", "  walker: python."),
+    (r"^  شفت (\d+) ملفات في (\d+) فولدرين\.$", r"  saw \1 files in \2 folders."),
+    (r"^  الحجم الكلي: (.+)\.$", r"  total size: \1."),
+    (r"^  البصمة اتحسبت لكل الملفات\.$", "  fingerprints computed for every file."),
+    (r"^  استثنيت (\d+) فولدرات بالاسم.*$", r"  skipped \1 folders by name."),
+    (r"^  كل فولدر في المسارات دي اتقرا من غير مشاكل\.$", "  every folder under those roots was read without problems."),
+    (r"^  دي أول فهرسة، فمفيش حاجة تتقارن بيها لسه\.$", "  this is the first index, so there is nothing to compare with yet."),
     # --- the shared footer
     (r"^الأداة دي بتقرا بس:.*$",
      "This tool only reads: it does not delete, move or change any file outside its own data folder."),
@@ -49,7 +98,6 @@ RULES = [
     (r"^  (.+): ([0-9]+) ملفات، (.+) \(([0-9]+)%\)$", r"  \1: \2 files, \3 (\4%)"),
     (r"^  (.+): ملف واحد، (.+) \(([0-9]+)%\)$", r"  \1: one file, \2 (\3%)"),
     (r"^أكبر ([0-9]+) حاجات:$", r"Biggest \1 items:"),
-    (r"^  (.+)  (.+)$", r"  \1  \2"),
     (r"^متكرر: مفيش ملفين متطابقين بالبصمة في الفولدر ده\.$",
      "Duplicates: no two files in this folder have the same fingerprint."),
     (r"^متكرر: (.+)$", r"Duplicates: \1"),
@@ -172,6 +220,7 @@ RULES = [
     (r"^1\) المشغّل:$", "1) the runner:"),
     (r"^2\) الموديل:$", "2) the model:"),
     (r"^العقل جاهز\.$", "The brain is ready."),
+
     (r"^لأ$", "no"),
     (r"^أيوه$", "yes"),
     (r"^شغال$", "running"),
@@ -216,7 +265,19 @@ WORDS = {
 _ORDERED = sorted(WORDS.items(), key=lambda kv: -len(kv[0]))
 
 
+WORDS = [
+    ("بايثون", "python"), ("فولدرين", "2 folders"), ("فولدرات", "folders"),
+    ("فولدر", "folder"), ("ملفات", "files"), ("ملف", "file"),
+    ("من أقل من دقيقة", "less than a minute"), ("ثانية", "s"), ("ثواني", "s"),
+    ("دقيقة", "min"), ("دقايق", "min"), ("ساعة", "hour"), ("ساعات", "hours"),
+    ("يوم", "day"), ("أيام", "days"), ("أسبوع", "week"), ("شهر", "month"),
+    ("سنة", "year"), ("مفيش", "none"), ("صفحة", "page"), ("صفحات", "pages"),
+]
+
+
 def _units(text):
+    for ar, en in WORDS:
+        text = text.replace(ar, en)
     for ar, en in _ORDERED:
         text = text.replace(ar, en)
     text = text.replace("،", ",")
