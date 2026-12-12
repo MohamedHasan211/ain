@@ -14,6 +14,7 @@ import time
 import zlib
 
 from ain_core import (
+    open_out,
     HOME, READONLY_NOTE, say, human, files_word, dt, elapsed_word,
     guard_write, write_json, read_json,
 )
@@ -144,10 +145,10 @@ def cmd_pack(args):
     base = args.out or os.path.join(PACK_DIR, "memory-%s.ainpack" % stamp)
     dict_path = base + ".dict.json"
     guard_write(base)
-    with open(base, "wb") as f:
+    with open_out(base, "wb") as f:
         f.write(packed)
     dict_bytes = json.dumps({"version": 1, "words": words}, ensure_ascii=False).encode("utf-8")
-    with open(dict_path, "wb") as f:
+    with open_out(dict_path, "wb") as f:
         f.write(dict_bytes)
     took = time.time() - started
 
@@ -203,7 +204,7 @@ def cmd_unpack(args):
         data = text.encode("utf-8")
         digest = sha256_bytes(data)
         path = os.path.join(target, meta["name"])
-        with open(path, "wb") as f:
+        with open_out(path, "wb") as f:
             f.write(data)
         if digest == meta["sha256"] and len(data) == meta["size"]:
             ok += 1
