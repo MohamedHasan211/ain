@@ -24,7 +24,19 @@ from ain_core import (
     guard_write, write_json, read_json, norm_ar,
 )
 
-MEM_DIR = os.path.join(HOME, "memory")
+def _mem_root():
+    """مكان الذاكرة: من الإعدادات لو المستخدم اختار مكان، وإلا جوه .ain."""
+    try:
+        cfg = read_json(os.path.join(HOME, "config.json"), {}) or {}
+        chosen = (cfg.get("paths") or {}).get("memory")
+        if chosen:
+            return os.path.expanduser(chosen)
+    except Exception:
+        pass
+    return os.path.join(HOME, "memory")
+
+
+MEM_DIR = _mem_root()
 PAGES_DIR = os.path.join(MEM_DIR, "pages")
 INDEX_PATH = os.path.join(MEM_DIR, "index.jsonl")
 QUEUE_PATH = os.path.join(MEM_DIR, "queue.json")
@@ -80,7 +92,7 @@ def save_doc(kind, source, title, text, extra=None):
         "at_text": time.strftime("%Y-%m-%d %H:%M:%S"),
         "chars": len(text),
         "lines": text.count("\n") + 1,
-        "file": os.path.relpath(path, HOME),
+        "file": os.path.relpath(path, MEM_DIR),
     }
     if extra:
         entry.update(extra)
@@ -144,12 +156,18 @@ def compact_index():
 
 
 def read_doc_text(entry):
-    path = os.path.join(HOME, entry["file"])
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
-    except OSError:
-        return None
+    """بيرجع نص المستند. بيحاول مكانه المسجل، وبعدين جنب الفهرس الحالي."""
+    recorded = entry.get("file") or ""
+    candidates = [os.path.join(MEM_DIR, recorded),
+                  os.path.join(HOME, recorded),
+                  os.path.join(PAGES_DIR, os.path.basename(recorded))]
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            continue
+    return None
 
 
 def memory_stats():
