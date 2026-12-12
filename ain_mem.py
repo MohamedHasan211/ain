@@ -871,6 +871,7 @@ def cmd_read(args):
                 browser_fetched += 1
             crawl_log("page", host=host, url=url, method=method_used,
                       status=status, bytes=len(data), seconds=round(took, 2))
+            ctype = ctype or ""
             if "html" not in ctype.lower() and "text/" not in ctype.lower():
                 queue["failed"][url] = "مش نص (%s)" % (ctype.split(";")[0] or "نوع مش معروف")
                 say("  اتخطى (مش نص): %s" % url)
