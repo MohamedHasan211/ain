@@ -1,0 +1,745 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""عين (ain) - اللي صاحي طول ما الجهاز شغال.
+
+عملية واحدة بتشتغل في الخلفية وهي مفتوحة:
+- بتقرا عنوان النافذة اللي إنت شغال فيها، ونصها عن طريق UI Automation.
+- بتسمع الكلام، بتفرّغه على الجهاز (whisper.cpp)، وبتكتب النص.
+- بتكتب كل حاجة في لوج بالتاريخ والوقت، فتقدر تسأل: «كنت بعمل ايه الساعة ٤؟»
+
+كله على الجهاز: مفيش أي حاجة بتطلع بره.
+ما بيمسحش، وما بينقلش، وما بيفتح ملفاتك، وما بيلمس أي حساب، وما بيصرفش فلوس.
+بيتوقف بأمر واحد: ain live stop
+"""
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+
+from ain_core import (
+    VERSION,
+    HOME,
+    human,
+    files_word,
+    dirs_word,
+    elapsed_word,
+    dt,
+    ago,
+    say,
+    read_json,
+    write_json,
+    guard_write,
+)
+
+LIVE_DIR = os.path.join(HOME, "live")
+STATE_PATH = os.path.join(LIVE_DIR, "state.json")
+PID_PATH = os.path.join(LIVE_DIR, "live.pid")
+COST_PATH = os.path.join(LIVE_DIR, "cost.json")
+LOCK_PORT = 47831  # قفل بسيط: لو البورت ده مشغول، يبقى العملية شغالة
+
+DEFAULTS = {
+    "window_secs": 5,        # كل قد إيه يقرا عنوان النافذة
+    "uia_secs": 20,          # كل قد إيه يقرا نص النافذة (أغلى)
+    "audio": True,           # يسمع ويفرّغ
+    "audio_chunk_secs": 30,  # طول قطعة التسجيل
+    "keep_days": 30,         # بعد كده اللوج اليومي بيتقفل ومش بيتلمس
+    "log_cap_mb": 200,       # لو اليوم وصل لكده، بيوقف الصوت ويقول
+    "whisper_model": "ggml-base.bin",
+}
+
+NOTE_LIVE = ("كل حاجة على الجهاز: مفيش أي حاجة بتطلع منه. "
+             "ما بيمسحش، وما بينقلش، وما بيلمس أي حساب، وما بيصرفش فلوس. "
+             "بيتوقف بـ: ain live stop")
+
+
+# ------------------------------------------------------------------ paths
+def live_dir():
+    os.makedirs(LIVE_DIR, exist_ok=True)
+    return LIVE_DIR
+
+
+def log_path(day=None):
+    day = day or datetime.now().strftime("%Y-%m-%d")
+    return os.path.join(live_dir(), "log-%s.jsonl" % day)
+
+
+def load_state():
+    st = read_json(STATE_PATH, {}) or {}
+    for key, value in DEFAULTS.items():
+        st.setdefault(key, value)
+    return st
+
+
+def save_state(st):
+    write_json(STATE_PATH, st)
+
+
+def append(event):
+    guard_write(log_path())
+    event.setdefault("t", time.time())
+    event.setdefault("at", datetime.fromtimestamp(event["t"]).strftime("%H:%M:%S"))
+    with open(log_path(), "a", encoding="utf-8") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+        f.flush()
+
+
+def read_day(day=None):
+    path = log_path(day)
+    rows = []
+    if not os.path.isfile(path):
+        return rows
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                continue
+    return rows
+
+
+# ------------------------------------------------------------------ lock
+def is_running():
+    try:
+        s = socket.socket()
+        s.settimeout(1)
+        s.connect(("127.0.0.1", LOCK_PORT))
+        s.close()
+        return True
+    except Exception:
+        return False
+
+
+def acquire_lock():
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("127.0.0.1", LOCK_PORT))
+        s.listen(1)
+    except OSError:
+        return None
+    return s
+
+
+# ------------------------------------------------------------------ window (cheap)
+def window_now():
+    """عنوان النافذة والبرنامج. على ويندوز بس، ومن غير أي مكتبة."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    length = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    title = buf.value.strip()
+
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    exe = ""
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if handle:
+        try:
+            size = wintypes.DWORD(1024)
+            path_buf = ctypes.create_unicode_buffer(1024)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, path_buf, ctypes.byref(size)):
+                exe = os.path.basename(path_buf.value)
+        finally:
+            kernel32.CloseHandle(handle)
+    return {"title": title, "exe": exe, "pid": int(pid.value)}
+
+
+# ------------------------------------------------------------------ UIA text (via powershell, one long-lived process)
+UIA_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$prev = ''
+while ($true) {
+  try {
+    $el = [System.Windows.Automation.AutomationElement]::FocusedElement
+    $walk = $el
+    $name = ''
+    for ($i = 0; $i -lt 6 -and $walk -ne $null; $i++) {
+      if ($walk.Current.Name) { $name = $walk.Current.Name; break }
+      $walk = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($walk)
+    }
+    $text = ''
+    try {
+      $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+      $doc = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+      if ($doc -ne $null) {
+        $tp = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+        if ($tp -ne $null) { $text = $tp.DocumentRange.GetText(1200) }
+      }
+    } catch { }
+    $line = @{ name = $name; type = $el.Current.ControlType.ProgrammaticName; text = $text } | ConvertTo-Json -Compress
+    if ($line -ne $prev) { Write-Output $line; [Console]::Out.Flush(); $prev = $line }
+  } catch {
+    Write-Output (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress); [Console]::Out.Flush()
+  }
+  Start-Sleep -Milliseconds 1500
+}
+"""
+
+
+class UiaReader:
+    """بيقرا نص النافذة من ويندوز عن طريق PowerShell واحد شغال طول الوقت."""
+
+    def __init__(self):
+        self.proc = None
+        self.error = None
+
+    def start(self):
+        if os.name != "nt":
+            self.error = "UI Automation على ويندوز بس"
+            return False
+        try:
+            self.proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", UIA_SCRIPT],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace", bufsize=1)
+            return True
+        except Exception as exc:
+            self.error = str(exc)
+            return False
+
+    def read(self):
+        if not self.proc or self.proc.poll() is not None:
+            return None
+        # قراءة غير حاجزة: لو مفيش سطر جاهز، بنرجع فاضي
+        try:
+            import select
+            ready, _, _ = select.select([self.proc.stdout], [], [], 0)
+            if not ready:
+                return None
+            line = self.proc.stdout.readline()
+            if not line:
+                return None
+            return json.loads(line)
+        except Exception:
+            return None
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=5)
+            except Exception:
+                self.proc.kill()
+
+
+# ------------------------------------------------------------------ audio
+def whisper_binary():
+    import ain_brain
+    root = os.path.join(ain_brain.brain_dir(), "whisper")
+    for base, _dirs, files in os.walk(root):
+        for name in files:
+            if name in ("whisper-cli.exe", "main.exe", "whisper-cli", "main"):
+                return os.path.join(base, name)
+    return None
+
+
+def whisper_model():
+    import ain_brain
+    return os.path.join(ain_brain.brain_dir(), "whisper", DEFAULTS["whisper_model"])
+
+
+RECORD_SCRIPT = r"""
+param([string]$Out, [int]$Seconds = 30)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+public class Rec {
+  [DllImport("winmm.dll")] public static extern int waveInGetNumDevs();
+  [DllImport("winmm.dll")] public static extern int waveInOpen(out IntPtr h, int id, ref WAVEFORMATEX f, IntPtr cb, IntPtr inst, int flags);
+  [DllImport("winmm.dll")] public static extern int waveInPrepareHeader(IntPtr h, IntPtr hdr, int size);
+  [DllImport("winmm.dll")] public static extern int waveInAddBuffer(IntPtr h, IntPtr hdr, int size);
+  [DllImport("winmm.dll")] public static extern int waveInStart(IntPtr h);
+  [DllImport("winmm.dll")] public static extern int waveInStop(IntPtr h);
+  [DllImport("winmm.dll")] public static extern int waveInClose(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] public struct WAVEFORMATEX { public ushort wFormatTag, nChannels; public uint nSamplesPerSec, nAvgBytesPerSec; public ushort nBlockAlign, wBitsPerSample, cbSize; }
+  public static void Record(string path, int seconds) {
+    var fmt = new WAVEFORMATEX(); fmt.wFormatTag = 1; fmt.nChannels = 1; fmt.nSamplesPerSec = 16000; fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = (ushort)(fmt.nChannels * fmt.wBitsPerSample / 8); fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+    IntPtr h;
+    if (waveInOpen(out h, 0, ref fmt, IntPtr.Zero, IntPtr.Zero, 0) != 0) throw new Exception("no microphone");
+    int total = fmt.nSamplesPerSec * seconds * fmt.nBlockAlign;
+    IntPtr buf = Marshal.AllocHGlobal(total);
+    byte[] hdr = new byte[64];
+    GCHandle g = GCHandle.Alloc(hdr, GCHandleType.Pinned);
+    Marshal.WriteInt32(g.AddrOfPinnedObject(), 0, 0); Marshal.WriteInt32(g.AddrOfPinnedObject(), 4, 0);
+    Marshal.WriteInt32(g.AddrOfPinnedObject(), 8, buf.ToInt32()); Marshal.WriteInt32(g.AddrOfPinnedObject(), 12, total);
+    waveInPrepareHeader(h, g.AddrOfPinnedObject(), 64);
+    waveInAddBuffer(h, g.AddrOfPinnedObject(), 64);
+    waveInStart(h);
+    System.Threading.Thread.Sleep(seconds * 1000);
+    waveInStop(h); waveInClose(h);
+    byte[] data = new byte[total]; Marshal.Copy(buf, data, 0, total);
+    using (var fs = new FileStream(path, FileMode.Create)) {
+      var w = new BinaryWriter(fs);
+      w.Write(new char[]{'R','I','F','F'}); w.Write(36 + total); w.Write(new char[]{'W','A','V','E'});
+      w.Write(new char[]{'f','m','t',' '}); w.Write(16); w.Write(fmt.wFormatTag); w.Write(fmt.nChannels);
+      w.Write(fmt.nSamplesPerSec); w.Write(fmt.nAvgBytesPerSec); w.Write(fmt.nBlockAlign); w.Write(fmt.wBitsPerSample);
+      w.Write(new char[]{'d','a','t','a'}); w.Write(total); w.Write(data);
+    }
+  }
+}
+"@
+[Rec]::Record($Out, $Seconds)
+"""
+
+
+class AudioTap:
+    """بيسجّل قطع قصيرة ويفرّغها على الجهاز. لو مفيش مايك أو مشغّل، بيقول وبيقف."""
+
+    def __init__(self, chunk_secs):
+        self.chunk_secs = chunk_secs
+        self.error = None
+        self.ok = False
+
+    def check(self):
+        if os.name != "nt":
+            self.error = "التسجيل على ويندوز بس"
+            return False
+        if not whisper_binary():
+            self.error = "مشغّل whisper مش متسطّب (شغّل: ain live setup)"
+            return False
+        if not os.path.isfile(whisper_model()):
+            self.error = "موديل whisper مش متسطّب (شغّل: ain live setup)"
+            return False
+        self.ok = True
+        return True
+
+    def chunk(self):
+        wav = os.path.join(live_dir(), "chunk.wav")
+        try:
+            res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                  RECORD_SCRIPT, "-Out", wav, "-Seconds", str(self.chunk_secs)],
+                                 capture_output=True, timeout=self.chunk_secs + 30)
+            if res.returncode != 0 or not os.path.isfile(wav):
+                return None, (res.stderr or b"").decode("utf-8", "replace")[:200]
+        except Exception as exc:
+            return None, str(exc)
+        binary = whisper_binary()
+        model = whisper_model()
+        try:
+            out = subprocess.run([binary, "-m", model, "-f", wav, "-l", "ar", "-nt", "--no-prints"],
+                                 capture_output=True, text=True, timeout=600)
+        except Exception as exc:
+            return None, str(exc)
+        text = " ".join(line.strip() for line in (out.stdout or "").splitlines() if line.strip())
+        try:
+            os.remove(wav)
+        except OSError:
+            pass
+        return text, None
+
+
+# ------------------------------------------------------------------ the loop
+def run_loop(args):
+    st = load_state()
+    lock = acquire_lock()
+    if lock is None:
+        say("عين شغال خلاص (في عملية تانية). مش هشغّل نسخة كمان.")
+        return 2
+    with open(PID_PATH, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+    append({"kind": "start", "version": VERSION, "pid": os.getpid(),
+            "window_secs": st["window_secs"], "uia_secs": st["uia_secs"],
+            "audio": st["audio"]})
+    say("عين صاحي. بيسجّل من دلوقت في: %s" % log_path())
+    say("  البص على النافذة كل %d ثانية، ونصها كل %d ثانية." % (st["window_secs"], st["uia_secs"]))
+    uia = UiaReader()
+    uia_ok = uia.start()
+    if not uia_ok:
+        append({"kind": "note", "what": "uia_unavailable", "why": uia.error})
+        say("  نص النافذة مش متاح (%s). هسجّل العنوان والبرنامج بس." % uia.error)
+    audio = AudioTap(st["audio_chunk_secs"])
+    audio_ok = st["audio"] and audio.check()
+    if st["audio"] and not audio_ok:
+        append({"kind": "note", "what": "audio_unavailable", "why": audio.error})
+        say("  الصوت مش متاح (%s)." % audio.error)
+
+    last_window = None
+    last_uia = 0.0
+    last_audio = 0.0
+    last_seen = 0.0
+    started = time.time()
+    try:
+        while True:
+            now = time.time()
+            if args.seconds and now - started >= args.seconds:
+                break
+            if now - last_seen >= st["window_secs"]:
+                last_seen = now
+                info = window_now()
+                if info:
+                    if not last_window or info["title"] != last_window["title"]:
+                        append({"kind": "window", "title": info["title"], "exe": info["exe"]})
+                        last_window = info
+                        if uia_ok:
+                            last_uia = 0.0  # نافذة جديدة: اقرا نصها فورًا
+            if uia_ok and now - last_uia >= st["uia_secs"]:
+                last_uia = now
+                data = uia.read()
+                if data and data.get("text"):
+                    append({"kind": "text", "name": data.get("name", ""),
+                            "type": (data.get("type") or "").split(".")[-1],
+                            "text": data["text"][:800]})
+                elif data and data.get("error"):
+                    append({"kind": "note", "what": "uia_error", "why": str(data["error"])[:200]})
+            if audio_ok and now - last_audio >= st["audio_chunk_secs"]:
+                last_audio = now
+                text, err = audio.chunk()
+                if err:
+                    append({"kind": "note", "what": "audio_error", "why": err[:200]})
+                    audio_ok = False
+                elif text:
+                    append({"kind": "speech", "text": text[:1200], "secs": st["audio_chunk_secs"]})
+            size = os.path.getsize(log_path()) if os.path.isfile(log_path()) else 0
+            if size > st["log_cap_mb"] * 1024 * 1024 and audio_ok:
+                audio_ok = False
+                append({"kind": "note", "what": "audio_stopped",
+                        "why": "لوج اليوم وصل %s، فوقفت الصوت ومكمل بالباقي" % human(size)})
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        uia.stop()
+        append({"kind": "stop", "seconds": round(time.time() - started, 1)})
+        say("عين وقف.")
+        lock.close()
+        try:
+            os.remove(PID_PATH)
+        except OSError:
+            pass
+    return 0
+
+
+# ------------------------------------------------------------------ commands
+def cmd_live_start(args):
+    if is_running():
+        say("عين شغال خلاص.")
+        return 0
+    if os.name == "nt" and not args.foreground:
+        here = os.path.dirname(os.path.abspath(__file__))
+        cmd = os.path.join(here, "ain.cmd")
+        subprocess.Popen(["cmd.exe", "/c", "start", "/min", cmd, "live", "loop"],
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+        time.sleep(3)
+        say("عين اشتغل في الخلفية." if is_running() else "مقدرتش أتأكد إنه اشتغل. جرّب: ain live status")
+        say(NOTE_LIVE)
+        return 0
+    say("بشغّله في المقدمة. Ctrl-C بيوقفه.")
+    return run_loop(args)
+
+
+def cmd_live_stop(args):
+    if not is_running():
+        say("عين مش شغال أصلاً.")
+        return 0
+    pid = None
+    try:
+        with open(PID_PATH, "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+    except Exception:
+        pass
+    if pid:
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+            else:
+                os.kill(pid, signal.SIGTERM)
+        except Exception as exc:
+            say("مقدرتش أوقفه (pid %s): %s" % (pid, exc))
+            return 2
+    time.sleep(1.5)
+    say("عين وقف." if not is_running() else "لسه شغال — جرّب تاني أو اقفل العملية من Task Manager.")
+    return 0
+
+
+def cmd_live_status(args):
+    st = load_state()
+    running = is_running()
+    say("عين: الحالة")
+    say("  شغال دلوقت: %s" % ("أيوه" if running else "لأ"))
+    rows = read_day()
+    if rows:
+        say("  النهاردة: %d سطر مسجل" % len(rows))
+        for kind in ("window", "text", "speech"):
+            n = sum(1 for r in rows if r.get("kind") == kind)
+            say("    %s: %d" % (kind, n))
+        last = rows[-1]
+        say("  آخر سطر: %s (%s)" % (last.get("at"), last.get("kind")))
+    else:
+        say("  النهاردة: مفيش أي سطر")
+    size = os.path.getsize(log_path()) if os.path.isfile(log_path()) else 0
+    say("  حجم لوج النهاردة: %s" % human(size))
+    say("  البص على النافذة كل %d ثانية، النص كل %d ثانية، الصوت %s."
+        % (st["window_secs"], st["uia_secs"], "شغال" if st["audio"] else "مقفول"))
+    say("  أوامر: ain live stop / ain live day / ain live cost")
+    say(NOTE_LIVE)
+    return 0
+
+
+def cmd_live_day(args):
+    when = args.time
+    today = datetime.now()
+    if when:
+        try:
+            hh, mm = [int(x) for x in when.split(":")]
+        except Exception:
+            say("اكتب الوقت بالشكل ده: ain live day 16:00")
+            return 2
+        target = today.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    else:
+        target = today
+    rows = read_day()
+    say("عين: يومك")
+    if not rows:
+        say("  مفيش أي حاجة مسجلة النهاردة. لو المفروض يسجّل: ain live status")
+        say(NOTE_LIVE)
+        return 0
+    if when:
+        lo = target - timedelta(minutes=10)
+        hi = target + timedelta(minutes=10)
+        window = [r for r in rows if lo.timestamp() <= r.get("t", 0) <= hi.timestamp()]
+        say("  حوالين %s:" % when)
+    else:
+        window = rows
+        say("  النهاردة كلها:")
+    if not window:
+        say("  مفيش أي حاجة مسجلة في الوقت ده.")
+        say(NOTE_LIVE)
+        return 0
+    apps = {}
+    for row in window:
+        if row.get("kind") == "window":
+            key = row.get("exe") or "؟"
+            apps.setdefault(key, []).append(row)
+    if apps:
+        say("  البرامج اللي كنت فيها:")
+        for exe, items in sorted(apps.items(), key=lambda kv: -len(kv[1]))[:6]:
+            titles = []
+            for item in items:
+                title = (item.get("title") or "").strip()
+                if title and title not in titles:
+                    titles.append(title)
+            say("    %s — %d مرة، آخر عنوان: %s" % (exe, len(items), (titles[-1] if titles else "؟")[:70]))
+    speech = [r for r in window if r.get("kind") == "speech"]
+    if speech:
+        say("  الكلام اللي اتسمع:")
+        for row in speech[:8]:
+            say("    %s  %s" % (row.get("at"), (row.get("text") or "")[:160]))
+    texts = [r for r in window if r.get("kind") == "text"]
+    if texts:
+        say("  نص من النافذة (آخر ٣):")
+        for row in texts[-3:]:
+            snippet = " ".join((row.get("text") or "").split())[:150]
+            if snippet:
+                say("    %s  %s" % (row.get("at"), snippet))
+    say("  اللوج: %s" % log_path())
+    say(NOTE_LIVE)
+    return 0
+
+
+def _self_cpu():
+    """وقت المعالج بتاع العملية دي، بالثواني."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("lo", wintypes.DWORD), ("hi", wintypes.DWORD)]
+        create, exit_, kernel, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+        handle = k32.GetCurrentProcess()
+        if not k32.GetProcessTimes(handle, ctypes.byref(create), ctypes.byref(exit_),
+                                   ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+        def secs(ft):
+            return (ft.hi << 32 | ft.lo) / 1e7
+        return secs(kernel) + secs(user)
+    try:
+        with open("/proc/self/stat", "r") as f:
+            parts = f.read().split()
+        return (int(parts[13]) + int(parts[14])) / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return None
+
+
+def _self_rss_mb():
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+        psapi = ctypes.WinDLL("psapi")
+        counters = PROCESS_MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(counters)
+        if psapi.GetProcessMemoryInfo(ctypes.windll.kernel32.GetCurrentProcess(),
+                                      ctypes.byref(counters), counters.cb):
+            return counters.WorkingSetSize / (1024 * 1024)
+        return None
+    try:
+        with open("/proc/self/statm", "r") as f:
+            pages = int(f.read().split()[1])
+        return pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
+    except Exception:
+        return None
+
+
+def cmd_live_cost(args):
+    seconds = args.seconds or 60
+    st = load_state()
+    say("عين: تكلفته")
+    say("  بجرب العملية نفسها %d ثانية وأقيس." % seconds)
+    cpu0 = _self_cpu()
+    started = time.time()
+    ticks = 0
+    while time.time() - started < seconds:
+        window_now()
+        time.sleep(max(0.2, st["window_secs"] / 2.0))
+        ticks += 1
+    elapsed = time.time() - started
+    cpu1 = _self_cpu()
+    rss = _self_rss_mb()
+    rows = read_day()
+    size = os.path.getsize(log_path()) if os.path.isfile(log_path()) else 0
+    if cpu0 is not None and cpu1 is not None:
+        used = cpu1 - cpu0
+        say("  المعالج: %.2f%% (%.2f ثانية معالج في %.1f ثانية، %d قراية نافذة)."
+            % (100.0 * used / elapsed, used, elapsed, ticks))
+    else:
+        say("  المعالج: مقدرتش أقيسه على النظام ده.")
+    say("  الذاكرة: %s" % (("%.0f ميجا" % rss) if rss else "؟"))
+    if rows:
+        per_line = size / len(rows)
+        say("  اللوج: %d سطر = %s، يعني حوالي %s للسطر." % (len(rows), human(size), human(int(per_line))))
+        # تقدير حقيقي من معدل الكتابة الفعلي
+        span = max(1.0, (rows[-1].get("t", 0) - rows[0].get("t", 0)))
+        rate = size / span
+        say("  بمعدل النهاردة: حوالي %s في اليوم لو الجهاز شغال ٨ ساعات، و%s في ٢٤ ساعة."
+            % (human(int(rate * 8 * 3600)), human(int(rate * 24 * 3600))))
+    else:
+        say("  اللوج: مفيش سطور لسه، فمفيش معدل أتكلم عليه.")
+    say("  الصوت: لو شغال، بياخد قطعة %d ثانية ويفرّغها على الجهاز." % st["audio_chunk_secs"])
+    if os.name != "nt":
+        say("  تنبيه: على غير ويندوز قراية النافذة بترجع فاضي فورًا، فرقم المعالج ده مش")
+        say("  تمثيل للي هيحصل على ويندوز. شغّل الأمر على جهازك عشان الرقم الحقيقي.")
+    say("  ملاحظة: الأرقام دي من الجهاز اللي شغّلت عليه الأمر.")
+    say(NOTE_LIVE)
+    return 0
+
+
+def cmd_live_install(args):
+    if os.name != "nt":
+        say("البدء مع الويندوز على ويندوز بس.")
+        return 2
+    import winreg
+    here = os.path.dirname(os.path.abspath(__file__))
+    cmd = os.path.join(here, "ain.cmd")
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    value = '"%s" live start' % cmd
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "ain-live", 0, winreg.REG_SZ, value)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ) as key:
+        back, _ = winreg.QueryValueEx(key, "ain-live")
+    if back != value:
+        say("اتكتب بس مش رجع زي ما هو. مش هكمل.")
+        return 2
+    say("عين هيقوم لوحده مع الويندوز من المرة الجاية.")
+    say("  وبيشتغل دلوقت كمان.")
+    return cmd_live_start(args)
+
+
+def cmd_live_uninstall(args):
+    if os.name != "nt":
+        say("مفيش حاجة متسجلة على النظام ده.")
+        return 2
+    import winreg
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    removed = False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, "ain-live")
+            removed = True
+    except FileNotFoundError:
+        pass
+    say("البدء مع الويندوز: %s" % ("اتشال" if removed else "ما كانش متسجل"))
+    return cmd_live_stop(args)
+
+
+def add_subcommands(sub):
+    p = sub.add_parser("live", help="اللي صاحي طول ما الجهاز شغال: نافذتك وكلامك في لوج")
+    dsub = p.add_subparsers(dest="action")
+
+    q = dsub.add_parser("start", help="يشغّله في الخلفية")
+    q.add_argument("--foreground", action="store_true", help="خليه في المقدمة (للتجربة)")
+    q.add_argument("--seconds", type=int, default=0)
+    q.set_defaults(func=cmd_live_start)
+
+    q = dsub.add_parser("loop", help="الحلقة نفسها (اللي المهمة بتشغّلها)")
+    q.add_argument("--seconds", type=int, default=0)
+    q.set_defaults(func=run_loop)
+
+    q = dsub.add_parser("stop", help="يقفله — أمر واحد")
+    q.set_defaults(func=cmd_live_stop)
+
+    q = dsub.add_parser("status", help="شغال ولا لأ، واللي اتسجل النهاردة")
+    q.set_defaults(func=cmd_live_status)
+
+    q = dsub.add_parser("day", help="كنت بعمل ايه الساعة كذا")
+    q.add_argument("time", nargs="?", default=None, help="مثال: 16:00")
+    q.set_defaults(func=cmd_live_day)
+
+    q = dsub.add_parser("cost", help="يقيس استهلاكه هو: معالج وذاكرة وحجم اللوج")
+    q.add_argument("--seconds", type=int, default=60)
+    q.set_defaults(func=cmd_live_cost)
+
+    q = dsub.add_parser("install", help="يخليه يقوم مع الويندوز")
+    q.add_argument("--foreground", action="store_true")
+    q.add_argument("--seconds", type=int, default=0)
+    q.set_defaults(func=cmd_live_install)
+
+    q = dsub.add_parser("uninstall", help="يشيل البدء مع الويندوز ويقفله")
+    q.set_defaults(func=cmd_live_uninstall)
+
+
+def main(argv=None):
+    from ain_core import setup_stdout
+    setup_stdout()
+    import argparse
+    p = argparse.ArgumentParser(prog="ain live")
+    sub = p.add_subparsers(dest="cmd")
+    add_subcommands(sub)
+    args = p.parse_args(argv)
+    if not getattr(args, "func", None):
+        p.print_help()
+        return 0
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
