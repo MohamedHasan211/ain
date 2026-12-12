@@ -927,6 +927,9 @@ def main(argv=None):
         except Exception:
             pass
     args = parser.parse_args(argv)
+    if want_save and hasattr(args, "save"):
+        # --save بيشيله extract_flags قبل argparse، فالأمر نفسه ما كانش بيشوفه.
+        args.save = True
     if not getattr(args, "func", None):
         parser.print_help()
         return 0
