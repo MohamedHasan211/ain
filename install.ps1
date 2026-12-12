@@ -8,7 +8,7 @@ $dir  = Join-Path $env:LOCALAPPDATA 'ain'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 Write-Host "عين: بنزّل الملفات في $dir"
-foreach ($f in @('ain.py', 'ain_core.py', 'ain_mem.py', 'ain_brain.py', 'ain_pack.py', 'ain_learn.py', 'ain_do.py', 'ain.cmd')) {
+foreach ($f in @('ain.py', 'ain_core.py', 'ain_mem.py', 'ain_brain.py', 'ain_pack.py', 'ain_learn.py', 'ain_do.py', 'ain_vec.py', 'ain_auto.py', 'ain.cmd')) {
     Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $dir $f) -UseBasicParsing
     Write-Host "  نزل: $f"
 }
@@ -55,9 +55,20 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+# الجولة التلقائية: مهمة ويندوز مجدولة ٣ مرات في اليوم، من غير أي باسورد محفوظ.
+Write-Host ""
+Write-Host "بنسجّل الجولة التلقائية (بتشتغل لوحدها ٣ مرات في اليوم):"
+& cmd /c "ain auto setup"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  التسجيل مش مكتمل. تقدر تجربه بعدين بـ: ain auto setup" -ForegroundColor Yellow
+}
+
 Write-Host ""
 Write-Host "عين اتثبت. افتح نافذة جديدة (مهم، عشان الـ PATH يتقرا من جديد) واكتب:"
 Write-Host "  ain index" -ForegroundColor Cyan
+Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (الفولدر اللي عايزه يراقبه)' -ForegroundColor Cyan
+Write-Host "  ain auto today     (اللي عمله النهاردة لوحده)" -ForegroundColor Cyan
+Write-Host "  ain auto remove    (لو عايز توقف الجولة التلقائية)"
 Write-Host ""
 Write-Host "بياناته كلها في: $env:USERPROFILE\.ain  (امسح الفولدر ده وبس، وخلاص)"
 Write-Host "وهو مابيمسحش أي ملف، ومابيعدلش محتوى أي ملف. الترتيب (ain do organize) بيوقف قبل ما يحرّك أي حاجة إلا لو زوّدت --yes، وكل حركة ليها لوج بترجّعها."
