@@ -1,0 +1,46 @@
+name: walker
+
+on:
+  push:
+    paths:
+      - 'walker/**'
+      - '.github/workflows/walker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the walker
+        run: cargo build --release --manifest-path walker/Cargo.toml
+
+      - name: Smoke test (it must print JSON for the repo folder)
+        shell: pwsh
+        run: |
+          $out = & walker\target\release\ain_walk.exe --root . --hash-max-bytes 8388608
+          if ($LASTEXITCODE -ne 0) { throw "walker exited $LASTEXITCODE" }
+          $data = $out | ConvertFrom-Json
+          Write-Host ("files={0} dirs={1} bytes={2} duration={3}" -f $data.files.PSObject.Properties.Count, $data.dirs, $data.total_bytes, $data.duration)
+          if ($data.files.PSObject.Properties.Count -lt 1) { throw "walker found no files" }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ain_walk-windows-x64
+          path: walker/target/release/ain_walk.exe
+
+      - name: Publish the binary as a release asset
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: walker-latest
+          name: walker-latest
+          body: "ain_walk.exe — the optional Rust walker for ain. Same output as the Python path."
+          files: walker/target/release/ain_walk.exe
