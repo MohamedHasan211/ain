@@ -662,8 +662,8 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
             # كود اتكتب من الموديل: مفيش تنفيذ تلقائي. فلتر الكلمات مش حبس،
             # فإحنا مانشغّلوش لوحدنا؛ بنسجله وبنقول لمحمد يشغّله هو لو عايز.
             if not quiet:
-                say2("  الكود اتكتب ومش هيتشغّل لوحده. تشغّله انت: ain skills run %s" % slug,
-                     "  the code is written but will not run on its own. Run it yourself: ain skills run %s" % slug)
+                say2("  الكود اتكتب واتحفظ، ومش هيتشغّل. أنا مش بقول إنه آمن يتشغّل.",
+                     "  the code is written and saved, and it will not run. I am not saying it is safe to run.")
             record["attempts"].append({"n": attempt, "changed": changed, "ok": False,
                                        "verification": "not run", "code": None, "seconds": 0,
                                        "result": None,
@@ -846,6 +846,14 @@ def cmd_skills(args):
             % (record["name"], record["name"]))
         return 2
     if action == "run":
+        safe = safe_skill_name(getattr(args, "name", "") or "")
+        if safe is None:
+            say("اسم غلط: «%s». المهارات جوّه %s بس." % (getattr(args, "name", ""), skills_root()))
+            return 2
+        _meta = load_meta(safe) or {}
+        if (_meta.get("writer") or "") != "template":
+            say2("  دي مهارة كتبها الموديل، ومحدش راجعها. بتشغّلها على مسؤوليتك.",
+                 "  this skill was written by the model and nobody reviewed it. Running it is your call.")
         name = args.name
         extra = [a for a in (args.rest or []) if a != "--"]
         run, why = run_skill(name, extra)
