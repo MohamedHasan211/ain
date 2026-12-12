@@ -42,7 +42,12 @@ INDEX_PATH = os.path.join(MEM_DIR, "index.jsonl")
 QUEUE_PATH = os.path.join(MEM_DIR, "queue.json")
 
 UA = "ain/1.1 (personal reading tool; +https://github.com/MohamedHasan211/ain)"
-DEFAULT_PAGES = 50
+DEFAULT_PAGES = 50      # سقف يدوي لما المستخدم يطلبه صريح؛ 0 = تنظيم تلقائي
+BASE_DELAY = 1.0        # الفاصل اللي بنبدأ بيه
+MAX_DELAY = 30.0        # أقصى فاصل بنوصل له لما الموقع يرفض
+SLOW_SECS = 3.0         # لو الصفحة خدت أكتر من كده، الموقع بيتقل
+MAX_REFUSALS = 3        # ٣ رفض ورا بعض = نقف
+DEFAULT_RUN_SECONDS = 1200  # أقصى وقت للجولة الواحدة (20 دقيقة)
 DEFAULT_DEPTH = 2
 DEFAULT_DELAY = 1.0
 MAX_BYTES = 5 * 1024 * 1024
@@ -534,6 +539,20 @@ def extract_file(path):
 
 
 # ------------------------------------------------------------------ read
+def crawl_log(event, **fields):
+    """سجل تنظيم السرعة: كل تعديل بيتكتب، والسبب معاه."""
+    path = os.path.join(MEM_DIR, "crawl.log")
+    row = {"t": time.time(), "at": time.strftime("%Y-%m-%d %H:%M:%S"), "event": event}
+    row.update(fields)
+    try:
+        guard_write(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.flush()
+    except Exception:
+        pass
+
+
 def queue_path(host=None):
     """طابور لكل موقع لوحده، عشان المصادر ما تمسحش طابور بعض."""
     if not host:
@@ -619,28 +638,47 @@ def cmd_read(args):
     if site_delay is not None:
         delay = max(delay, min(site_delay, 30.0))
         say("الموقع طالب فاصل %s ثانية بين الطلبات، فماشي عليه." % site_delay)
-    budget = max(1, args.pages)
+    budget = max(0, args.pages)          # 0 = تنظيم تلقائي حسب رد الموقع
+    run_seconds = args.seconds or DEFAULT_RUN_SECONDS
     depth_limit = max(0, args.depth)
 
     say("")
-    say("هقرا من %s، على نفس الموقع (%s)، بعمق %d، وبسقف %s في الجولة دي."
-        % (seed, host, depth_limit, pages_word(budget)))
+    if budget:
+        say("هقرا من %s، على نفس الموقع (%s)، بعمق %d، وبسقف %s في الجولة دي (سقف انت طلبته)."
+            % (seed, host, depth_limit, pages_word(budget)))
+    else:
+        say("هقرا من %s، على نفس الموقع (%s)، بعمق %d." % (seed, host, depth_limit))
+        say("مفيش سقف رقمي: بقرا وببص على رد الموقع. لو رفض أو اتقل، بهدي السرعة لوحدي وبقول السبب.")
     say("بين كل صفحة والتانية %s، والاسم اللي بقدّم بيه نفسه: ain/1.1." % secs_word(delay))
+    say("أقصى وقت للجولة: %s، ولو الموقع رفض %d مرات ورا بعض بوقف."
+        % (elapsed_word(run_seconds), MAX_REFUSALS))
     say("")
 
     fetched = 0
     skipped_seen = 0
     started = time.time()
+    refusals = 0
+    ok_streak = 0
+    base_delay = delay
+    retried = set()
     try:
         while pending:
-            if fetched >= budget:
+            if budget and fetched >= budget:
                 queue["status"] = "capped"
                 save_queue(queue, host)
                 say("")
-                say("وقفت عند السقف: %s في الجولة دي. ده سقف أنا حاططه، مش الموقع."
-                    % pages_word(budget))
+                say("وقفت عند السقف اللي انت طلبته: %s في الجولة دي." % pages_word(budget))
                 say("فاضل %s في الطابور. كمّل بـ: ain read %s --pages %d"
                     % (pages_word(len(pending)), seed, budget * 2))
+                break
+            if time.time() - started >= run_seconds:
+                queue["status"] = "capped"
+                save_queue(queue, host)
+                crawl_log("stop", host=host, why="time", delay=round(delay, 2),
+                          fetched=fetched, pending=len(pending))
+                say("")
+                say("وقفت لأن وقت الجولة خلص (%s). فاضل %s في الطابور، ونفس الأمر هيكمّل."
+                    % (elapsed_word(run_seconds), pages_word(len(pending))))
                 break
             url, depth = pending[0]
             if url in done:
@@ -664,16 +702,57 @@ def cmd_read(args):
                 say("  ممنوع بـ robots.txt: %s  (%s)" % (url, rule))
                 continue
             time.sleep(delay)
+            t0 = time.time()
             try:
                 status, ctype, charset, data = fetch_page(url)
             except urllib.error.HTTPError as exc:
+                took = time.time() - t0
+                code = exc.code
+                if code in (429, 503):
+                    retry_after = 0
+                    try:
+                        retry_after = int(float(exc.headers.get("Retry-After") or 0))
+                    except Exception:
+                        retry_after = 0
+                    old_delay = delay
+                    delay = min(MAX_DELAY, max(delay * 2, float(retry_after)))
+                    refusals += 1
+                    crawl_log("backoff", host=host, url=url, code=code,
+                              delay_from=round(old_delay, 2), delay_to=round(delay, 2),
+                              retry_after=retry_after, refusals=refusals)
+                    say("  الموقع رد %d، فهدّيت السرعة: الفاصل بقى %s بدل %s."
+                        % (code, secs_word(delay), secs_word(old_delay)))
+                    if retry_after:
+                        say("    الموقع طلب استنى %d ثانية، فماشي على كلامه." % retry_after)
+                    if url in retried:
+                        pending.pop(0)
+                        queue["failed"][url] = "HTTP %d بعد إعادة المحاولة" % code
+                        say("    جربتها تاني بعد التهدية وبردو رفض، فسجلتها ومشيت.")
+                    else:
+                        retried.add(url)
+                        say("    هجرب الصفحة دي تاني مرة واحدة بعد التهدية.")
+                    save_queue(queue, host)
+                    if refusals >= MAX_REFUSALS:
+                        queue["status"] = "backed_off"
+                        save_queue(queue, host)
+                        crawl_log("stop", host=host,
+                                  why="%d refusals in a row" % refusals,
+                                  delay=round(delay, 2), fetched=fetched,
+                                  pending=len(pending))
+                        say("")
+                        say("الموقع رفض %d مرات ورا بعض، فوقفت. مش هفضل أخبط على بابه."
+                            % refusals)
+                        say("  الفاصل وصل %s. فاضل %s في الطابور، ونفس الأمر هيكمّل بعدين."
+                            % (secs_word(delay), pages_word(len(pending))))
+                        break
+                    continue
                 pending.pop(0)
-                if exc.code == 403:
+                if code == 403:
                     queue["failed"][url] = "الموقع رد 403 (مش هعيد المحاولة)"
                     say("  403: %s — مسجل ومش هعيد." % url)
                 else:
-                    queue["failed"][url] = "HTTP %d" % exc.code
-                    say("  %d: %s" % (exc.code, url))
+                    queue["failed"][url] = "HTTP %d" % code
+                    say("  %d: %s" % (code, url))
                 save_queue(queue, host)
                 continue
             except Exception as exc:
@@ -682,6 +761,14 @@ def cmd_read(args):
                 say("  فشل: %s (%s)" % (url, str(exc)[:80]))
                 save_queue(queue, host)
                 continue
+            took = time.time() - t0
+            if took > SLOW_SECS:
+                old_delay = delay
+                delay = min(MAX_DELAY, delay * 1.5)
+                crawl_log("slow", host=host, url=url, seconds=round(took, 2),
+                          delay_from=round(old_delay, 2), delay_to=round(delay, 2))
+                say("  الصفحة خدت %s (أكتر من %s)، فالموقع بيتقل: الفاصل بقى %s."
+                    % (secs_word(took), secs_word(SLOW_SECS), secs_word(delay)))
             pending.pop(0)
             if "html" not in ctype.lower() and "text/" not in ctype.lower():
                 queue["failed"][url] = "مش نص (%s)" % (ctype.split(";")[0] or "نوع مش معروف")
@@ -694,7 +781,19 @@ def cmd_read(args):
             queue["done"].append(url)
             queue["pages_total"] = queue.get("pages_total", 0) + 1
             fetched += 1
-            say("  [%d/%d] %s  (%s)" % (fetched, budget, url, human(len(text.encode("utf-8")))))
+            refusals = 0
+            ok_streak += 1
+            if ok_streak >= 5 and delay > base_delay:
+                old_delay = delay
+                delay = max(base_delay, delay * 0.8)
+                ok_streak = 0
+                crawl_log("recover", host=host, delay_from=round(old_delay, 2),
+                          delay_to=round(delay, 2))
+                say("  الموقع ماشي تمام، فرجّعت السرعة شوية: الفاصل بقى %s." % secs_word(delay))
+            if budget:
+                say("  [%d/%d] %s  (%s)" % (fetched, budget, url, human(len(text.encode("utf-8")))))
+            else:
+                say("  [%d] %s  (%s)" % (fetched, url, human(len(text.encode("utf-8")))))
             if depth < depth_limit:
                 for href in links:
                     nxt = normalize_url(href, base=url)
@@ -1071,7 +1170,10 @@ def cmd_ask(args):
 def add_subcommands(sub):
     p = sub.add_parser("read", help="يقرا موقع ويحفظ نص صفحاته في الذاكرة")
     p.add_argument("url")
-    p.add_argument("--pages", type=int, default=DEFAULT_PAGES, help="سقف صفحات الجولة (افتراضي 50)")
+    p.add_argument("--pages", type=int, default=0,
+                   help="سقف صفحات يدوي (0 = تنظيم تلقائي حسب رد الموقع)")
+    p.add_argument("--seconds", type=int, default=0,
+                   help="أقصى وقت للجولة بالثواني (افتراضي 1200)")
     p.add_argument("--depth", type=int, default=DEFAULT_DEPTH, help="لحد أي عمق يمشي (افتراضي 2)")
     p.add_argument("--delay", type=float, default=None, help="فاصل بين الطلبات بالثواني (افتراضي 1)")
     p.add_argument("--fresh", action="store_true", help="يبدأ من الأول بدل ما يكمّل")
