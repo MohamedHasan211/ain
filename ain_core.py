@@ -12,7 +12,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 HOME = os.environ.get("AIN_HOME") or os.path.join(os.path.expanduser("~"), ".ain")
 CONFIG_PATH = os.path.join(HOME, "config.json")
@@ -253,6 +253,26 @@ def say(line=""):
         sys.stdout.flush()
 
 
+def ensure_parent(path):
+    """يعمل فولدر الملف لو مش موجود. أي كتابة في الأداة لازم تعدي من هنا."""
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except FileExistsError:
+            pass
+    return parent
+
+
+def open_out(path, mode="w", encoding="utf-8", newline=None):
+    """يفتح ملف للكتابة، ويعمل الفولدر بتاعه الأول، ويمنع الكتابة بره فولدر البيانات."""
+    ensure_parent(path)
+    binary = "b" in mode
+    if binary:
+        return open(path, mode)
+    return open(path, mode, encoding=encoding, newline=newline)
+
+
 def guard_write(path):
     """كل كتابة لازم تكون جوه فولدر بيانات الأداة، أو جوه فولدر إنت اختارته بنفسك."""
     root = os.path.abspath(HOME)
@@ -278,6 +298,7 @@ def write_json(path, data):
     guard_write(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
+    ensure_parent(tmp)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     os.replace(tmp, path)
