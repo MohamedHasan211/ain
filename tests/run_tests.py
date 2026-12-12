@@ -564,13 +564,76 @@ def test_subprocess_text_calls_name_their_encoding():
 
 
 @test
-def test_windows_lock_uses_an_exclusive_address():
-    """F65: على ويندوز لازم SO_EXCLUSIVEADDRUSE، مش REUSEADDR."""
+def test_lock_is_a_real_exclusive_lock():
+    """F65: القفل ملف بقفل حصري، مش منفذ TCP بـREUSEADDR."""
     src = open(os.path.join(ROOT, "ain_live.py"), encoding="utf-8").read()
-    start = src.index("def acquire_lock(")
-    body = src[start:start + 600]
-    check("SO_EXCLUSIVEADDRUSE" in body, "the lock does not use an exclusive address on Windows")
-    check("SO_REUSEADDR, 1" not in body, "the lock still sets SO_REUSEADDR")
+    check("SO_REUSEADDR, 1" not in src, "the lock still sets SO_REUSEADDR")
+    check("msvcrt.locking" in src, "no Windows exclusive file lock")
+    check("fcntl.flock" in src, "no POSIX file lock")
+
+
+@test
+def test_lock_probes_keep_working_while_held():
+    """L1: الفحص كان بيقول شغال مرة واحدة وبعدها لأ، لأن الطابور بيمتلي."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        check(not ain_live.is_running(), "a fresh home says ain is running")
+        handle = ain_live.acquire_lock()
+        check(handle is not None, "the lock was not acquired")
+        probes = [ain_live.is_running() for _ in range(4)]
+        check(all(probes), "repeated probes gave %s instead of all True" % probes)
+        check(ain_live.acquire_lock() is None, "a second copy took the lock")
+        ain_live._unlock(handle)
+        check(not ain_live.is_running(), "the lock is still held after release")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_arabic_survives_redirected_output():
+    """النص العربي لازم يوصل بايتاته الصح في الإخراج الموجّه، مش '?' صامتة."""
+    sys.path.insert(0, ROOT)
+    import ain_core
+    import subprocess
+    h = home()
+    script = os.path.join(h, "sayit.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write("import sys\n"
+                 "sys.path.insert(0, %r)\n"
+                 "import ain_core\n"
+                 "ain_core.out_config('console', 'ar', 't')\n"
+                 "ain_core.say('رسالة عربي ١٢٣')\n" % ROOT)
+    p = subprocess.run([PY, script], capture_output=True, env=dict(os.environ, AIN_HOME=h))
+    text = (p.stdout or b"").decode("utf-8", "replace")
+    check("رسالة عربي ١٢٣" in text, "Arabic came back corrupted in redirected output: %r" % text[-120:])
+    shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_generated_code_that_deletes_is_not_run():
+    """F43: الكود اللي بيمسح أو بيشغّل أوامر مايتشغّلش أصلاً، مش بس تحذير."""
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        script = os.path.join(h, "bad.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import os, shutil, json\n"
+                     "shutil.rmtree('/tmp/definitely-not-touched')\n"
+                     'print("AIN_RESULT " + json.dumps({"ok": True}))\n')
+        actions = ain_skill.code_actions(script)
+        check("shutil.rmtree" in actions, "the scan did not see the delete: %s" % actions)
+        src = open(os.path.join(ROOT, "ain_skill.py"), encoding="utf-8").read()
+        check("refused to run" in src, "build does not refuse to run destructive code")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
 
 
 def main():
