@@ -203,7 +203,15 @@ def cmd_unpack(args):
         text = decode(blob, words)
         data = text.encode("utf-8")
         digest = sha256_bytes(data)
-        path = os.path.join(target, meta["name"])
+        # اسم من هيدر الأرشيف: لازم يفضل جوه فولدر الفك، وإلا أرشيف متعمّل بيكتب بره.
+        name = str(meta.get("name") or "")
+        path = os.path.abspath(os.path.join(target, name))
+        if not path.startswith(os.path.abspath(target) + os.sep) or ".." in name.split("/"):
+            say2("  سايب ملف اسمه غريب: %s" % name,
+                 "  skipping a member whose name leaves the folder: %s" % name)
+            bad.append((name, "", "outside the target folder"))
+            pos += meta["enc"]
+            continue
         with open_out(path, "wb") as f:
             f.write(data)
         if digest == meta["sha256"] and len(data) == meta["size"]:
