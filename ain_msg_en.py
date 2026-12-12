@@ -14,6 +14,23 @@ ARABIC = re.compile(r"[\u0600-\u06ff]")
 
 
 RULES = [
+    # --- ain do delete
+    (r"^عين: مسح$", "ain: delete"),
+    (r"^  الطريقة: سلة المحذوفات \(ينفع ترجّعها\)$", "  method: Recycle Bin (you can restore it)"),
+    (r"^  الطريقة: مسح نهائي$", "  method: permanent delete"),
+    (r"^  مش همسح فولدر بيانات عين أو أي حاجة حواليها: (.+)$",
+     r"  not deleting ain's data folder or anything around it: \1"),
+    (r"^  مش همسح درايف كامل: (.+)$", r"  not deleting a whole drive: \1"),
+    (r"^  ده فولدر نظام، مش همسحه: (.+)$", r"  that is a system folder, not deleting it: \1"),
+    (r"^  مش موجود: (.+)$", r"  not there: \1"),
+    (r"^اتمسح فعلاً: (.+)، إجمالي (.+)\.$", r"actually deleted: \1, \2 total."),
+    (r"^  المسار الكامل لكل حاجة اتشالت في اللوج: (.+)$",
+     r"  the full path of everything removed is in the log: \1"),
+    (r"^  الترجيع: من سلة المحذوفات، والمسار الأصلي مكتوب في اللوج\.$",
+     "  restore: from the Recycle Bin; the original path is in the log."),
+    (r"^مافيش مسح لمجلد بيانات عين نفسه، ولا لدرايف كامل\.$",
+     "nothing deleted ain's own data folder or a whole drive."),
+    (r"^  متأكد إن دي الحاجة الصح\? .+$", "  that is the right thing to remove."),
     (r"^  شفت ملف واحد في فولدر واحد\.$", "  saw 1 file in 1 folder."),
     (r"^  شفت ملف واحد في فولدرين\.$", "  saw 1 file in 2 folders."),
     (r"^  شفت ملف واحد في (\d+) فولدرات\.$", r"  saw 1 file in \1 folders."),
