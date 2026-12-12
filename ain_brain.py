@@ -691,12 +691,30 @@ def cmd_setup(args):
         return 2
     say("  نزل %s في %s" % (human(size), elapsed_word(took)))
     say("  بفك الضغط جوه %s" % runner_dir)
+    staging = runner_dir + ".new"
     try:
+        if os.path.isdir(staging):
+            shutil.rmtree(staging)
+        extract_archive(path, staging)
+        found = None
+        for root, _dirs, files in os.walk(staging):
+            for name in files:
+                if name in ("llama-cli.exe", "llama-cli"):
+                    found = os.path.join(root, name)
+                    break
+            if found:
+                break
+        if not found:
+            say("  مفيش llama-cli جوه الأرشيف. المشغّل القديم فضل مكانه زي ما هو.")
+            shutil.rmtree(staging, ignore_errors=True)
+            return 2
+        # بنبدّل بس بعد ما لقينا المشغّل الجديد فعلاً، فالقديم مايضيعش لو الفك فشل.
         if os.path.isdir(runner_dir):
             shutil.rmtree(runner_dir)
-        extract_archive(path, runner_dir)
+        os.replace(staging, runner_dir)
     except Exception as exc:
         say("  فشل فك الضغط: %s" % exc)
+        say("  المشغّل القديم فضل مكانه زي ما هو.")
         return 2
     binary = find_runner()
     if not binary:
@@ -759,8 +777,13 @@ def cmd_setup(args):
             % os.path.basename(old_model))
     elif old_model and old_model != rel_model and \
             os.path.basename(old_model) not in [m["file"] for m in MODELS.values()]:
-        old_path = os.path.join(HOME, old_model)
-        if os.path.exists(old_path):
+        old_path = os.path.abspath(os.path.join(HOME, old_model))
+        # مسار مخزّن مطلق ممكن يشاور على أي حاجة بره فولدر العقل: مانمسحهوش.
+        brain_root = os.path.abspath(brain_dir())
+        if not (old_path == brain_root or old_path.startswith(brain_root + os.sep)):
+            say("  الموديل القديم مسجّل بره فولدر العقل (%s)، فمش هلمسه." % old_path)
+            old_path = None
+        if old_path and os.path.exists(old_path):
             try:
                 os.remove(old_path)
                 say("  شلت الموديل القديم بعد ما الجديد اتأكد إنه شغال: %s" % os.path.basename(old_path))
