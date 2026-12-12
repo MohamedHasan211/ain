@@ -691,6 +691,104 @@ def cmd_live_uninstall(args):
     return cmd_live_stop(args)
 
 
+WHISPER_RELEASES = "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=4"
+WHISPER_ASSETS = {"nt": "whisper-bin-x64.zip", "posix": "whisper-bin-ubuntu-x64.tar.gz"}
+WHISPER_MODELS = {
+    "base": ("ggml-base.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"),
+    "small": ("ggml-small.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"),
+}
+
+
+def whisper_dir():
+    import ain_brain
+    return os.path.join(ain_brain.brain_dir(), "whisper")
+
+
+def cmd_live_setup(args):
+    """بينزّل whisper.cpp والموديل جوه فولدر البيانات، وبيقول الحجم والترخيص قبل ما ينزّل."""
+    import ain_brain
+    import platform
+    target = whisper_dir()
+    os.makedirs(target, exist_ok=True)
+    want = getattr(args, "model", None) or DEFAULTS["whisper_model"].replace("ggml-", "").replace(".bin", "")
+    if want not in WHISPER_MODELS:
+        want = "base"
+    model_file, model_url = WHISPER_MODELS[want]
+
+    say("عين: تجهيز السمع")
+    say("  المشغّل: whisper.cpp (ترخيصه MIT)، بيتنزّل من إصدارات ggml-org/whisper.cpp.")
+    say("  الموديل: %s (ترخيصه MIT كذلك، من ggerganov/whisper.cpp على Hugging Face)." % model_file)
+    say("  المكان: %s" % target)
+    say("")
+
+    binary = whisper_binary()
+    if binary:
+        say("  المشغّل موجود خلاص: %s" % binary)
+    else:
+        say("  بدوّر على نسخة مناسبة للنظام ده (%s)..." % platform.system())
+        try:
+            releases = ain_brain.fetch_json(WHISPER_RELEASES)
+        except Exception as exc:
+            say("  مقدرتش أوصل لجيت هب: %s" % exc)
+            return 2
+        asset = None
+        for rel in releases:
+            names = {a["name"]: a for a in rel.get("assets", [])}
+            key = "nt" if os.name == "nt" else "posix"
+            if WHISPER_ASSETS[key] in names:
+                asset = names[WHISPER_ASSETS[key]]
+                break
+        if not asset:
+            say("  مفيش نسخة مناسبة من المشغّل للنظام ده. السمع مش هيشتغل هنا، والباقي شغال.")
+            return 2
+        say("  %s — %s" % (asset["name"], human(asset["size"])))
+        archive = os.path.join(target, asset["name"])
+        try:
+            ain_brain.download(asset["browser_download_url"], archive, asset["size"], asset["name"])
+            ain_brain.extract_archive(archive, target)
+        except Exception as exc:
+            say("  التنزيل أو فك الضغط فشل: %s" % exc)
+            return 2
+        try:
+            os.remove(archive)
+        except OSError:
+            pass
+        binary = whisper_binary()
+        if not binary:
+            say("  فكيت الضغط بس مش لاقي المشغّل جوه %s. السمع مش هيشتغل." % target)
+            return 2
+        say("  المشغّل جاهز: %s" % binary)
+
+    model_path_target = os.path.join(target, model_file)
+    if os.path.isfile(model_path_target):
+        say("  الموديل موجود خلاص: %s" % human(os.path.getsize(model_path_target)))
+    else:
+        try:
+            size = ain_brain.head_size(model_url)
+        except Exception:
+            size = 0
+        say("  هنزّل الموديل: %s%s" % (model_file, (" — " + human(size)) if size else ""))
+        try:
+            _, got, took = ain_brain.download(model_url, model_path_target, size, model_file)
+        except KeyboardInterrupt:
+            say("  اتقطع. الجزء محفوظ، ونفس الأمر هيكمّل.")
+            return 130
+        except Exception as exc:
+            say("  التنزيل فشل: %s" % exc)
+            return 2
+        say("  نزل %s في %s." % (human(got), elapsed_word(took)))
+
+    st = load_state()
+    st["whisper_model"] = model_file
+    st["audio"] = True
+    save_state(st)
+    say("")
+    say("  جاهز. عشان تسمع الكلام: ain live install  (أو ain live start)")
+    say("  لو المايك مش متاح، بيسجل في اللوج إنه مش قادر يسمع ويكمّل بالباقي.")
+    say(NOTE_LIVE)
+    return 0
+
+
 def add_subcommands(sub):
     p = sub.add_parser("live", help="اللي صاحي طول ما الجهاز شغال: نافذتك وكلامك في لوج")
     dsub = p.add_subparsers(dest="action")
@@ -717,6 +815,11 @@ def add_subcommands(sub):
     q = dsub.add_parser("cost", help="يقيس استهلاكه هو: معالج وذاكرة وحجم اللوج")
     q.add_argument("--seconds", type=int, default=60)
     q.set_defaults(func=cmd_live_cost)
+
+    q = dsub.add_parser("setup", help="ينزّل whisper.cpp وموديل التفريغ (جوه فولدر البيانات)")
+    q.add_argument("--model", default=None, choices=[None, "base", "small"],
+                   help="base = ١٤٨ ميجا (افتراضي)، small = ٤٨٨ ميجا وأدق في العربي")
+    q.set_defaults(func=cmd_live_setup)
 
     q = dsub.add_parser("install", help="يخليه يقوم مع الويندوز")
     q.add_argument("--foreground", action="store_true")
