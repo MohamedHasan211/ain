@@ -42,7 +42,7 @@ def resolve_running():
         return False, "الجهاز ده مش ويندوز، فمفيش Resolve أصلاً"
     try:
         proc = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/NH"],
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
         out = (proc.stdout or "").strip()
         running = "resolve.exe" in out.lower()
         return running, out.splitlines()[0][:120] if out else ""
