@@ -747,6 +747,264 @@ def cmd_find(args):
     return 0
 
 
+# ------------------------------------------------------------------ close
+BLOCKED_EXES = {"explorer.exe", "csrss.exe", "winlogon.exe", "services.exe", "lsass.exe",
+                "wininit.exe", "smss.exe", "dwm.exe", "svchost.exe", "system", "registry"}
+WM_CLOSE = 0x0010
+
+
+def list_windows():
+    """كل النوافذ الظاهرة: المقبض، العملية، البرنامج، العنوان."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    out = []
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        exe = ""
+        handle = kernel32.OpenProcess(0x1000, False, pid.value)
+        if handle:
+            try:
+                size = wintypes.DWORD(1024)
+                path = ctypes.create_unicode_buffer(1024)
+                if kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+                    exe = os.path.basename(path.value)
+            finally:
+                kernel32.CloseHandle(handle)
+        out.append({"hwnd": int(hwnd), "pid": int(pid.value), "exe": exe, "title": buf.value})
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return out
+
+
+def cmd_close(args):
+    if os.name != "nt":
+        say("قفل البرامج على ويندوز بس. هنا مفيش نوافذ ويندوز أقفلها.")
+        return 2
+    words = [norm_ar(w) for w in args.target if w.strip()]
+    words = [w for w in words if w]
+    if not words:
+        say("اكتب اسم البرنامج أو النافذة: ain do close chrome")
+        return 2
+    windows = list_windows() or []
+    matches = []
+    for win in windows:
+        low_exe = norm_ar(win["exe"])
+        low_title = norm_ar(win["title"])
+        if args.pid:
+            if win["pid"] == args.pid:
+                matches.append(win)
+            continue
+        if all(w in low_exe or w in low_title for w in words):
+            matches.append(win)
+    say("عين: قفل")
+    if args.pid:
+        say("  بدوّر على العملية رقم: %d" % args.pid)
+    else:
+        say("  بدوّر على: %s" % " + ".join(args.target))
+    say("")
+    if not matches:
+        say("  مفيش نافذة مفتوحة بالاسم ده. مفيش حاجة هتقفل.")
+        if windows:
+            say("  المفتوح دلوقت: %s" % "، ".join(sorted({w["exe"] for w in windows if w["exe"]})[:12]))
+        say(READONLY_NOTE)
+        return 0
+    blocked = [w for w in matches if (w["exe"] or "").lower() in BLOCKED_EXES]
+    if blocked:
+        say("  دول مش هقفلهم، لأن قفلهم بيبوّظ الويندوز نفسه:")
+        for win in blocked:
+            say("    - %s (pid %d)" % (win["exe"], win["pid"]))
+        matches = [w for w in matches if w not in blocked]
+        say("")
+    if not matches:
+        say("  مفيش حاجة تانية اتطابقت. مفيش حاجة اتقفلت.")
+        say(READONLY_NOTE)
+        return 0
+    if len(matches) > 1 and not args.pid and not args.all:
+        say("  الاسم ده واقع على %s. مش هقفلهم كلهم من غير ما تقول أنهي واحد:"
+            % files_word(len(matches)))
+        for win in matches[: args.limit]:
+            say("")
+            say("    pid %-7d %-22s %s" % (win["pid"], win["exe"], win["title"][:60]))
+        say("")
+        say("  اقفل واحد بعينه: ain do close %s --pid %d" % (" ".join(args.target), matches[0]["pid"]))
+        say("  أو كلهم: ain do close %s --all" % " ".join(args.target))
+        say(READONLY_NOTE)
+        return 0
+
+    logfile = log_path("close")
+    handle = open(logfile, "w", encoding="utf-8")
+    log_line(handle, {"log": "close", "version": VERSION, "at": dt(time.time())})
+    import ctypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    closed = 0
+    for win in matches:
+        say("  هقفل: %s (pid %d) — %s" % (win["exe"], win["pid"], win["title"][:70]))
+        how = "WM_CLOSE"
+        try:
+            user32.PostMessageW(win["hwnd"], WM_CLOSE, 0, 0)
+        except Exception as exc:
+            how = "فشل إرسال WM_CLOSE: %s" % exc
+        time.sleep(0.6)
+        alive = any(w["pid"] == win["pid"] for w in (list_windows() or []))
+        if alive and args.force:
+            try:
+                subprocess.run(["taskkill", "/PID", str(win["pid"]), "/F"], capture_output=True)
+                how += " ثم taskkill /F"
+                time.sleep(0.4)
+            except Exception as exc:
+                how += " و taskkill فشل: %s" % exc
+        alive = any(w["pid"] == win["pid"] for w in (list_windows() or []))
+        status = "اتقفل" if not alive else ("لسه شغال (رفض يقفل)" if how.startswith("WM_CLOSE") else "لسه شغال")
+        if not alive:
+            closed += 1
+        say("    النتيجة: %s" % status)
+        log_line(handle, {"exe": win["exe"], "pid": win["pid"], "title": win["title"],
+                          "how": how, "closed": not alive})
+    handle.close()
+    say("")
+    say("اتقفل فعلاً: %s من %s. اللوج: %s" % (files_word(closed), files_word(len(matches)), logfile))
+    say("الترجيع مش ممكن: القفل مش بيتشال، بس البرنامج بيتفتح تاني عادي.")
+    say(MOVE_NOTE)
+    return 0
+
+
+# ------------------------------------------------------------------ write
+WRITE_PS = r"""
+param([string]$Text)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$el = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($el -eq $null) { Write-Output 'nofocus'; exit 2 }
+try {
+  $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  $vp.SetValue($Text)
+  Start-Sleep -Milliseconds 120
+  $read = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+  if ($read -eq $Text) { Write-Output 'value-ok'; exit 0 }
+  Write-Output ('value-mismatch:' + $read.Length); exit 3
+} catch {
+  Write-Output ('no-value-pattern:' + $_.Exception.Message); exit 4
+}
+"""
+
+
+def send_unicode_keys(text):
+    """كيبورد: بيكتب النص حرف حرف عن طريق SendInput. بيرجع True لو بعت."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+                    ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+
+    class INPUT(ctypes.Structure):
+        class _U(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT)]
+        _anonymous_ = ("u",)
+        _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+    KEYEVENTF_UNICODE = 0x0004
+    KEYEVENTF_KEYUP = 0x0002
+    sent = 0
+    for ch in text:
+        for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+            inp = INPUT(type=1)
+            inp.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=flags, time=0,
+                                dwExtraInfo=ctypes.pointer(ctypes.c_ulong(0)))
+            if user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)):
+                sent += 1
+            time.sleep(0.002)
+    return sent > 0
+
+
+def cmd_write(args):
+    text = " ".join(args.text) if isinstance(args.text, list) else args.text
+    if not text:
+        say("اكتب النص: ain do write \"كلام يتكتب\"")
+        return 2
+    say("عين: كتابة في النافذة اللي في المقدمة")
+    if os.name != "nt":
+        say("  الكتابة في نوافذ ويندوز على ويندوز بس.")
+        say("  مفيش حاجة اتكتبت.")
+        return 2
+    win = None
+    try:
+        import ain_live
+        win = ain_live.window_now()
+    except Exception:
+        pass
+    if win:
+        say("  النافذة: %s — %s" % (win.get("exe", "؟"), (win.get("title") or "")[:70]))
+    say("  النص: %s" % text[:120])
+    say("")
+    logfile = log_path("write")
+    handle = open(logfile, "w", encoding="utf-8")
+    log_line(handle, {"log": "write", "version": VERSION, "at": dt(time.time()),
+                      "window": win, "chars": len(text)})
+
+    how = None
+    ok = False
+    detail = ""
+    try:
+        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                              WRITE_PS, "-Text", text], capture_output=True, text=True, timeout=40)
+        out = (res.stdout or "").strip()
+        if out == "value-ok":
+            ok, how, detail = True, "UI Automation (ValuePattern)", "اتأكدت إني قريت النص تاني زي ما كتبته"
+        else:
+            detail = out[:200]
+    except Exception as exc:
+        detail = str(exc)[:200]
+
+    if not ok:
+        say("  UI Automation مقدرش يحط النص (%s)." % (detail or "سبب مش معروف"))
+        say("  بجرب الكيبورد (SendInput)...")
+        sent = send_unicode_keys(text)
+        if sent:
+            how = "كيبورد (SendInput)"
+            detail = "اتبعت بالكيبورد، ومش متأكد إن النافذة استقبلته"
+            say("  اتبعت. الحقيقة: مش قادر أتأكد إن النص دخل فعلاً.")
+        else:
+            how = "ولا واحد"
+            detail = "UI Automation فشل، والكيبورد فشل"
+            say("  الكيبورد كمان فشل. النص مش اتكتب.")
+
+    log_line(handle, {"how": how, "ok": ok, "detail": detail})
+    handle.close()
+    say("")
+    if ok:
+        say("اتكتب عن طريق %s، ومتأكد منه." % how)
+    elif how == "كيبورد (SendInput)":
+        say("اتبعت عن طريق %s، بس مش متأكد إنه دخل. شوف بعينك." % how)
+    else:
+        say("النص مش اتكتب. السبب: %s" % detail)
+    say("اللوج: %s" % logfile)
+    say(MOVE_NOTE)
+    return 0 if ok else 1
+
+
 # ------------------------------------------------------------------ cli
 def add_subcommands(sub):
     p = sub.add_parser("do", help="أوامر بتعمل حاجة: ترتيب، تقرير، فتح، بحث عن ملف")
@@ -774,6 +1032,18 @@ def add_subcommands(sub):
     q.add_argument("words", nargs="+")
     q.add_argument("--limit", type=int, default=8)
     q.set_defaults(func=cmd_find)
+
+    q = dsub.add_parser("close", help="يقفل برنامج أو نافذة بالاسم، أو بالـ pid")
+    q.add_argument("target", nargs="+", help="اسم البرنامج أو النافذة")
+    q.add_argument("--pid", type=int, default=0, help="اقفل العملية دي بعينها")
+    q.add_argument("--all", action="store_true", help="اقفل كل اللي اتطابق")
+    q.add_argument("--force", action="store_true", help="لو رفض يقفل، اقفله بالإجبار")
+    q.add_argument("--limit", type=int, default=10)
+    q.set_defaults(func=cmd_close)
+
+    q = dsub.add_parser("write", help="يكتب نص في النافذة اللي في المقدمة")
+    q.add_argument("text", nargs="+")
+    q.set_defaults(func=cmd_write)
 
     q = dsub.add_parser("undo", help="يرجّع ملفات حركة ترتيب مكانها من اللوج")
     q.add_argument("log")
