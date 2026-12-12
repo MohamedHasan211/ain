@@ -653,6 +653,8 @@ def build_parser():
 
     import ain_mem
     ain_mem.add_subcommands(sub)
+    import ain_brain
+    ain_brain.add_subcommands(sub)
     return p
 
 
