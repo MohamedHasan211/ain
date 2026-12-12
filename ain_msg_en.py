@@ -228,6 +228,11 @@ def _units(text):
     return "\n".join(out)
 
 
+def normalize(text):
+    """يصلّح الوحدات في نص إنجليزي جاهز (زي اللي بيتبعت من say2)."""
+    return _units(text)
+
+
 def translate(line):
     """بيرجع النص الإنجليزي، أو None لو مفيش ترجمة للسطر ده."""
     for pattern, repl in COMPILED:
