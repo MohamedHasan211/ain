@@ -811,6 +811,12 @@ def main(argv=None):
         say("")
         say("اتوقفت. مفيش حاجة اتغيرت بره فولدر البيانات.")
         return 130
+    except BrokenPipeError:
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        return 0
 
 
 if __name__ == "__main__":
