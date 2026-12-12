@@ -28,6 +28,7 @@ from datetime import datetime
 
 from ain_core import (
     open_out,
+    say2,
     VERSION,
     HOME,
     INDEX_PATH,
