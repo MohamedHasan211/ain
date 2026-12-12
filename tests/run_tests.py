@@ -484,6 +484,95 @@ def test_names_used_by_the_error_handler_are_imported():
     check("say2" in head, "ain.py uses say2 in the error handler without importing it")
 
 
+@test
+def test_arabic_output_does_not_crash_a_non_utf8_console():
+    """شاشة ويندوز بكود بيدج مش UTF-8 كانت بتوقّع الأداة وهي بتطبع عربي."""
+    sys.path.insert(0, ROOT)
+    import io as _io
+    import ain_core
+    ain_core.out_config("console", "ar", "test")
+    old = sys.stdout
+    fake = _io.TextIOWrapper(_io.BytesIO(), encoding="cp1252", errors="strict")
+    sys.stdout = fake
+    try:
+        ain_core.say("رسالة عربي لازم ماتوقعش الأداة")
+    finally:
+        sys.stdout = old
+    check(True, "printing Arabic on a cp1252 console raised")
+
+
+@test
+def test_overlapping_roots_are_counted_once():
+    """جذر جوه جذر: الملفات بتتعد مرة واحدة، مش مرتين."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    root = tempfile.mkdtemp(prefix="ain_ov_")
+    try:
+        with open(os.path.join(root, "a.txt"), "w") as fh:
+            fh.write("hello")
+        import importlib
+        sys.modules.pop("ain", None)
+        import ain
+        importlib.reload(ain)
+        result = ain.scan([root, root, root], 8 * 1024 * 1024, {}, verbose=False)
+        check(result["total_bytes"] == 5,
+              "overlapping roots counted %s bytes for a 5-byte file" % result["total_bytes"])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@test
+def test_profile_files_are_deletable_but_the_profile_root_is_not():
+    """R9: التنزيلات والمستندات لازم ينفعوا يتمسحوا، وفولدر المستخدم نفسه لأ."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    fake_profile = os.path.join(h, "Users", "Fantastic")
+    os.makedirs(os.path.join(fake_profile, "Downloads"), exist_ok=True)
+    os.environ["USERPROFILE"] = fake_profile
+    os.environ["SystemRoot"] = os.path.join(h, "Windows")
+    try:
+        sys.modules.pop("ain_do", None)
+        import ain_do
+        importlib.reload(ain_do)
+        check(ain_do.is_system_folder(fake_profile), "the profile root is deletable")
+        check(not ain_do.is_system_folder(os.path.join(fake_profile, "Downloads", "a.txt")),
+              "a file in Downloads is refused as a system folder")
+        check(not ain_do.is_system_folder(os.path.join(fake_profile, "Documents", "b.docx")),
+              "a file in Documents is refused as a system folder")
+        check(ain_do.is_system_folder(os.path.join(h, "Windows", "System32")),
+              "Windows\\System32 is deletable")
+    finally:
+        os.environ.pop("USERPROFILE", None)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_subprocess_text_calls_name_their_encoding():
+    """R10: نص عربي من عملية فرعية على ويندوز بيتفك بـcp1252 ويرمي استثناء."""
+    import glob
+    bad = []
+    for path in glob.glob(os.path.join(ROOT, "*.py")):
+        src = open(path, encoding="utf-8").read()
+        for line_no, line in enumerate(src.splitlines(), 1):
+            if "text=True" in line and "encoding=" not in line:
+                bad.append("%s:%d" % (os.path.basename(path), line_no))
+    check(not bad, "subprocess text calls without an encoding: %s" % bad)
+
+
+@test
+def test_windows_lock_uses_an_exclusive_address():
+    """F65: على ويندوز لازم SO_EXCLUSIVEADDRUSE، مش REUSEADDR."""
+    src = open(os.path.join(ROOT, "ain_live.py"), encoding="utf-8").read()
+    start = src.index("def acquire_lock(")
+    body = src[start:start + 600]
+    check("SO_EXCLUSIVEADDRUSE" in body, "the lock does not use an exclusive address on Windows")
+    check("SO_REUSEADDR, 1" not in body, "the lock still sets SO_REUSEADDR")
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
