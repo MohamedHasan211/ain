@@ -11,6 +11,7 @@
 import io
 import json
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -126,11 +127,12 @@ def test_download_verifies_size_and_hash():
         dest = os.path.join(src_dir, "dest.bin")
         with open(dest, "wb"):
             pass
-        got = ain_brain.download("file://" + src, dest, 100, "t")
+        src_url = pathlib.Path(src).as_uri()   # على ويندوز: file:///C:/...
+        got = ain_brain.download(src_url, dest, 100, "t")
         check(got[1] == 100 and os.path.getsize(dest) == 100,
               "a 0-byte destination was not re-downloaded")
         try:
-            ain_brain.download("file://" + src, os.path.join(src_dir, "d2.bin"), 50, "t")
+            ain_brain.download(src_url, os.path.join(src_dir, "d2.bin"), 50, "t")
             raise AssertionError("a wrong expected size was accepted")
         except AssertionError:
             raise
@@ -138,14 +140,14 @@ def test_download_verifies_size_and_hash():
             pass
         bad_sha = "0" * 64
         try:
-            ain_brain.download("file://" + src, os.path.join(src_dir, "d3.bin"), 100, "t", sha256=bad_sha)
+            ain_brain.download(src_url, os.path.join(src_dir, "d3.bin"), 100, "t", sha256=bad_sha)
             raise AssertionError("a wrong sha256 was accepted")
         except AssertionError:
             raise
         except Exception:
             pass
         real = ain_brain.sha256_of(src)
-        got = ain_brain.download("file://" + src, os.path.join(src_dir, "d4.bin"), 100, "t", sha256=real)
+        got = ain_brain.download(src_url, os.path.join(src_dir, "d4.bin"), 100, "t", sha256=real)
         check(got[1] == 100, "a correct hash download failed")
     finally:
         shutil.rmtree(h, ignore_errors=True)
