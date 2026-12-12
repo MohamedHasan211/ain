@@ -112,6 +112,11 @@ def _lock_handle():
     return os.path.join(HOME, "live.lock")
 
 
+def _record_handle():
+    """ملف تاني لبيانات المالك: قفل ويندوز إجباري، فمينفعش نقرا من الملف المقفول."""
+    return os.path.join(HOME, "live.json")
+
+
 _HELD = {"handle": None}
 
 
@@ -165,6 +170,10 @@ def _unlock(handle):
     if _HELD["handle"] is handle:
         _HELD["handle"] = None
     try:
+        os.remove(_record_handle())
+    except OSError:
+        pass
+    try:
         if os.name == "nt":
             import msvcrt
             handle.seek(0)
@@ -192,10 +201,8 @@ def acquire_lock():
     record = {"pid": os.getpid(), "ain": os.path.abspath(sys.argv[0]),
               "home": os.path.abspath(HOME), "started": time.time()}
     try:
-        handle.seek(0)
-        handle.truncate()
-        handle.write(json.dumps(record).encode("utf-8"))
-        handle.flush()
+        with open(_record_handle(), "w", encoding="utf-8") as fh:
+            json.dump(record, fh)
     except Exception:
         pass
     return handle
@@ -204,7 +211,7 @@ def acquire_lock():
 def read_lock_record():
     """اللي مكتوب في ملف القفل: pid، أمر عين اللي شغال، فولدر البيانات، وقت البدء."""
     try:
-        with open(_lock_handle(), "rb") as fh:
+        with open(_record_handle(), "rb") as fh:
             raw = fh.read().strip()
         if not raw:
             return None
@@ -602,10 +609,11 @@ def cmd_live_stop(args):
     if not pid:
         if "stale" in why:
             # ملف قفل قديم: بنشيله ونقول كده، مش بنقتل أي حاجة.
-            try:
-                os.remove(_lock_handle())
-            except OSError:
-                pass
+            for path in (_lock_handle(), _record_handle()):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
             say2("  القفل كان قديم (%s)، وشيلته. مفيش عملية اتقتلت." % why,
                  "  the lock was stale (%s) and I removed it. No process was killed." % why)
             return 0
