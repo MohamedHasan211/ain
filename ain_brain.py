@@ -24,10 +24,31 @@ from ain_core import (
     elapsed_word, guard_write, write_json, read_json, norm_ar,
 )
 
+def _cfg():
+    return read_json(os.path.join(HOME, "config.json"), {}) or {}
+
+
+def data_dir(key, default):
+    """مكان أي حاجة من إعدادات المستخدم، وإلا الافتراضي جوه .ain."""
+    paths = (_cfg().get("paths") or {})
+    chosen = paths.get(key)
+    if chosen:
+        return os.path.expanduser(chosen)
+    return default
+
+
+def brain_dir():
+    return data_dir("brain", os.path.join(HOME, "brain"))
+
+
 BRAIN_DIR = os.path.join(HOME, "brain")
 RUNNER_DIR = os.path.join(BRAIN_DIR, "runner")
 MODELS_DIR = os.path.join(BRAIN_DIR, "models")
 DL_DIR = os.path.join(BRAIN_DIR, "downloads")
+def brain_json_path():
+    return os.path.join(brain_dir(), "brain.json")
+
+
 BRAIN_JSON = os.path.join(BRAIN_DIR, "brain.json")
 
 UA = "ain/1.2 (personal reading tool; +https://github.com/MohamedHasan211/ain)"
@@ -116,6 +137,8 @@ def download(url, dest, expected=0, label=""):
     """بينزّل بجزء محفوظ (.part)، فلو اتقطع بيكمّل من مكانه."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
+    if os.path.exists(dest) and (not expected or os.path.getsize(dest) == expected):
+        return dest, os.path.getsize(dest), 0.0
     have = os.path.getsize(part) if os.path.exists(part) else 0
     if have and expected and have >= expected:
         os.replace(part, dest)
@@ -229,7 +252,7 @@ def pick_asset(assets, want_gpu=False):
 
 
 def find_runner():
-    for root, _dirs, files in os.walk(RUNNER_DIR):
+    for root, _dirs, files in os.walk(os.path.join(brain_dir(), "runner")):
         for name in files:
             if name in ("llama-cli.exe", "llama-cli"):
                 return os.path.join(root, name)
@@ -241,14 +264,14 @@ def runner_lib_dir(binary):
 
 
 def info():
-    data = read_json(BRAIN_JSON)
+    data = read_json(os.path.join(brain_dir(), "brain.json"))
     if not data:
         return None
     binary = find_runner()
     model_path = data.get("model", {}).get("path")
     if not binary or not model_path:
         return None
-    model_path = os.path.join(HOME, model_path) if not os.path.isabs(model_path) else model_path
+    model_path = os.path.abspath(os.path.join(HOME, model_path)) if not os.path.isabs(model_path) else model_path
     if not os.path.exists(model_path):
         return None
     data["runner_path"] = binary
@@ -261,10 +284,56 @@ def is_installed():
 
 
 # ------------------------------------------------------------------ commands
+def dir_report(path):
+    """يرجّع (موجود، قابل للكتابة، فاضي بايت، إجمالي بايت) للمسار."""
+    path = os.path.expanduser(path)
+    if not os.path.isdir(path):
+        return False, False, 0, 0
+    try:
+        probe = os.path.join(path, ".ain-write-test")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+        writable = True
+    except OSError:
+        writable = False
+    try:
+        usage = shutil.disk_usage(path)
+        return True, writable, usage.free, usage.total
+    except OSError:
+        return True, writable, 0, 0
+
+
 def cmd_setup(args):
     key = args.model
     spec = MODELS[key]
-    say("عين: تنزيل العقل. كله جوه %s، ومفيش أي حاجة بتتسطب على النظام." % BRAIN_DIR)
+
+    target = None
+    if getattr(args, "dir", None):
+        target = os.path.abspath(os.path.expanduser(args.dir))
+        exists, writable, free, total = dir_report(target)
+        if not exists:
+            say("الفولدر اللي طلبته مش موجود: %s" % target)
+            say("مش هحط الموديلات في مكان تاني من غير ما تقول. اعمل الفولدر الأول، أو اكتب مسار موجود.")
+            return 2
+        if not writable:
+            say("الفولدر موجود بس مش قابل للكتابة: %s" % target)
+            say("مش هكمل. صلّح الصلاحيات أو اختار مكان تاني.")
+            return 2
+        cfg = _cfg()
+        paths = dict(cfg.get("paths") or {})
+        paths["brain"] = target
+        cfg["paths"] = paths
+        write_json(os.path.join(HOME, "config.json"), cfg)
+        back = (_cfg().get("paths") or {}).get("brain")
+        if back != target:
+            say("حفظت المسار في الإعدادات بس مش رجع زي ما هو (%s). مش هكمل." % back)
+            return 2
+        say("هحط الملفات في: %s  (اتحفظ في الإعدادات، فمش محتاج تقولها تاني)" % target)
+        say("  الفاضي على الدرايف: %s من %s." % (human(free), human(total)))
+
+    bdir = brain_dir()
+    say("عين: تنزيل العقل. كله جوه %s، ومفيش أي حاجة بتتسطب على النظام." % bdir)
     say("")
 
     gpu_name, vram_mb = gpu_info()
@@ -312,6 +381,20 @@ def cmd_setup(args):
     say("الموديل %s براميترز، والترخيص %s — مسموح للاستخدام الشخصي والتجاري بشرط ذكر الترخيص."
         % (spec["params"], spec["license"]))
     say("المكان: %s" % BRAIN_DIR)
+    bdir = brain_dir()
+    exists, writable, free, total = dir_report(bdir)
+    if not exists or not writable:
+        say("فولدر الموديلات مش جاهز: %s (موجود=%s، قابل للكتابة=%s)" % (bdir, exists, writable))
+        say("مش هبدأ تنزيل. اختار مكان تاني بـ --dir.")
+        return 2
+    say("  الفاضي في %s قبل التنزيل: %s." % (bdir, human(free)))
+    if total and (runner_size + model_size) > free:
+        short = (runner_size + model_size) - free
+        say("")
+        say("مش هينفع: التنزيل %s والفاضي %s — ناقص %s."
+            % (human(runner_size + model_size), human(free), human(short)))
+        say("فضّي مساحة، أو اختار درايف تاني: ain brain setup --dir D:\\ain-models")
+        return 2
     say("")
     if not args.yes:
         try:
@@ -322,12 +405,15 @@ def cmd_setup(args):
             say("مفيش حاجة اتزلت. الذاكرة زي ما هي.")
             return 0
 
-    os.makedirs(DL_DIR, exist_ok=True)
-    os.makedirs(MODELS_DIR, exist_ok=True)
+    dl_dir = os.path.join(bdir, "downloads")
+    models_dir = os.path.join(bdir, "models")
+    runner_dir = os.path.join(bdir, "runner")
+    os.makedirs(dl_dir, exist_ok=True)
+    os.makedirs(models_dir, exist_ok=True)
 
     say("")
     say("1) المشغّل:")
-    runner_archive = os.path.join(DL_DIR, asset["name"])
+    runner_archive = os.path.join(dl_dir, asset["name"])
     try:
         path, size, took = download(asset["browser_download_url"], runner_archive, runner_size,
                                     "المشغّل %s" % release.get("tag_name"))
@@ -338,11 +424,11 @@ def cmd_setup(args):
         say("  نفس الأمر هيكمّل من الجزء اللي نزل.")
         return 2
     say("  نزل %s في %s" % (human(size), elapsed_word(took)))
-    say("  بفك الضغط جوه %s" % RUNNER_DIR)
+    say("  بفك الضغط جوه %s" % runner_dir)
     try:
-        if os.path.isdir(RUNNER_DIR):
-            shutil.rmtree(RUNNER_DIR)
-        extract_archive(path, RUNNER_DIR)
+        if os.path.isdir(runner_dir):
+            shutil.rmtree(runner_dir)
+        extract_archive(path, runner_dir)
     except Exception as exc:
         say("  فشل فك الضغط: %s" % exc)
         return 2
@@ -358,7 +444,7 @@ def cmd_setup(args):
 
     say("")
     say("2) الموديل:")
-    model_path = os.path.join(MODELS_DIR, spec["file"])
+    model_path = os.path.join(models_dir, spec["file"])
     try:
         path, size, took = download(model_url, model_path, model_size, "الموديل")
     except KeyboardInterrupt:
@@ -376,15 +462,17 @@ def cmd_setup(args):
         say("  المشغّل رد بخطأ: %s" % probe["error"][:200])
         say("  العقل مش جاهز. الذاكرة والبحث شغالين زي ما هم.")
         return 2
-    say("  رد: %s" % (probe.get("text", "")[:80] or "(فاضي)"))
+    say("  المشغّل شغال ورد على الاختبار.")
 
     rel_model = os.path.relpath(model_path, HOME)
     rel_runner = os.path.relpath(binary, HOME)
-    old = read_json(BRAIN_JSON) or {}
+    old = read_json(brain_json_path()) or {}
     old_model = old.get("model", {}).get("path")
-    write_json(BRAIN_JSON, {
+    write_json(brain_json_path(), {
         "version": 1,
-        "gpu": {"name": gpu_name, "vram_mb": vram_mb, "offload": use_gpu},
+        "gpu": {"name": gpu_name, "vram_mb": vram_mb, "offload": use_gpu,
+                "reason": ("CUDA لأن فيه كارت NVIDIA %s بـ %s" % (gpu_name, human(vram_mb * 1024 * 1024)))
+                          if use_gpu else "CPU لأن مفيش كارت NVIDIA على الجهاز"},
         "installed_at": time.time(),
         "installed_at_text": time.strftime("%Y-%m-%d %H:%M:%S"),
         "runner": {"tag": release.get("tag_name"), "asset": asset["name"],
@@ -403,6 +491,11 @@ def cmd_setup(args):
     say("")
     say("خلص. العقل جاهز: %s + %s." % (spec["file"], release.get("tag_name")))
     say("  `ain ask \"سؤالك\" --answer` هيجاوب من الذاكرة بمصادره.")
+    try:
+        free_after = shutil.disk_usage(bdir).free
+        say("  الفاضي في %s بعد التنزيل: %s." % (bdir, human(free_after)))
+    except OSError:
+        pass
     say("  `ain brain status` هيوريك الموديل وحجمه ورام الجهاز.")
     say(READONLY_NOTE)
     return 0
@@ -427,13 +520,12 @@ def cmd_status(args):
     say("  حجم الموديل على القرص: %s" % human(model.get("size", 0)))
     say("  المشغّل: llama.cpp %s (%s)" % (runner.get("tag", "؟"), runner.get("asset", "؟")))
     gpu = data.get("gpu") or {}
-    if gpu.get("name"):
-        say("  الكارت: %s (%s)، والشغل عليه: %s"
-            % (gpu["name"], human(int(gpu.get("vram_mb", 0)) * 1024 * 1024),
-               "على الكارت (CUDA)" if gpu.get("offload") else "على المعالج (CPU)"))
-    else:
-        say("  الكارت: مفيش NVIDIA، فالشغل على المعالج (CPU).")
+    say("  المشغّل اللي اتختار: %s" % (gpu.get("reason") or
+        ("CUDA لأن فيه كارت NVIDIA" if gpu.get("offload") else "CPU لأن مفيش كارت NVIDIA على الجهاز")))
     say("  المسار: %s" % os.path.dirname(data["model_path"]))
+    exists, writable, free, total = dir_report(brain_dir())
+    if exists:
+        say("  فاضي على الدرايف ده: %s من %s." % (human(free), human(total)))
     say("  اتسطب: %s (%s)" % (data.get("installed_at_text", "؟"), ago(data.get("installed_at", time.time()))))
     if total_ram:
         need = int(model.get("size", 0) * 1.7)
@@ -473,7 +565,7 @@ def run_model(binary, model_path, question, passages, max_tokens=160, ctx=1536):
                              for i, p in enumerate(passages))
         user = "السؤال: %s\n\nالمقاطع:\n%s\n\nالإجابة:" % (question, ctx_text)
     threads = str(max(1, min(cpu_count(), 8)))
-    gpu = (read_json(BRAIN_JSON) or {}).get("gpu") or {}
+    gpu = (read_json(brain_json_path()) or {}).get("gpu") or {}
     ngl = "99" if gpu.get("offload") else "0"
     cmd = [binary, "-m", model_path]
     if passages is not None:
@@ -546,6 +638,157 @@ def answer(question, passages):
             "tok_s": result.get("tok_s"), "rss_mb": result.get("rss_mb")}
 
 
+
+KEYS = {
+    "brain": ("مكان المشغّل والموديلات", lambda: brain_dir()),
+    "memory": ("مكان الذاكرة (نص الصفحات والملفات والفهرس)", None),
+}
+
+
+def _memory_dir():
+    from ain_mem import MEM_DIR
+    return data_dir("memory", MEM_DIR)
+
+
+def _tree_size(path):
+    total = 0
+    files = 0
+    for root, _dirs, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+                files += 1
+            except OSError:
+                pass
+    return total, files
+
+
+def _move_tree(src, dst):
+    """ينسخ، يتأكد، وبعدين يشيل القديم. بيرجع (اتنقل، رسالة)."""
+    src = os.path.abspath(src)
+    dst = os.path.abspath(dst)
+    if not os.path.isdir(src):
+        return False, "مفيش حاجة تتنقل: %s مش موجود" % src
+    if os.path.abspath(dst).startswith(src + os.sep):
+        return False, "مش هحط الفولدر جوه نفسه"
+    need, files = _tree_size(src)
+    exists, writable, free, total = dir_report(dst)
+    if not exists:
+        return False, "الفولدر الجديد مش موجود: %s" % dst
+    if not writable:
+        return False, "الفولدر الجديد مش قابل للكتابة: %s" % dst
+    if need > free:
+        return False, "مش هينفع: المطلوب %s والفاضي %s — ناقص %s" % (
+            human(need), human(free), human(need - free))
+    say("  بنسخ %s من %s إلى %s" % (files_word(files), human(need), dst))
+    import hashlib
+    for root, _dirs, names in os.walk(src):
+        rel = os.path.relpath(root, src)
+        target_root = os.path.join(dst, rel) if rel != "." else dst
+        os.makedirs(target_root, exist_ok=True)
+        for name in names:
+            source = os.path.join(root, name)
+            target = os.path.join(target_root, name)
+            shutil.copy2(source, target)
+            size_ok = os.path.getsize(source) == os.path.getsize(target)
+            if not size_ok:
+                return False, "النسخة مش بنفس الحجم: %s" % target
+            if os.path.getsize(source) <= 256 * 1024 * 1024:
+                def digest(p):
+                    h = hashlib.sha256()
+                    with open(p, "rb") as f:
+                        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                            h.update(chunk)
+                    return h.hexdigest()
+                if digest(source) != digest(target):
+                    return False, "النسخة مش مطابقة بالبصمة: %s" % target
+    say("  اتأكدت من كل ملف (حجم، وبصمة للملفات الصغيرة).")
+    removed = 0
+    for root, dirs, names in os.walk(src, topdown=False):
+        for name in names:
+            try:
+                os.remove(os.path.join(root, name))
+                removed += 1
+            except OSError:
+                pass
+        for name in dirs:
+            try:
+                os.rmdir(os.path.join(root, name))
+            except OSError:
+                pass
+    try:
+        os.rmdir(src)
+    except OSError:
+        pass
+    return True, "اتنقل %s، واتشال القديم بعد التحقق" % files_word(removed)
+
+
+def cmd_config(args):
+    cfg = _cfg()
+    paths = dict(cfg.get("paths") or {})
+    if args.action in (None, "list"):
+        say("إعدادات الأماكن. الافتراضي كله جوه %s." % HOME)
+        for key, (label, _getter) in KEYS.items():
+            current = paths.get(key)
+            if key == "brain":
+                where = brain_dir()
+            else:
+                where = _memory_dir()
+            if current:
+                exists, writable, free, total = dir_report(where)
+                state = "مختار عندك" + ("" if exists and writable else " (فيه مشكلة!)")
+                say("  %-7s %s" % (key, where))
+                say("          %s — %s، فاضي %s" % (label, state, human(free) if exists else "؟"))
+            else:
+                say("  %-7s %s  (الافتراضي)" % (key, where))
+                say("          %s" % label)
+        say("")
+        say("النقل: ain config set memory D:\\ain-data")
+        say(READONLY_NOTE)
+        return 0
+
+    if args.action == "set":
+        key = args.key
+        if key not in KEYS:
+            say("مفتاح مش معروف: %s (المتاح: %s)" % (key, "، ".join(sorted(KEYS))))
+            return 2
+        if not args.path:
+            say("اكتب المسار: ain config set %s D:\\ain-data" % key)
+            return 2
+        target = os.path.abspath(os.path.expanduser(args.path))
+        exists, writable, free, total = dir_report(target)
+        if not exists:
+            say("الفولدر مش موجود: %s" % target)
+            say("مش هحط البيانات في مكان مش موجود، ومش هرجع للافتراضي في السر.")
+            return 2
+        if not writable:
+            say("الفولدر مش قابل للكتابة: %s" % target)
+            return 2
+        current = brain_dir() if key == "brain" else _memory_dir()
+        if os.path.abspath(current) == target:
+            say("هو هو المكان الحالي: %s" % target)
+            return 0
+        ok, message = _move_tree(current, target)
+        if not ok:
+            say("وقف النقل: %s" % message)
+            say("القديم زي ما هو. مفيش حاجة اتغيرت في الإعدادات.")
+            return 2
+        say("  %s" % message)
+        paths[key] = target
+        cfg["paths"] = paths
+        write_json(os.path.join(HOME, "config.json"), cfg)
+        back = (_cfg().get("paths") or {}).get(key)
+        if back != target:
+            say("كتبت الإعدادات بس مش رجعت زي ما هي (%s). راجع %s" % (back, os.path.join(HOME, "config.json")))
+            return 2
+        say("  الإعدادات اتقرت تاني: %s = %s" % (key, back))
+        say(READONLY_NOTE)
+        return 0
+
+    say("استخدم: ain config list  أو  ain config set <brain|memory> <path>")
+    return 2
+
+
 def cmd_catalog(args):
     total_ram, avail_ram = mem_info()
     gpu_name, vram_mb = gpu_info()
@@ -587,8 +830,9 @@ def cmd_catalog(args):
 def add_subcommands(sub):
     p = sub.add_parser("brain", help="العقل: تنزيل موديل محلي، وحالته")
     p.add_argument("action", nargs="?", default="status", choices=["setup", "status", "catalog"])
-    p.add_argument("--model", default="medium", choices=sorted(MODELS))
+    p.add_argument("--model", default="1.5b", choices=sorted(MODELS))
     p.add_argument("--yes", action="store_true", help="من غير سؤال قبل التنزيل")
+    p.add_argument("--dir", default=None, help="مكان تاني للمشغّل والموديلات (بيتحفظ في الإعدادات)")
     def dispatch(a):
         if a.action == "setup":
             return cmd_setup(a)
