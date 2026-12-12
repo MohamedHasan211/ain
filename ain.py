@@ -811,6 +811,8 @@ def build_parser():
     ain_health.add_subcommands(sub)
     import ain_apps
     ain_apps.add_subcommands(sub)
+    import ain_ui
+    ain_ui.add_subcommands(sub)
     pc = sub.add_parser("config", help="أماكن البيانات: list / set")
     pc.add_argument("action", nargs="?", default="list", choices=["list", "set"])
     pc.add_argument("key", nargs="?", default=None)
