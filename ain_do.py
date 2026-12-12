@@ -817,7 +817,7 @@ def recycle_windows(path, mode="recycle"):
             fh.write(TRASH_PS)
         res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive",
                               "-ExecutionPolicy", "Bypass", "-File", ps1],
-                             capture_output=True, text=True, timeout=120, env=env)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=env)
     finally:
         try:
             os.remove(ps1)
@@ -847,13 +847,12 @@ def path_size(path):
 
 def is_system_folder(path):
     """فولدرات النظام وفولدر المستخدم نفسه: المسح فيها مش غرض الأداة."""
-    if os.name != "nt":
-        return path in ("/", "/usr", "/etc", "/bin", "/boot", "/lib", "/var", "/home")
+    if os.name != "nt" and path in ("/", "/usr", "/etc", "/bin", "/boot", "/lib", "/var", "/home"):
+        return True
     roots = [os.environ.get("SystemRoot") or "C:\\Windows",
              os.environ.get("ProgramFiles") or "C:\\Program Files",
              os.environ.get("ProgramFiles(x86)") or "C:\\Program Files (x86)",
-             os.environ.get("ProgramData") or "C:\\ProgramData",
-             os.environ.get("USERPROFILE") or ""]
+             os.environ.get("ProgramData") or "C:\\ProgramData"]
     low = os.path.normcase(os.path.abspath(path))
     for root in roots:
         if not root:
@@ -861,6 +860,11 @@ def is_system_folder(path):
         r = os.path.normcase(os.path.abspath(root))
         if low == r or low.startswith(r + os.sep):
             return True
+    # فولدر المستخدم نفسه بس (C:\Users\Fantastic)، مش اللي جواه:
+    # التنزيلات والمستندات والديسكتوب لازم يفضلوا ينفعوا يتمسحوا.
+    profile = os.environ.get("USERPROFILE") or ""
+    if profile and low == os.path.normcase(os.path.abspath(profile)):
+        return True
     return False
 
 
@@ -1153,7 +1157,7 @@ def cmd_write(args):
     detail = ""
     try:
         res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                              WRITE_PS, "-Text", text], capture_output=True, text=True, timeout=40)
+                              WRITE_PS, "-Text", text], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
         out = (res.stdout or "").strip()
         if out == "value-ok":
             ok, how, detail = True, "UI Automation (ValuePattern)", "اتأكدت إني قريت النص تاني زي ما كتبته"
