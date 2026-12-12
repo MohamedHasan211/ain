@@ -1,173 +1,40 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""عين (ain) - طبقة الحس على اللابتوب.
-
-بتقرا بس. ما بتمسحش، وما بتنقلش، وما بتعدلش أي ملف بره فولدر بياناتها.
-"""
-
 import argparse
 import hashlib
 import json
 import os
-import stat
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
-VERSION = "1.0.0"
-
-HOME = os.environ.get("AIN_HOME") or os.path.join(os.path.expanduser("~"), ".ain")
-CONFIG_PATH = os.path.join(HOME, "config.json")
-INDEX_PATH = os.path.join(HOME, "index.json")
-PREV_PATH = os.path.join(HOME, "index.prev.json")
-HASHES_PATH = os.path.join(HOME, "hashes.json")
-
-SKIP_DIR_NAMES = {
-    "windows", "program files", "program files (x86)", "programdata", "appdata",
-    "node_modules", "$recycle.bin", "system volume information", "windows.old",
-    "recovery", "perflogs", "__pycache__", "site-packages", ".git",
-}
-SKIP_DIR_SUFFIXES = ("~",)
-HASH_DEFAULT_MB = 8
-READONLY_NOTE = "الأداة دي بتقرا بس: ما بتمسحش وما بتنقلش وما بتعدلش أي ملف بره فولدر بياناتها."
-
-
-# ---------------------------------------------------------------- output helpers
-def setup_stdout():
-    if os.name == "nt":
-        try:
-            import ctypes
-            ctypes.windll.kernel32.SetConsoleOutputCP(65001)
-            ctypes.windll.kernel32.SetConsoleCP(65001)
-        except Exception:
-            pass
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
-
-
-def human(n):
-    if n is None:
-        return "؟"
-    units = ["بايت", "كيلو", "ميجا", "جيجا", "تيرا"]
-    v = float(n)
-    i = 0
-    while v >= 1024 and i < len(units) - 1:
-        v /= 1024.0
-        i += 1
-    if i == 0:
-        return "%d %s" % (int(v), units[i])
-    return "%.1f %s" % (v, units[i])
-
-
-def human_count(n, singular, plural, dual=None):
-    if n == 1:
-        return "ملف واحد" if singular == "ملف" else singular
-    if n == 2 and dual:
-        return dual
-    if n <= 10:
-        return "%d %s" % (n, plural)
-    return "%d %s" % (n, plural)
-
-
-def files_word(n):
-    if n == 1:
-        return "ملف واحد"
-    if n == 2:
-        return "ملفين"
-    if n <= 10:
-        return "%d ملفات" % n
-    return "%d ملف" % n
-
-
-def dirs_word(n):
-    if n == 1:
-        return "فولدر واحد"
-    if n == 2:
-        return "فولدرين"
-    if n <= 10:
-        return "%d فولدرات" % n
-    return "%d فولدر" % n
-
-
-def zero_ok(n):
-    return "ولا ملف" if n == 0 else files_word(n)
-
-
-def groups_word(n):
-    if n == 1:
-        return "مجموعة واحدة"
-    if n == 2:
-        return "مجموعتين"
-    if n <= 10:
-        return "%d مجموعات" % n
-    return "%d مجموعة" % n
-
-
-def dt(ts):
-    try:
-        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
-    except Exception:
-        return "؟"
-
-
-def ago(ts):
-    delta = time.time() - ts
-    if delta < 90:
-        return "من أقل من دقيقة"
-    minutes = delta / 60.0
-    if minutes < 60:
-        return "من %d دقيقة" % int(minutes)
-    hours = minutes / 60.0
-    if hours < 24:
-        return "من %d ساعة" % int(hours)
-    days = int(hours / 24)
-    if days == 1:
-        return "من يوم"
-    return "من %d أيام" % days
-
-
-def elapsed_word(seconds):
-    if seconds < 60:
-        return "%.1f ثانية" % seconds
-    minutes = int(seconds // 60)
-    rest = int(seconds % 60)
-    return "%d دقيقة و%d ثانية" % (minutes, rest)
-
-
-def say(line=""):
-    print(line)
-    sys.stdout.flush()
-
-
-def guard_write(path):
-    """كل كتابة لازم تكون جوه فولدر بيانات الأداة."""
-    root = os.path.abspath(HOME)
-    target = os.path.abspath(path)
-    if os.path.commonpath([root, target]) != root:
-        raise RuntimeError("محاولة كتابة بره فولدر البيانات اترفضت: %s" % target)
-
-
-def write_json(path, data):
-    guard_write(path)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
-    os.replace(tmp, path)
-
-
-def read_json(path, default=None):
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return default
-    except Exception:
-        return default
-
+from ain_core import (
+    VERSION,
+    HOME,
+    CONFIG_PATH,
+    INDEX_PATH,
+    PREV_PATH,
+    HASHES_PATH,
+    SKIP_DIR_NAMES,
+    SKIP_DIR_SUFFIXES,
+    HASH_DEFAULT_MB,
+    READONLY_NOTE,
+    setup_stdout,
+    human,
+    files_word,
+    dirs_word,
+    groups_word,
+    zero_ok,
+    dt,
+    ago,
+    elapsed_word,
+    say,
+    guard_write,
+    write_json,
+    read_json,
+    HIDDEN_ATTR,
+    has_hidden_attr,
+    skip_dir_reason,
+    norm_ar,
+)
 
 # ---------------------------------------------------------------- config
 def default_config():
@@ -189,26 +56,6 @@ def load_config():
     cfg.setdefault("roots", [])
     cfg.setdefault("hash_max_mb", HASH_DEFAULT_MB)
     return cfg
-
-
-# ---------------------------------------------------------------- scanning
-HIDDEN_ATTR = 0x2
-
-
-def has_hidden_attr(st):
-    return bool(getattr(st, "st_file_attributes", 0) & HIDDEN_ATTR)
-
-
-def skip_dir_reason(name):
-    low = name.lower()
-    if low in SKIP_DIR_NAMES:
-        return "فولدر مستثنى بالاسم (%s)" % name
-    if low.startswith("."):
-        return "فولدر مخفي (%s)" % name
-    for suf in SKIP_DIR_SUFFIXES:
-        if low.endswith(suf):
-            return "نسخة مؤقتة (%s)" % name
-    return None
 
 
 def hash_file(path, limit_bytes):
@@ -674,6 +521,14 @@ def cmd_status(args):
     say("  البيانات: %s" % HOME)
     say("  الإعدادات: %s" % CONFIG_PATH)
     say("  المسارات في الإعدادات: %s" % ("، ".join(cfg.get("roots", [])) or "مفيش"))
+    try:
+        import ain_mem
+        st = ain_mem.memory_stats()
+        say("  الذاكرة: %d مستند (%d صفحات، %d ملفات)، %s حرف، %s على القرص."
+            % (st["docs"], st["pages"], st["files"],
+               human(st["chars"]), human(st["bytes"])))
+    except Exception:
+        pass
     if not index:
         say("  آخر فهرسة: مفيش. شغّل: ain index")
         say(READONLY_NOTE)
@@ -795,6 +650,9 @@ def build_parser():
     pr.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])
     pr.add_argument("paths", nargs="*")
     pr.set_defaults(func=cmd_roots)
+
+    import ain_mem
+    ain_mem.add_subcommands(sub)
     return p
 
 
