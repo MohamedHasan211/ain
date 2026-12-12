@@ -247,17 +247,21 @@ def lock_owner():
         return None, "the lock record has no pid"
     if not _pid_alive(pid):
         return None, "the recorded process is not running (stale lock)"
-    if os.name != "nt":
+    if os.name == "nt":
+        cmdline = _win_cmdline(pid)
+        if cmdline is None:
+            return None, "could not read the recorded process command line"
+    else:
         try:
             with open("/proc/%d/cmdline" % pid, "rb") as fh:
                 cmdline = fh.read().decode("utf-8", "replace")
         except Exception:
             return None, "could not read the recorded process"
-        entry = record.get("ain") or ""
-        if "ain" not in cmdline:
-            return None, "the recorded process is not ain"
-        if entry and os.path.basename(entry) not in cmdline and entry not in cmdline:
-            return None, "the recorded process is a different ain copy"
+    entry = record.get("ain") or ""
+    if "ain" not in cmdline:
+        return None, "the recorded process is not ain"
+    if entry and os.path.basename(entry) not in cmdline and entry not in cmdline:
+        return None, "the recorded process is a different ain copy"
     return pid, ""
 
 
@@ -587,16 +591,33 @@ def cmd_live_start(args):
     return run_loop(args)
 
 
+def _win_cmdline(pid):
+    """سطر أوامر العملية على ويندوز، أو None لو مقدرناش نتأكد."""
+    try:
+        ps = ("Get-CimInstance Win32_Process -Filter \"ProcessId=%d\" | "
+              "Select-Object -ExpandProperty CommandLine" % int(pid))
+        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                             capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=20)
+        if res.returncode != 0:
+            return None
+        out = (res.stdout or "").strip()
+        return out or None
+    except Exception:
+        return None
+
+
 def pid_looks_like_ain(pid):
     """نتأكد إن الـpid ده عين فعلاً قبل ما نقتله: ملف pid قديم ممكن يشاور على أي حاجة."""
     try:
         if os.name != "nt":
             with open("/proc/%d/cmdline" % pid, "rb") as fh:
                 return b"ain" in fh.read()
-        res = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace")
-        out = (res.stdout or "").lower()
-        return "python" in out
+        # على ويندوز: سطر الأوامر الكامل. لو مقدرناش نقراه، منقتلش حاجة (fail safe).
+        cmdline = _win_cmdline(pid)
+        if cmdline is None:
+            return False
+        return "ain" in cmdline.lower()
     except Exception:
         return False
 
