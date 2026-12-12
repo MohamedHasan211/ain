@@ -69,7 +69,7 @@ def meta_path():
 
 def model_dir():
     import ain_brain
-    return ain_brain.MODELS_DIR
+    return ain_brain.MODELS_DIR()
 
 
 def model_path():
