@@ -1,0 +1,622 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""عين: القدرة الناقصة. لما الهدف يحتاج حاجة مفيش أمر بيعملها، بتدوّر وتقرا،
+وبتكتب الكود اللي ناقص، وبتشغّله، وبتقول النتيجة. من غير ما تسأل.
+
+الكود اللي بتكتبه بيتحفظ في .ain\\skills\\<الاسم>\\ مع skill.json، وتقدر تشوفه
+وتمسحه: ain skills list / show / remove.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+from ain_core import HOME, say, human, read_json, write_json, guard_write, secs_word
+
+MAX_ATTEMPTS = 3
+RESULT_TAG = "AIN_RESULT"
+RUN_TIMEOUT = 120
+
+
+def skills_root():
+    return os.path.join(HOME, "skills")
+
+
+def slugify(text):
+    text = (text or "").strip().lower()
+    text = re.sub(r"[\s\u064b-\u0652]+", "_", text)
+    text = re.sub(r"[^\w\u0600-\u06ff]+", "_", text)
+    text = re.sub(r"_+", "_", text).strip("_")
+    return text[:40] or "skill"
+
+
+def skill_dir(name):
+    return os.path.join(skills_root(), name)
+
+
+def meta_path(name):
+    return os.path.join(skill_dir(name), "skill.json")
+
+
+def code_path(name):
+    return os.path.join(skill_dir(name), name + ".py")
+
+
+def load_meta(name):
+    return read_json(meta_path(name))
+
+
+def all_skills():
+    root = skills_root()
+    out = []
+    if not os.path.isdir(root):
+        return out
+    for name in sorted(os.listdir(root)):
+        path = os.path.join(root, name)
+        if not os.path.isdir(path):
+            continue
+        meta = read_json(os.path.join(path, "skill.json")) or {}
+        meta.setdefault("name", name)
+        meta["path"] = os.path.join(path, name + ".py")
+        out.append(meta)
+    return out
+
+
+def find_by_need(need):
+    want = slugify(need)
+    for meta in all_skills():
+        if meta.get("need_slug") == want:
+            return meta
+    return None
+
+
+# ------------------------------------------------------------------ الوصفات
+# وصفة = قالب كود حقيقي + كلمات بتدل عليها. الوصفة بتتكتب في ملف، وبتتشغّل كعملية
+# منفصلة، وبتتحقق من نتيجتها. مش سكربت جوه الأداة.
+RECIPES = [
+    {
+        "name": "biggest_folders",
+        "words": ["اكبر فولدر", "أكبر فولدر", "اكبر مجلد", "أكبر مجلد", "فولدرات",
+                  "المجلدات", "folders", "biggest folder", "بتاكل مساحة", "بياكل مساحة"],
+        "needs_arg": "فولدر",
+        "code": '''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""أكبر الفولدرات جوه فولدر إنت بتسميه، وبكام ميجا كل واحد."""
+import json, os, sys
+
+root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~")
+limit = int(sys.argv[2]) if len(sys.argv) > 2 else 5
+safe = len(sys.argv) > 3 and sys.argv[3] == "safe"
+
+
+def tree_size(path):
+    total = 0
+    if safe:
+        try:
+            for name in os.listdir(path):
+                full = os.path.join(path, name)
+                if os.path.isfile(full):
+                    try:
+                        total += os.path.getsize(full)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return total
+    for here, dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(here, name))
+            except OSError:
+                pass
+    return total
+
+
+try:
+    names = os.listdir(root)
+except OSError as exc:
+    print("%s " % "AIN_RESULT" + json.dumps({"ok": False, "error": str(exc), "root": root},
+                                            ensure_ascii=False))
+    sys.exit(1)
+
+rows = []
+for name in names:
+    full = os.path.join(root, name)
+    if os.path.isdir(full):
+        rows.append([name, tree_size(full)])
+rows.sort(key=lambda row: -row[1])
+rows = rows[:limit]
+for name, size in rows:
+    print("%9.1f ميجا  %s" % (size / 1048576.0, name))
+print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows),
+                                  "top": [[n, s] for n, s in rows[:3]]}, ensure_ascii=False))
+''',
+    },
+    {
+        "name": "count_by_ext",
+        "words": ["انواع الملفات", "أنواع الملفات", "نوع الملفات", "امتداد", "امتدادات",
+                  "extension", "ext", "عدد الملفات", "count files", "كام ملف"],
+        "needs_arg": "فولدر",
+        "code": '''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""عدد الملفات وحجمها لكل امتداد جوه فولدر."""
+import collections, json, os, sys
+
+root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~")
+limit = int(sys.argv[2]) if len(sys.argv) > 2 else 8
+safe = len(sys.argv) > 3 and sys.argv[3] == "safe"
+
+counts = collections.Counter()
+sizes = collections.Counter()
+total = 0
+if not os.path.isdir(root):
+    print("AIN_RESULT " + json.dumps({"ok": False, "error": "مش فولدر: %s" % root},
+                                     ensure_ascii=False))
+    sys.exit(1)
+walk = [(root, [], sorted(os.listdir(root)))] if safe else os.walk(root)
+for here, dirs, files in walk:
+    for name in files:
+        ext = os.path.splitext(name)[1].lower() or "(بدون امتداد)"
+        counts[ext] += 1
+        total += 1
+        try:
+            sizes[ext] += os.path.getsize(os.path.join(here, name))
+        except OSError:
+            pass
+top = counts.most_common(limit)
+for ext, count in top:
+    print("%-16s %6d ملف   %9.1f ميجا" % (ext, count, sizes[ext] / 1048576.0))
+print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "files": total,
+                                  "extensions": len(counts),
+                                  "top": [[e, c] for e, c in top[:3]]}, ensure_ascii=False))
+''',
+    },
+    {
+        "name": "text_stats",
+        "words": ["كلمات", "سطور", "حروف", "words", "lines", "chars", "احصاء نص",
+                  "إحصاء نص", "احصائيات نص"],
+        "needs_arg": "ملف",
+        "code": '''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""عدد السطور والكلمات والحروف في ملف نصي."""
+import json, os, sys
+
+path = sys.argv[1] if len(sys.argv) > 1 else ""
+safe = len(sys.argv) > 3 and sys.argv[3] == "safe"
+if not path or not os.path.isfile(path):
+    print("AIN_RESULT " + json.dumps({"ok": False, "error": "مفيش ملف في المسار: %s" % path},
+                                     ensure_ascii=False))
+    sys.exit(1)
+with open(path, "rb") as fh:
+    raw = fh.read(200000 if safe else 4000000)
+data = raw.decode("utf-8", "replace")
+lines = data.count("\\n") + 1
+words = len(data.split())
+print("سطور: %d، كلمات: %d، حروف: %d" % (lines, words, len(data)))
+print("AIN_RESULT " + json.dumps({"ok": True, "path": path, "lines": lines,
+                                  "words": words, "chars": len(data)}, ensure_ascii=False))
+''',
+    },
+]
+
+
+def pick_recipe(need):
+    low = (need or "").lower()
+    best = None
+    best_score = 0
+    for recipe in RECIPES:
+        score = sum(1 for word in recipe["words"] if word.lower() in low)
+        if score > best_score:
+            best, best_score = recipe, score
+    return best
+
+
+# ------------------------------------------------------------------ الكاتب
+def write_template(recipe, variant=None):
+    code = recipe["code"]
+    if variant == "safe":
+        code = code.replace('safe = len(sys.argv) > 3 and sys.argv[3] == "safe"', "safe = True")
+    return code
+
+
+def write_brain(need, passages, error=None, attempt=1):
+    """بيخلّي الموديل المحلي يكتب السكربت. بيرمي لو الموديل مش متسطّب."""
+    import ain_brain
+    if not ain_brain.is_installed():
+        raise RuntimeError("الموديل المحلي مش متسطّب (ain brain setup)")
+    binary, model_path = ain_brain.find_runner(), ain_brain.brain_json_path()
+    info = read_json(model_path) or {}
+    model_file = info.get("model_path")
+    if not binary or not model_file or not os.path.isfile(model_file):
+        raise RuntimeError("ملفات الموديل ناقصة، شغّل: ain brain setup")
+    prompt = (
+        "اكتب سكربت بايثون واحد بس، من غير أي كلام قبله أو بعده، يحل الحاجة دي:\n%s\n\n"
+        "قواعد: بايثون 3 قياسي بس (مكتبات ستاندرد)، يقرا مدخلاته من sys.argv، "
+        "يطبع سطر أخير بالشكل: %s {json} وفيه ok: true لو نجح، "
+        "ولو فشل يطبع ok: false وerror. من غير أي كتابة أو مسح للملفات."
+        % (need, RESULT_TAG))
+    if error:
+        prompt += "\n\nالمحاولة اللي فاتت فشلت بالخطأ ده، صلّحه بالظبط:\n%s" % error[:800]
+    text = ain_brain.run_model(binary, model_file, prompt, passages[:3],
+                               max_tokens=900, ctx=2048)
+    return extract_code(text)
+
+
+def extract_code(text):
+    if not text:
+        raise RuntimeError("الموديل رجّع كلام فاضي")
+    block = re.search(r"```(?:python)?\s*(.+?)```", text, re.S)
+    code = block.group(1) if block else text
+    if "import" not in code:
+        raise RuntimeError("اللي رجّع الموديل مش كود بايثون")
+    return code.strip() + "\n"
+
+
+# ------------------------------------------------------------------ التشغيل والتحقق
+def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.setdefault("PYTHONUTF8", "1")
+    if extra_env:
+        env.update(extra_env)
+    cmd = [sys.executable, path] + [str(a) for a in args]
+    t0 = time.time()
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return {"code": 124, "out": "", "err": "خد وقت أطول من %d ثانية" % timeout,
+                "seconds": time.time() - t0, "result": None}
+    out = proc.stdout or ""
+    err = proc.stderr or ""
+    result = None
+    for line in out.splitlines():
+        if line.startswith(RESULT_TAG):
+            try:
+                result = json.loads(line[len(RESULT_TAG):].strip())
+            except Exception:
+                result = {"ok": False, "error": "سطر النتيجة مش JSON مفهوم"}
+    return {"code": proc.returncode, "out": out.strip(), "err": err.strip()[-800:],
+            "seconds": time.time() - t0, "result": result}
+
+
+def verify(run):
+    if run.get("result") is None:
+        return False, "مفيش سطر نتيجة (%s) في المخرجات" % RESULT_TAG
+    if not run["result"].get("ok"):
+        return False, "السكربت قال إنه فشل: %s" % (run["result"].get("error") or "من غير سبب")
+    if run.get("code") != 0:
+        return False, "الكود خلص بكود %s" % run.get("code")
+    return True, ""
+
+
+# ------------------------------------------------------------------ البحث والقراءة
+def gather(need, max_pages=3):
+    """بيدوّر في الذاكرة، ولو ملقاش بيروح يقرا من مصدر لو الإدمان فيه رابط."""
+    found = []
+    try:
+        import ain_mem
+        docs = ain_mem.load_index()
+        passages = ain_mem.retrieve_question(need, docs, limit=3)
+        for item in passages:
+            entry = item[0] if isinstance(item, (tuple, list)) else item
+            source = entry.get("source") if isinstance(entry, dict) else None
+            text = ""
+            if isinstance(entry, dict):
+                text = ain_mem.read_doc_text(entry) or ""
+            if text:
+                found.append({"source": source or "?", "text": text[:4000]})
+    except Exception:
+        pass
+    url = None
+    match = re.search(r"https?://[^\s،,]+", need or "")
+    if match:
+        url = match.group(0)
+    if url and not found:
+        try:
+            import ain_fetch
+            got = None
+            why = ""
+            try:
+                got = ain_fetch.fetch_http(url)
+            except Exception as exc:
+                why = "HTTP عادي: %s" % exc
+                ok, _ = ain_fetch.browser_available()
+                if ok:
+                    try:
+                        got = ain_fetch.fetch_browser(url, os.path.join(HOME, "chrome"))
+                        why += "، وبعدين المتصفح جابها"
+                    except Exception as exc2:
+                        why += "، والمتصفح كمان: %s" % exc2
+            if got:
+                title, text, _links = ain_mem.extract_page(got["data"], got["charset"])
+                found.append({"source": url, "text": text[:4000], "title": title})
+                try:
+                    ain_mem.save_doc("page", url, title, text, extra={"host": ain_mem.host_of(url)})
+                except Exception:
+                    pass
+        except Exception as exc:
+            found.append({"source": url, "text": "", "error": str(exc)[:200]})
+    return found[:max_pages]
+
+
+# ------------------------------------------------------------------ البناء
+def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
+          timeout=RUN_TIMEOUT, quiet=False):
+    """الخطوة الكاملة: يدوّر ويقرا، يكتب، يشغّل، ويتحقق. بيرجع dict فيه كل حاجة."""
+    slug = name or slugify(need)
+    folder = skill_dir(slug)
+    script = code_path(slug)
+    run_args = list(args or [])
+    started = time.time()
+    record = {"need": need, "need_slug": slugify(need), "name": slug, "args": run_args,
+              "created": datetime.now().isoformat(timespec="seconds"),
+              "attempts": [], "sources": [], "status": "building", "writer": None}
+    if not quiet:
+        say("عين: محتاجة حاجة مش موجودة كأمر — هبنيها.")
+        say("  الطلب: %s" % need)
+        say("  هدوّر الأول في اللي اتعلمته، وبعدين أكتب الكود وأشغّله.")
+        say("")
+
+    sources = gather(need)
+    record["sources"] = [{"source": s.get("source"), "chars": len(s.get("text") or "")}
+                         for s in sources]
+    if not quiet:
+        if sources:
+            say("  [بحث] لقيت %d مصدر في الذاكرة/الويب: %s"
+                % (len(sources), "، ".join(str(s.get("source"))[:40] for s in sources)))
+        else:
+            say("  [بحث] مفيش مصدر في الذاكرة عن الحاجة دي، فهكتب من اللي أعرفه.")
+
+    recipe = pick_recipe(need)
+    if writer == "auto":
+        writer = "template" if recipe else "brain"
+    record["writer"] = writer
+
+    os.makedirs(folder, exist_ok=True)
+    guard_write(folder)
+
+    prev_error = None
+    last_run = None
+    ok = False
+    for attempt in range(1, attempts + 1):
+        changed = None
+        code = None
+        if writer == "template":
+            if not recipe:
+                break
+            if attempt == 1:
+                code = write_template(recipe)
+                changed = "أول محاولة: الوصفة زي ما هي"
+            elif attempt == 2:
+                if run_args and not os.path.exists(str(run_args[0])):
+                    run_args = [os.path.expanduser("~")]
+                    changed = "غيّرت المدخل: المسار اللي إدّيته مش موجود، جرّبت فولدر المستخدم"
+                else:
+                    code = write_template(recipe)
+                    changed = "غيّرت الطريقة: جرّبت نفس الوصفة بمُدخل مختلف (فولدر المستخدم)"
+                    run_args = [os.path.expanduser("~")]
+            else:
+                code = write_template(recipe, variant="safe")
+                changed = "غيّرت حاجة واحدة: بسّطت الكود (من غير مشي في الفولدرات الفرعية)"
+        else:
+            try:
+                code = write_brain(need, [s.get("text") or "" for s in sources],
+                                   error=prev_error, attempt=attempt)
+                changed = ("أول محاولة: كتبت من الموديل المحلي" if attempt == 1
+                           else "غيّرت حاجة واحدة: رجّعت للموديل الخطأ اللي حصل وطلبت تصليحه بالظبط")
+            except Exception as exc:
+                record["attempts"].append({"n": attempt, "changed": "الكاتب فشل",
+                                           "error": str(exc)[:300], "ok": False})
+                prev_error = str(exc)
+                if not quiet:
+                    say("  [محاولة %d] الكاتب فشل: %s" % (attempt, exc))
+                continue
+
+        if code is None:
+            if not os.path.isfile(script):
+                record["attempts"].append({"n": attempt, "changed": changed, "ok": False,
+                                           "error": "مفيش كود اتكتب"})
+                continue
+            reused = True
+        else:
+            reused = False
+            with open(script, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(code)
+
+        if not quiet:
+            say("  [محاولة %d] %s" % (attempt, changed))
+            if reused:
+                say("    نفس الكود اللي كتبته قبل كده، شغّلته بمُدخل مختلف: %s"
+                    % ("، ".join(str(a) for a in run_args) or "من غير مُدخلات"))
+            else:
+                say("    كتبت %s سطر في %s" % (len(code.splitlines()), script))
+
+        run = run_script(script, run_args, timeout=timeout)
+        last_run = run
+        passed, why = verify(run)
+        attempt_rec = {"n": attempt, "changed": changed, "ok": passed,
+                       "code": run["code"], "seconds": round(run["seconds"], 2),
+                       "result": run.get("result"), "error": None if passed else why,
+                       "stderr": (run.get("err") or "")[-300:]}
+        record["attempts"].append(attempt_rec)
+        if not quiet:
+            if passed:
+                say("    اشتغل. النتيجة: %s" % json.dumps(run["result"], ensure_ascii=False)[:300])
+            else:
+                say("    فشل: %s" % why)
+                if run.get("err"):
+                    say("    stderr: %s" % run["err"].splitlines()[-1][:200])
+        if passed:
+            ok = True
+            break
+        prev_error = why + ("\n" + (run.get("err") or "") if run.get("err") else "")
+
+    record["status"] = "ok" if ok else "gave_up"
+    record["updated"] = datetime.now().isoformat(timespec="seconds")
+    record["took"] = round(time.time() - started, 2)
+    record["last"] = None if not last_run else {
+        "code": last_run["code"], "result": last_run.get("result"),
+        "out": last_run["out"][-1500:], "seconds": round(last_run["seconds"], 2)}
+    write_json(meta_path(slug), record)
+    with open(os.path.join(folder, "attempts.jsonl"), "a", encoding="utf-8") as fh:
+        for attempt_rec in record["attempts"]:
+            fh.write(json.dumps(dict(attempt_rec, need=need,
+                                     at=record["updated"]), ensure_ascii=False) + "\n")
+    return record
+
+
+def run_skill(name, args, timeout=RUN_TIMEOUT):
+    meta = load_meta(name)
+    if not meta:
+        return None, "مفيش مهارة بالاسم ده"
+    script = code_path(name)
+    if not os.path.isfile(script):
+        return None, "الملف مش موجود: %s" % script
+    return run_script(script, args, timeout=timeout), ""
+
+
+# ------------------------------------------------------------------ الأوامر
+def cmd_skills(args):
+    action = getattr(args, "action", None)
+    if action == "list":
+        metas = all_skills()
+        if not metas:
+            say("مفيش مهارات لسه. لو الهدف احتاج حاجة مش موجودة، اعملها بـ: ain skills build \"الحاجة\"")
+            say("المكان اللي بتتحفظ فيه: %s" % skills_root())
+            return 0
+        say("مهارات عين (%d) في %s" % (len(metas), skills_root()))
+        for meta in metas:
+            state = {"ok": "شغالة", "gave_up": "فشلت", "building": "بتتبني"}.get(
+                meta.get("status"), meta.get("status") or "؟")
+            last = meta.get("last") or {}
+            tail = ""
+            if last.get("result"):
+                tail = " — آخر نتيجة: %s" % json.dumps(last["result"], ensure_ascii=False)[:80]
+            say("  %-28s %-8s محاولات: %d  %s%s"
+                % (meta.get("name"), state, len(meta.get("attempts") or []),
+                   meta.get("created", "")[:16], tail))
+        say("")
+        say("تشوف كود واحدة: ain skills show <الاسم> | تمسحها: ain skills remove <الاسم>")
+        return 0
+    if action == "show":
+        name = args.name
+        meta = load_meta(name)
+        if not meta:
+            say("مفيش مهارة اسمها «%s». شوف القايمة: ain skills list" % name)
+            return 2
+        script = code_path(name)
+        say("المهارة: %s" % name)
+        say("  الطلب: %s" % meta.get("need"))
+        say("  الحالة: %s" % meta.get("status"))
+        say("  الكاتب: %s" % meta.get("writer"))
+        say("  اتعملت: %s، آخر تحديث: %s، خدت %s ثانية"
+            % (meta.get("created"), meta.get("updated"), meta.get("took")))
+        say("  المصادر: %s" % ("، ".join(str(s.get("source")) for s in meta.get("sources") or [])
+                              or "مفيش"))
+        say("  الملف: %s (%s)" % (script, human(os.path.getsize(script)) if os.path.isfile(script) else "مش موجود"))
+        say("")
+        say("المحاولات:")
+        for attempt in meta.get("attempts") or []:
+            say("  %d) %s" % (attempt.get("n"), attempt.get("changed")))
+            say("     النتيجة: %s" % ("نجحت" if attempt.get("ok") else
+                                     "فشلت — %s" % (attempt.get("error") or "")))
+        if os.path.isfile(script):
+            say("")
+            say("الكود:")
+            with open(script, encoding="utf-8") as fh:
+                for line in fh.read().splitlines():
+                    say("  " + line)
+        return 0
+    if action == "remove":
+        name = args.name
+        folder = skill_dir(name)
+        if not os.path.isdir(folder):
+            say("مفيش مهارة اسمها «%s»." % name)
+            return 2
+        size = sum(os.path.getsize(os.path.join(folder, f))
+                   for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f)))
+        guard_write(folder)
+        shutil.rmtree(folder)
+        say("اتمسحت: %s (%s)" % (folder, human(size)))
+        say("عين مش هتستخدمها تاني. لو حبيت، تقدر تمسح فولدر %s بإيدك كمان." % skills_root())
+        return 0
+    if action == "build":
+        record = build(args.need, args=getattr(args, "args", None) or [],
+                       name=getattr(args, "name", None),
+                       attempts=getattr(args, "attempts", MAX_ATTEMPTS),
+                       writer=getattr(args, "writer", "auto"),
+                       timeout=getattr(args, "timeout", RUN_TIMEOUT))
+        say("")
+        if record["status"] == "ok":
+            last = record["last"] or {}
+            say("النتيجة: %s" % json.dumps(last.get("result"), ensure_ascii=False))
+            if last.get("out"):
+                for line in last["out"].splitlines()[:-1][:12]:
+                    say("  " + line)
+            say("")
+            say("الكود اللي كتبته: %s (%s سطر)"
+                % (code_path(record["name"]), len(open(code_path(record["name"]), encoding="utf-8").read().splitlines())))
+            say("شغّلها تاني: ain skills run %s -- <المدخلات>" % record["name"])
+            say("تشوفها: ain skills show %s | تمسحها: ain skills remove %s"
+                % (record["name"], record["name"]))
+            return 0
+        say("وقفت بعد %d محاولات، والمهارة مسجلة باسم «%s» في %s."
+            % (len(record["attempts"]), record["name"], skill_dir(record["name"])))
+        say("آخر خطأ: %s" % ((record["attempts"][-1].get("error") if record["attempts"] else "؟")))
+        say("تشوف المحاولات والكود: ain skills show %s | تمسحها: ain skills remove %s"
+            % (record["name"], record["name"]))
+        return 2
+    if action == "run":
+        name = args.name
+        extra = [a for a in (args.rest or []) if a != "--"]
+        run, why = run_skill(name, extra)
+        if run is None:
+            say(why)
+            return 2
+        if run.get("out"):
+            for line in run["out"].splitlines():
+                say(line)
+        if run.get("err"):
+            say("stderr: %s" % run["err"])
+        ok, reason = verify(run)
+        if not ok:
+            say("فشل: %s" % reason)
+            return 2
+        return 0
+    say("استخدم: ain skills list | show <اسم> | remove <اسم> | build \"الحاجة\" | run <اسم>")
+    return 2
+
+
+def add_subcommands(sub):
+    p = sub.add_parser("skills", help="المهارات اللي عين كتبتها بنفسها لما احتاجت حاجة ناقصة")
+    dsub = p.add_subparsers(dest="action")
+
+    q = dsub.add_parser("list", help="كل المهارات وحالتها وآخر نتيجة")
+    q.set_defaults(func=cmd_skills)
+
+    q = dsub.add_parser("show", help="كود مهارة والمحاولات اللي حصلت")
+    q.add_argument("name")
+    q.set_defaults(func=cmd_skills)
+
+    q = dsub.add_parser("remove", help="يمسح مهارة من على الجهاز")
+    q.add_argument("name")
+    q.set_defaults(func=cmd_skills)
+
+    q = dsub.add_parser("build", help="يدوّر ويقرا ويكتب ويشغّل القدرة الناقصة")
+    q.add_argument("need", help="الحاجة اللي ناقصة، بكلامك")
+    q.add_argument("--args", nargs="*", default=[], help="مدخلات السكربت")
+    q.add_argument("--name", default=None, help="اسم المهارة (افتراضي: من الطلب)")
+    q.add_argument("--attempts", type=int, default=MAX_ATTEMPTS)
+    q.add_argument("--writer", choices=("auto", "template", "brain"), default="auto")
+    q.add_argument("--timeout", type=int, default=RUN_TIMEOUT)
+    q.set_defaults(func=cmd_skills)
+
+    q = dsub.add_parser("run", help="يشغّل مهارة موجودة")
+    q.add_argument("name")
+    q.add_argument("rest", nargs="*", help="مدخلات السكربت")
+    q.set_defaults(func=cmd_skills)
