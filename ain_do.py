@@ -23,6 +23,7 @@ import time
 from datetime import datetime
 
 from ain_core import (
+    open_out,
     VERSION,
     HOME,
     INDEX_PATH,
@@ -284,7 +285,7 @@ def cmd_organize(args):
     started = time.time()
     handle = None
     try:
-        handle = open(logfile, "w", encoding="utf-8")
+        handle = open_out(logfile, "w", encoding="utf-8")
         log_line(handle, {"log": "organize", "version": VERSION, "folder": folder,
                           "by": by, "at": dt(time.time())})
         for item in plan:
@@ -595,7 +596,7 @@ def cmd_report(args):
         name = "report-%s.txt" % datetime.now().strftime("%Y%m%d-%H%M%S")
         path = os.path.join(REPORT_DIR, name)
         guard_write(path)
-        with open(path, "w", encoding="utf-8") as f:
+        with open_out(path, "w", encoding="utf-8") as f:
             f.write(text + "\n")
         say("")
         say("التقرير اتحفظ: %s" % path)
@@ -787,7 +788,7 @@ def recycle_linux(path):
         target = os.path.join(files_dir, "%s.%d" % (base, n))
         n += 1
     info = os.path.join(info_dir, os.path.basename(target) + ".trashinfo")
-    with open(info, "w", encoding="utf-8") as f:
+    with open_out(info, "w", encoding="utf-8") as f:
         f.write("[Trash Info]\nPath=%s\nDeletionDate=%s\n"
                 % (path.replace("\n", " "), time.strftime("%Y-%m-%dT%H:%M:%S")))
     shutil.move(path, target)
@@ -826,7 +827,7 @@ def cmd_delete(args):
     say("  الطريقة: %s" % ("مسح نهائي" if mode == "permanent" else "سلة المحذوفات (ينفع ترجّعها)"))
     say("")
     logfile = log_path("delete")
-    handle = open(logfile, "w", encoding="utf-8")
+    handle = open_out(logfile, "w", encoding="utf-8")
     log_line(handle, {"log": "delete", "version": VERSION, "mode": mode, "at": dt(time.time())})
     done = 0
     freed = 0
@@ -983,7 +984,7 @@ def cmd_close(args):
         return 0
 
     logfile = log_path("close")
-    handle = open(logfile, "w", encoding="utf-8")
+    handle = open_out(logfile, "w", encoding="utf-8")
     log_line(handle, {"log": "close", "version": VERSION, "at": dt(time.time())})
     import ctypes
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -1095,7 +1096,7 @@ def cmd_write(args):
     say("  النص: %s" % text[:120])
     say("")
     logfile = log_path("write")
-    handle = open(logfile, "w", encoding="utf-8")
+    handle = open_out(logfile, "w", encoding="utf-8")
     log_line(handle, {"log": "write", "version": VERSION, "at": dt(time.time()),
                       "window": win, "chars": len(text)})
 
