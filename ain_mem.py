@@ -10,6 +10,7 @@ import html.parser
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -17,6 +18,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
+
+import ain_fetch
 
 from ain_core import (
     HOME, READONLY_NOTE, say, human, files_word, dirs_word, docs_word, chars_word,
@@ -41,7 +44,7 @@ PAGES_DIR = os.path.join(MEM_DIR, "pages")
 INDEX_PATH = os.path.join(MEM_DIR, "index.jsonl")
 QUEUE_PATH = os.path.join(MEM_DIR, "queue.json")
 
-UA = "ain/1.1 (personal reading tool; +https://github.com/MohamedHasan211/ain)"
+UA = ain_fetch.UA
 DEFAULT_PAGES = 50      # سقف يدوي لما المستخدم يطلبه صريح؛ 0 = تنظيم تلقائي
 BASE_DELAY = 1.0        # الفاصل اللي بنبدأ بيه
 MAX_DELAY = 30.0        # أقصى فاصل بنوصل له لما الموقع يرفض
@@ -388,16 +391,9 @@ def host_of(url):
 
 
 def fetch_page(url):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": UA,
-        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-        "Accept-Language": "ar,en;q=0.8",
-    })
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        ctype = resp.headers.get("Content-Type", "")
-        charset = resp.headers.get_content_charset() or "utf-8"
-        data = resp.read(MAX_BYTES + 1)
-        return resp.status, ctype, charset, data
+    """HTTP عادي. بقى تحت ain_fetch، والواجهة القديمة زي ما هي."""
+    got = ain_fetch.fetch_http(url, timeout=TIMEOUT, max_bytes=MAX_BYTES)
+    return got["status"], got["ctype"], got["charset"], got["data"]
 
 
 def extract_page(data, charset):
@@ -607,7 +603,8 @@ def cmd_read(args):
         return 3
 
     queue = load_queue(host)
-    if queue and queue.get("host") == host and queue.get("status") == "done" and not args.fresh:
+    if (queue and queue.get("host") == host and queue.get("status") == "done"
+            and queue.get("done") and not args.fresh):
         say("الموقع ده اتقري قبل كده لآخره: %s محفوظة في الذاكرة." % pages_word(len(queue["done"])))
         say("مفيش حاجة مستنية في الطابور، فمش هطلب من الموقع حاجة تاني.")
         say("لو عايز تعيد القراءة من الأول: ain read %s --fresh" % seed)
@@ -649,11 +646,65 @@ def cmd_read(args):
     else:
         say("هقرا من %s، على نفس الموقع (%s)، بعمق %d." % (seed, host, depth_limit))
         say("مفيش سقف رقمي: بقرا وببص على رد الموقع. لو رفض أو اتقل، بهدي السرعة لوحدي وبقول السبب.")
-    say("بين كل صفحة والتانية %s، والاسم اللي بقدّم بيه نفسه: ain/1.1." % secs_word(delay))
+    say("بين كل صفحة والتانية %s، والاسم اللي بقدّم بيه نفسه: %s." % (secs_word(delay), ain_fetch.UA))
     say("أقصى وقت للجولة: %s، ولو الموقع رفض %d مرات ورا بعض بوقف."
         % (elapsed_word(run_seconds), MAX_REFUSALS))
     say("")
 
+    method = getattr(args, "method", "auto") or "auto"
+    headed = bool(getattr(args, "headed", False))
+    profile = os.path.join(HOME, "chrome")
+    use_browser = (method == "browser")
+    switched = False
+    browser_fetched = 0
+    browser_problem = None
+    if method == "browser":
+        ok, path = ain_fetch.browser_available()
+        if not ok:
+            say("")
+            say("طلبت مسار المتصفح، بس مش متاح على الجهاز ده: %s." % path)
+            say("مفيش حاجة اتقريت، والطابور ماتلمسش.")
+            return 2
+        say("هجيب الصفحات بمتصفح %s الحقيقي (بروفايل في %s)، والتحكم عن طريق DevTools على localhost."
+            % (os.path.basename(path), profile))
+    elif method == "http":
+        say("هجيب بـ HTTP عادي بس، ومن غير ما أغيّر الطريقة لو اترفض.")
+    else:
+        ok, path = ain_fetch.browser_available()
+        remembered = (queue or {}).get("prefer_method")
+        if remembered == "browser" and ok:
+            use_browser = True
+            say("المرة اللي فاتت الموقع ده رفض HTTP عادي، فهبدأ بالمتصفح على طول (البروفايل اللي في .ain).")
+        elif ok:
+            say("هجيب بـ HTTP عادي الأول. لو الموقع رفض، بغيّر الطريقة وأجيب بمتصفح %s الحقيقي وأقولك."
+                % os.path.basename(path))
+        else:
+            browser_problem = path
+            say("هجيب بـ HTTP عادي. لو الموقع رفض، مش هقدر أغيّر الطريقة: %s." % path)
+
+    def escalate(url, code, why):
+        """يقرر يغيّر طريقة الجلب. بيرجع True لو الطريقة اتغيرت ولازم نعيد نفس الصفحة."""
+        nonlocal use_browser, switched, browser_problem
+        if use_browser or method == "http":
+            return False
+        ok, path = ain_fetch.browser_available()
+        if not ok:
+            browser_problem = path
+            crawl_log("switch_blocked", host=host, url=url, code=code,
+                      method_from="http", method_to="browser", why=path)
+            say("    كنت هغيّر الطريقة وأجيب بمتصفح حقيقي، بس مش متاح: %s" % path)
+            return False
+        use_browser = True
+        switched = True
+        queue["prefer_method"] = "browser"
+        crawl_log("switch", host=host, url=url, code=code, refusal=why,
+                  method_from="http", method_to="browser")
+        say("    القرار: بغيّر الطريقة. من هنا ورايح بجيب من الموقع ده بمتصفح %s الحقيقي، مش HTTP عادي."
+            % os.path.basename(path))
+        say("    اللي حصل: %s. اللي هعمل: نفس الصفحة من نفس البروفايل اللي في .ain." % why)
+        return True
+
+    first_browser_page = True
     fetched = 0
     skipped_seen = 0
     started = time.time()
@@ -703,8 +754,37 @@ def cmd_read(args):
                 continue
             time.sleep(delay)
             t0 = time.time()
+            method_used = "browser" if use_browser else "http"
             try:
-                status, ctype, charset, data = fetch_page(url)
+                if use_browser:
+                    got = ain_fetch.fetch_browser(url, profile, headed=headed, say=say)
+                else:
+                    got = ain_fetch.fetch_http(url, timeout=TIMEOUT, max_bytes=MAX_BYTES)
+                status, ctype = got["status"], got["ctype"]
+                charset, data = got["charset"], got["data"]
+            except ain_fetch.BrowserUnavailable as exc:
+                crawl_log("method_failed", host=host, url=url, method="browser",
+                          why=str(exc)[:200])
+                say("  المتصفح مش متاح: %s" % exc)
+                if method == "browser":
+                    pending.pop(0)
+                    queue["failed"][url] = "المتصفح مش متاح (%s)" % str(exc)[:80]
+                    say("    مفيش طريقة تانية في الأمر ده، فسجلتها ومشيت.")
+                else:
+                    use_browser = False
+                    browser_problem = str(exc)
+                    say("    راجع لـ HTTP عادي، والسجل فيه إن الطريقة اتغيرت وما نفعتش.")
+                save_queue(queue, host)
+                continue
+            except ain_fetch.BrowserRefused as exc:
+                crawl_log("refused", host=host, url=url, method="browser",
+                          code=exc.status, why=exc.reason[:200])
+                pending.pop(0)
+                queue["failed"][url] = "المتصفح اترفض (%s)" % exc.reason[:80]
+                say("  المتصفح بردو اترفض: %s" % exc.reason)
+                say("    مش هلفّ حواليه بحيلة تالتة؛ مسجلتها ومشيت.")
+                save_queue(queue, host)
+                continue
             except urllib.error.HTTPError as exc:
                 took = time.time() - t0
                 code = exc.code
@@ -725,6 +805,9 @@ def cmd_read(args):
                     if retry_after:
                         say("    الموقع طلب استنى %d ثانية، فماشي على كلامه." % retry_after)
                     if url in retried:
+                        if escalate(url, code, "HTTP %d بعد إعادة المحاولة بعد التهدية" % code):
+                            save_queue(queue, host)
+                            continue
                         pending.pop(0)
                         queue["failed"][url] = "HTTP %d بعد إعادة المحاولة" % code
                         say("    جربتها تاني بعد التهدية وبردو رفض، فسجلتها ومشيت.")
@@ -746,23 +829,36 @@ def cmd_read(args):
                             % (secs_word(delay), pages_word(len(pending))))
                         break
                     continue
+                if code in (401, 403, 451):
+                    if escalate(url, code, "الموقع رد %d على طلب HTTP عادي" % code):
+                        save_queue(queue, host)
+                        continue
+                    pending.pop(0)
+                    queue["failed"][url] = "الموقع رد %d (HTTP عادي)" % code
+                    say("  %d: %s — مسجل ومش هعيد." % (code, url))
+                    save_queue(queue, host)
+                    continue
                 pending.pop(0)
-                if code == 403:
-                    queue["failed"][url] = "الموقع رد 403 (مش هعيد المحاولة)"
-                    say("  403: %s — مسجل ومش هعيد." % url)
-                else:
-                    queue["failed"][url] = "HTTP %d" % code
-                    say("  %d: %s" % (code, url))
+                queue["failed"][url] = "HTTP %d" % code
+                say("  %d: %s" % (code, url))
                 save_queue(queue, host)
                 continue
             except Exception as exc:
+                if isinstance(exc, (ConnectionResetError, ssl.SSLError, ssl.SSLCertVerificationError)) \
+                        and escalate(url, None, "اتصال HTTP اتقطع (%s)" % type(exc).__name__):
+                    save_queue(queue, host)
+                    continue
                 pending.pop(0)
                 queue["failed"][url] = str(exc)[:120]
                 say("  فشل: %s (%s)" % (url, str(exc)[:80]))
                 save_queue(queue, host)
                 continue
             took = time.time() - t0
-            if took > SLOW_SECS:
+            if method_used == "browser" and first_browser_page:
+                # أول صفحة بالمتصفح بتشيل وقت تشغيل المتصفح نفسه، مش وقت الموقع
+                first_browser_page = False
+                crawl_log("browser_ready", host=host, url=url, seconds=round(took, 2))
+            elif took > SLOW_SECS:
                 old_delay = delay
                 delay = min(MAX_DELAY, delay * 1.5)
                 crawl_log("slow", host=host, url=url, seconds=round(took, 2),
@@ -770,6 +866,10 @@ def cmd_read(args):
                 say("  الصفحة خدت %s (أكتر من %s)، فالموقع بيتقل: الفاصل بقى %s."
                     % (secs_word(took), secs_word(SLOW_SECS), secs_word(delay)))
             pending.pop(0)
+            if method_used == "browser":
+                browser_fetched += 1
+            crawl_log("page", host=host, url=url, method=method_used,
+                      status=status, bytes=len(data), seconds=round(took, 2))
             if "html" not in ctype.lower() and "text/" not in ctype.lower():
                 queue["failed"][url] = "مش نص (%s)" % (ctype.split(";")[0] or "نوع مش معروف")
                 say("  اتخطى (مش نص): %s" % url)
@@ -790,10 +890,11 @@ def cmd_read(args):
                 crawl_log("recover", host=host, delay_from=round(old_delay, 2),
                           delay_to=round(delay, 2))
                 say("  الموقع ماشي تمام، فرجّعت السرعة شوية: الفاصل بقى %s." % secs_word(delay))
+            via = " — بمتصفح كروم" if method_used == "browser" else ""
             if budget:
-                say("  [%d/%d] %s  (%s)" % (fetched, budget, url, human(len(text.encode("utf-8")))))
+                say("  [%d/%d] %s  (%s)%s" % (fetched, budget, url, human(len(text.encode("utf-8"))), via))
             else:
-                say("  [%d] %s  (%s)" % (fetched, url, human(len(text.encode("utf-8")))))
+                say("  [%d] %s  (%s)%s" % (fetched, url, human(len(text.encode("utf-8"))), via))
             if depth < depth_limit:
                 for href in links:
                     nxt = normalize_url(href, base=url)
@@ -813,6 +914,8 @@ def cmd_read(args):
             % (pages_word(len(done)), pages_word(len(pending))))
         say("نفس الأمر هي كمّل من مكانه من غير ما يعيد تحميل اللي خلص.")
         return 130
+    finally:
+        ain_fetch.close_browsers()
 
     compact_index()
     took = time.time() - started
@@ -826,6 +929,16 @@ def cmd_read(args):
         say("  %s كانوا متسجلين قبل كده فمش اتعاد تحميلهم." % pages_word(skipped_seen))
     if queue["blocked"]:
         say("  %s بـ robots.txt." % banned_word(len(queue["blocked"])))
+    if browser_fetched:
+        if switched:
+            say("  منهم %s بمتصفح كروم الحقيقي بعد ما HTTP عادي اترفض." % pages_word(browser_fetched))
+        else:
+            say("  منهم %s بمتصفح كروم الحقيقي (إنت اللي طلبت المسار ده)." % pages_word(browser_fetched))
+    if switched:
+        say("  الطريقة اتغيرت في الجولة دي، والتسجيل بالطريقة والرفض في %s."
+            % os.path.join(MEM_DIR, "crawl.log"))
+    if browser_problem and not use_browser:
+        say("  المتصفح مش متاح هنا (%s)، فالصفحات اللي اترفضت مسجلة كفشل — مش مقروءة." % browser_problem)
     if queue["failed"]:
         say("  %s (الأسباب محفوظة في %s)." % (failed_word(len(queue["failed"])), queue_path(host)))
     if queue["status"] == "capped":
@@ -1177,6 +1290,10 @@ def add_subcommands(sub):
     p.add_argument("--depth", type=int, default=DEFAULT_DEPTH, help="لحد أي عمق يمشي (افتراضي 2)")
     p.add_argument("--delay", type=float, default=None, help="فاصل بين الطلبات بالثواني (افتراضي 1)")
     p.add_argument("--fresh", action="store_true", help="يبدأ من الأول بدل ما يكمّل")
+    p.add_argument("--method", choices=("auto", "http", "browser"), default="auto",
+                   help="طريقة الجلب: auto (HTTP وبعدين متصفح لو اترفض)، http، أو browser")
+    p.add_argument("--headed", action="store_true",
+                   help="يخلي نافذة المتصفح ظاهرة بدل ما تشتغل مخفية")
     p.set_defaults(func=cmd_read)
 
     p = sub.add_parser("add", help="يضيف ملفات أو فولدرات للذاكرة")
