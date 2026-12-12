@@ -286,7 +286,15 @@ def say2(ar, en):
         print(ar)
         sys.stdout.flush()
         return
-    print(en if _OUT["lang"] == "en" else ar)
+    if _OUT["lang"] == "en":
+        try:
+            import ain_msg_en
+            en = ain_msg_en.normalize(en)
+        except Exception:
+            pass
+        print(en)
+    else:
+        print(ar)
     sys.stdout.flush()
 
 
