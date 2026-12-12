@@ -50,11 +50,10 @@ def console_can_show_arabic():
 
 
 def decide_lang(forced):
-    """'ar' أو 'en'. الافتراضي بيتبع الكونسول."""
+    """'ar' أو 'en'. الإنجليزي هو الافتراضي، والعربي بـ--lang ar بس."""
     if forced in ("ar", "en"):
         return forced
-    can, _why = console_can_show_arabic()
-    return "ar" if can else "en"
+    return "en"
 
 
 def out_dir():
