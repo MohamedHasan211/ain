@@ -19,7 +19,8 @@ import zipfile
 import zlib
 
 from ain_core import (
-    HOME, READONLY_NOTE, say, human, files_word, dirs_word, dt, ago, elapsed_word,
+    HOME, READONLY_NOTE, say, human, files_word, dirs_word, docs_word, chars_word,
+    pages_word, banned_word, failed_word, secs_word, dt, ago, elapsed_word,
     guard_write, write_json, read_json, norm_ar,
 )
 
@@ -42,58 +43,6 @@ TEXT_EXT = {".txt", ".md", ".markdown", ".rst", ".log", ".csv", ".tsv", ".json",
 SUB_EXT = {".srt", ".vtt", ".ass", ".ssa", ".sub"}
 DOC_EXT = {".docx", ".pdf"}
 SUPPORTED_EXT = TEXT_EXT | SUB_EXT | DOC_EXT
-
-
-def chars_word(n):
-    if n < 1024:
-        return "%d حرف" % n
-    return human(n) + " حرف"
-
-
-def pages_word(n):
-    if n == 1:
-        return "صفحة واحدة"
-    if n == 2:
-        return "صفحتين"
-    if n <= 10:
-        return "%d صفحات" % n
-    return "%d صفحة" % n
-
-
-def docs_word(n):
-    if n == 1:
-        return "مستند واحد"
-    if n == 2:
-        return "مستندين"
-    if n <= 10:
-        return "%d مستندات" % n
-    return "%d مستند" % n
-
-
-def banned_word(n):
-    if n == 1:
-        return "صفحة واحدة ممنوعة"
-    if n == 2:
-        return "صفحتين ممنوعتين"
-    if n <= 10:
-        return "%d صفحات ممنوعة" % n
-    return "%d صفحة ممنوعة" % n
-
-
-def failed_word(n):
-    if n == 1:
-        return "صفحة واحدة فشلت"
-    if n == 2:
-        return "صفحتين فشلتا"
-    if n <= 10:
-        return "%d صفحات فشلت" % n
-    return "%d صفحة فشلت" % n
-
-
-def secs_word(value):
-    if value >= 1:
-        return "%.1f ثانية" % value
-    return "%d مللي ثانية" % int(round(value * 1000))
 
 
 # ------------------------------------------------------------------ storage
@@ -399,11 +348,10 @@ def normalize_url(url, base=None):
         parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in ("http", "https"):
         return ""
-    netloc = parsed.netloc.lower()
-    if netloc.startswith("www."):
-        netloc = netloc[4:]
+    # بنسيب الـ netloc زي ما هو (بعض المواقع شهادتها على www بس)،
+    # والمقارنة بين المواقع بتتم في host_of اللي بتشيل www.
     path = parsed.path or "/"
-    return urllib.parse.urlunsplit((parsed.scheme, netloc, path, parsed.query, ""))
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
 
 
 def host_of(url):
@@ -589,8 +537,7 @@ def cmd_read(args):
         say("robots.txt: الموقع رفض يعطيني الملف (%s)، فاعتبرت إن كل حاجة ممنوعة." % robots_url)
     else:
         say("مقدرتش أقرا robots.txt (%s). مش هكمّل من غير ما أعرف القواعد." % rstatus)
-        queue["status"] = "stopped"
-        save_queue(queue)
+        say("مفيش حاجة اتقرت، والطابور ماتلمسش.")
         return 2
 
     allowed, rule = robots.allowed(parsed.path or "/")
@@ -814,10 +761,189 @@ def cmd_add(args):
 
 
 # ------------------------------------------------------------------ ask
+
+
+STOP = set("""
+ايه إيه مين هو هي هم هما اللي اللي انت إنت انا أنا احنا إحنا في فى من على علي عن الى إلى
+ازاي إزاي ليه لماذا امتى إمتى متى فين أين كام كم هل ده دي دا دة كده كدا ولا او أو ثم
+بس ما لا إن أن كان كانت كانوا يكون تكون ال و يا اي أي كل بعد قبل لما عشان علشان
+the a an of in on at to for from and or is are was were be been what who whom which
+how why when where does do did can could would should i you he she it we they this that
+""".split())
+
+
+def _tokens(text):
+    return [t for t in norm_ar(text).split() if t]
+
+
+def retrieve_question(question, docs, limit=3):
+    """بيرجّع أفضل المقاطع للسؤال. مابيطلبش كل الكلمات في سطر واحد زي البحث العادي."""
+    terms = [t for t in _tokens(question) if t not in STOP and len(t) >= 3]
+    if not terms:
+        terms = _tokens(question)
+    if not terms:
+        return []
+    variants = []
+    for term in terms:
+        group = {term}
+        if term.startswith("ال") and len(term) > 4:
+            group.add(term[2:])
+        variants.append(group)
+    need = 2 if len(terms) >= 2 else 1
+    candidates = []
+    bodies = {}
+    for entry in docs:
+        text = read_doc_text(entry)
+        if text is None:
+            continue
+        body = text.split("\n")[HEADER_LINES:]
+        for idx, line in enumerate(body):
+            norm = norm_ar(line)
+            if not norm:
+                continue
+            hits = sum(1 for group in variants if any(term in norm for term in group))
+            if hits >= need:
+                candidates.append((hits, entry["id"], idx))
+                bodies[entry["id"]] = (entry, body)
+    candidates.sort(key=lambda c: -c[0])
+    chosen = []
+    used = set()
+    for hits, doc_id, idx in candidates:
+        key = (doc_id, idx // 3)
+        if key in used:
+            continue
+        used.add(key)
+        entry, body = bodies[doc_id]
+        start = max(0, idx - 1)
+        end = min(len(body), idx + 2)
+        passage = "\n".join(line for line in body[start:end] if line.strip())
+        chosen.append({"entry": entry, "line": start + 1, "passage": passage[:700],
+                       "score": hits * 10})
+        if len(chosen) >= limit:
+            break
+    return chosen
+
+
+def _timing_line(result):
+    bits = []
+    if result.get("secs"):
+        bits.append("%.1f ثانية" % result["secs"])
+    if result.get("tok_s"):
+        bits.append("%.0f توكن/ثانية" % result["tok_s"])
+    if result.get("rss_mb"):
+        bits.append("أعلى رام %s" % human(int(result["rss_mb"]) * 1024 * 1024))
+    return " | ".join(bits)
+
+
+def _print_sources(passages, cited=None):
+    say("")
+    say("المصادر:")
+    for index, passage in enumerate(passages, start=1):
+        if cited and index not in cited:
+            continue
+        say("  [%d] %s  (السطر %d)" % (index, passage["src"], passage["line"]))
+        for line in passage["text"].split("\n")[:3]:
+            say("      | %s" % line[:220])
+
+
+def answer_flow(args, shown, docs, hits):
+    """يرجّع كود خروج لو خلّص، أو None لو المفروض نكمّل بالبحث العادي."""
+    import ain_brain
+
+    question = " ".join(shown)
+    say("السؤال: %s" % question)
+    if not hits:
+        say("الذاكرة مفيهاش ولا مقطع فيه الكلمات دي، فمفيش إجابة أعرضها.")
+        say("ومش هسأل الموديل: لو رد هنا يبقى بيرد من بره النص اللي عندي.")
+        say("اتفتش في %s." % docs_word(len(docs)))
+        say("")
+        say(READONLY_NOTE)
+        return 0
+    if not ain_brain.is_installed():
+        say("مفيش عقل متسطب، فمفيش إجابة من موديل. دي المقاطع اللي لقيتها في الذاكرة.")
+        say("لو عايز العقل: ain brain setup")
+        for hit in hits:
+            say("")
+            say("  %s" % hit["entry"]["source"])
+            if hit["entry"].get("title"):
+                say("  العنوان: %s" % hit["entry"]["title"])
+            say("  السطر %d:" % hit["line"])
+            for line in hit["passage"].split("\n")[:4]:
+                say("    | %s" % line[:240])
+        say("")
+        say(READONLY_NOTE)
+        return 0
+
+    passages = []
+    for hit in hits[:2]:
+        flat = " ".join(line.strip() for line in hit["passage"].split("\n") if line.strip())
+        passages.append({"src": hit["entry"]["source"], "line": hit["line"], "text": flat[:400]})
+    say("بسأل الموديل المحلي على %s من الذاكرة." % files_word(len(passages)))
+    result = ain_brain.answer(question, passages)
+    reason = result.get("reason")
+
+    if result.get("ok"):
+        say("")
+        say("الإجابة:")
+        for line in result["text"].split("\n"):
+            if line.strip():
+                say("  %s" % line.strip())
+        _print_sources(passages, result.get("cited"))
+        timing = _timing_line(result)
+        if timing:
+            say("")
+            say("  (%s)" % timing)
+        say("")
+        say(READONLY_NOTE)
+        return 0
+
+    if reason == "refusal":
+        say("")
+        say("الموديل شاف المقاطع وقال: مفيش في النص إجابة على السؤال ده.")
+        say("فمفيش إجابة. ومش هجاوب من معرفتي، ولا من بره الكتب.")
+        _print_sources(passages)
+        timing = _timing_line(result)
+        if timing:
+            say("")
+            say("  (%s)" % timing)
+        say("")
+        say(READONLY_NOTE)
+        return 0
+
+    if reason == "no_citation":
+        say("")
+        say("الموديل رد من غير ما يشاور على أي مقطع، فمش هعرضه كإجابة موثقة.")
+        say("نصه زي ما هو، ومش منسوب لكتاب:")
+        say("  «%s»" % result.get("text", "")[:400])
+        _print_sources(passages)
+        say("")
+        say("الأولى تشوف المقاطع بنفسك: ain ask %s" % " ".join(shown))
+        say(READONLY_NOTE)
+        return 0
+
+    say("")
+    if reason == "empty_model":
+        say("الموديل مردش بحاجة، فمفيش إجابة.")
+    else:
+        say("حصلت مشكلة في تشغيل الموديل: %s" % (result.get("error") or reason))
+        say("فمفيش إجابة من العقل.")
+    _print_sources(passages)
+    say("")
+    say(READONLY_NOTE)
+    return 0
+
+
 def cmd_ask(args):
     shown = [w for w in args.words if w.strip()]
     words = [norm_ar(w) for w in shown]
     words = [w for w in words if w]
+    if getattr(args, "answer", False):
+        docs = load_index()
+        if not docs:
+            say("الذاكرة فاضية. اقرا صفحة أو ضيف ملف الأول: ain read <url> / ain add <path>")
+            return 2
+        hits = retrieve_question(" ".join(shown), docs)
+        return answer_flow(args, shown, docs, hits)
     if not words:
         say("اكتب كلمة على الأقل: ain ask عقد الإيجار")
         return 2
@@ -825,7 +951,8 @@ def cmd_ask(args):
     if not docs:
         say("الذاكرة فاضية. اقرا صفحة أو ضيف ملف الأول: ain read <url> / ain add <path>")
         return 2
-    say("ده بحث في النص اللي عندي، مش إجابة. مفيش موديل هنا بيقرا ويرد.")
+    if not getattr(args, "answer", False):
+        say("ده بحث في النص اللي عندي، مش إجابة. مفيش موديل هنا بيقرا ويرد.")
     say("بدوّر على: %s في %s." % (" + ".join(shown), docs_word(len(docs))))
     say("")
     hits = []
@@ -907,4 +1034,6 @@ def add_subcommands(sub):
     p = sub.add_parser("ask", help="يبحث في النص اللي اتحفظ ويرجع المقاطع")
     p.add_argument("words", nargs="+")
     p.add_argument("--limit", type=int, default=5)
+    p.add_argument("--answer", action="store_true",
+                   help="يجاوب من الذاكرة بموديل محلي، ومصادره معاه")
     p.set_defaults(func=cmd_ask)
