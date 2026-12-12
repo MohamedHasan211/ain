@@ -236,14 +236,38 @@ def write_brain(need, passages, error=None, attempt=1):
     model_file = (data or {}).get("model_path")
     if not binary or not model_file or not os.path.isfile(model_file):
         raise RuntimeError("model files are missing - run: ain brain setup")
+    example = (
+        "```python\n"
+        "import json\n"
+        "import os\n"
+        "import sys\n\n"
+        "path = sys.argv[1] if len(sys.argv) > 1 else \".\"\n"
+        "try:\n"
+        "    names = os.listdir(path)\n"
+        "except OSError as exc:\n"
+        "    print(\"AIN_RESULT \" + json.dumps({\"ok\": False, \"error\": str(exc)}))\n"
+        "    sys.exit(1)\n"
+        "print(\"files: \" + str(len(names)))\n"
+        "print(\"AIN_RESULT \" + json.dumps({\"ok\": True, \"count\": len(names)}))\n"
+        "```"
+    )
     prompt = (
-        "اكتب سكربت بايثون واحد بس، من غير أي كلام قبله أو بعده، يحل الحاجة دي:\n%s\n\n"
-        "قواعد: بايثون 3 قياسي بس (مكتبات ستاندرد)، يقرا مدخلاته من sys.argv، "
-        "يطبع سطر أخير بالشكل: %s {json} وفيه ok: true لو نجح، "
-        "ولو فشل يطبع ok: false وerror. من غير أي كتابة أو مسح للملفات."
-        % (need, RESULT_TAG))
+        "You write one complete Python 3 script.\n\n"
+        "TASK: " + need + "\n\n"
+        "HARD RULES:\n"
+        "1. Put every import you use on the first lines. If you use sys, os, json or re, import it.\n"
+        "2. Standard library only. Read inputs from sys.argv in the order given.\n"
+        "3. Never write, move or delete files.\n"
+        "4. On success print exactly one last line: " + RESULT_TAG +
+        " followed by json like {\"ok\": true, ...}\n"
+        "5. On failure print: " + RESULT_TAG +
+        " followed by json like {\"ok\": false, \"error\": \"...\"}\n"
+        "6. Output one line starting with PLAN:, then one ```python block. No other text.\n\n"
+        "WORKED EXAMPLE (a different task, follow this shape exactly):\n" + example + "\n"
+    )
     if error:
-        prompt += "\n\nالمحاولة اللي فاتت فشلت بالخطأ ده، صلّحه بالظبط:\n%s" % error[:800]
+        prompt += ("\n\nYour previous attempt failed with this exact error, fix that cause:\n%s"
+                   % error[:800])
     got = ain_brain.generate(prompt, max_tokens=900, ctx=2048,
                              system="You write short, correct Python 3 scripts. "
                                     "Output only the script, no explanation.")
