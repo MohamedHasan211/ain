@@ -435,6 +435,9 @@ def cmd_find(args):
             hits.append((0 if name_hit else 1, -info["s"], path, info))
     hits.sort()
     say("لقيت %s في فهرسة %s." % (files_word(len(hits)), index["scanned_at_text"]))
+    fact("hits", len(hits))
+    if hits:
+        fact("first", hits[0][2])
     if not hits:
         say("مفيش أي ملف في المسارات المفهرسة فيه: %s" % " ".join(args.words))
         say("جرّب كلمة أقصر، أو زوّد مسار: ain roots add \"D:\\\"")
@@ -463,6 +466,10 @@ def cmd_big(args):
     items = sorted(index["files"].items(), key=lambda kv: -kv[1]["s"])[: args.n]
     say("أكبر %s في فهرسة %s (من إجمالي %s):"
         % (files_word(args.n), index["scanned_at_text"], human(index["total_bytes"])))
+    fact("files", index["file_count"])
+    fact("total", human(index["total_bytes"]))
+    if items:
+        fact("biggest", "%s %s" % (human(items[0][1]["s"]), os.path.basename(items[0][0])))
     for path, info in items:
         say("")
         say("  %s  %s" % (human(info["s"]), os.path.basename(path)))
@@ -566,6 +573,9 @@ def cmd_status(args):
         % (index["scanned_at_text"], ago(index["scanned_at"]), elapsed_word(index["duration"])))
     say("  الملفات: %s" % files_word(index["file_count"]))
     say("  الحجم: %s" % human(index["total_bytes"]))
+    fact("files", index["file_count"])
+    fact("size", human(index["total_bytes"]))
+    fact("last_index", index["scanned_at_text"])
     say("  الفولدرات المقروءة: %s" % dirs_word(index.get("dirs", 0)))
     n_sk = len(index.get("skipped", []))
     say("  اللي مقدرتش أقراه: %s" % ("ولا فولدر" if n_sk == 0 else dirs_word(n_sk)))
@@ -874,6 +884,8 @@ def build_parser():
     ain_resolve.add_subcommands(sub)
     import ain_skill
     ain_skill.add_subcommands(sub)
+    import ain_win
+    ain_win.add_subcommands(sub)
     pc = sub.add_parser("config", help="أماكن البيانات: list / set")
     pc.add_argument("action", nargs="?", default="list", choices=["list", "set"])
     pc.add_argument("key", nargs="?", default=None)
