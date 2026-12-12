@@ -44,7 +44,7 @@ CONF_PATH = os.path.join(AUTO_DIR, "config.json")
 TASK_NAME = "ain-auto"
 
 DEFAULT_TIMES = ["08:30", "14:30", "20:30"]
-DEFAULT_BUDGET = 120          # سقف صفحات التعلّم في الجولة الواحدة
+DEFAULT_BUDGET = 300          # أقصى ثواني تعلّم في الجولة الواحدة
 PAGES_PER_SOURCE = 40
 
 NOTE_AUTO = ("الأداة دي بتحرّك حاجة واحدة بس: بتكتب في فولدر بياناتها. "
@@ -61,7 +61,7 @@ def load_conf():
     conf = read_json(CONF_PATH, {}) or {}
     conf.setdefault("folders", [])
     conf.setdefault("times", list(DEFAULT_TIMES))
-    conf.setdefault("pages_budget", DEFAULT_BUDGET)
+    conf.setdefault("seconds_budget", DEFAULT_BUDGET)
     return conf
 
 
@@ -166,22 +166,23 @@ def load_state():
 def learn_once(conf, run_id):
     """بياخد موضوع واحد ويكمّل فيه لحد ما الميزانية تخلص."""
     import ain_learn
-    budget = int(conf.get("pages_budget", DEFAULT_BUDGET))
+    budget = int(conf.get("seconds_budget", conf.get("pages_budget", DEFAULT_BUDGET)))
     before = pages_by_subject()
     subject, why = pick_subject(conf)
     if not subject:
         return {"subject": None, "pages": 0, "why": why, "ok": True}
+    sources = ain_learn.SOURCES.get(subject, []) or [{}]
     left = budget
     ran = []
-    for src in ain_learn.SOURCES.get(subject, []):
+    for src in sources:
         if left <= 0:
             break
-        pages = min(PAGES_PER_SOURCE, left)
         args = type("A", (), {})()
         args.subject = subject
         args.action = None
         args.all = False
-        args.pages = pages
+        args.pages = 0          # تنظيم تلقائي: الموقع هو اللي يحدد
+        args.seconds = max(30, int(left / max(1, len(sources))))
         args.delay = None
         args.only = _host(src["url"])
         started = time.time()
