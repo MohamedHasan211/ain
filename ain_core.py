@@ -12,7 +12,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 HOME = os.environ.get("AIN_HOME") or os.path.join(os.path.expanduser("~"), ".ain")
 CONFIG_PATH = os.path.join(HOME, "config.json")
@@ -188,9 +188,54 @@ def elapsed_word(seconds):
     return "%d دقيقة و%d ثانية" % (minutes, rest)
 
 
+# ---------------------------------------------------------------- output mode
+# العربية بتتقرا غلط في الكونسول القديم بتاع ويندوز (conhost + PowerShell 5.1)
+# لأنه مش بيعمل bidi: الحروف والكلمات بتطلع معكوسة. فالأداة بتختار:
+#   console: تطبع عربي زي ما هو (لما الكونسول بيعرف يعرضه، أو لو انت طلبت)
+#   buffer:  ما تطبعش عربي مكسّر خالص — تجمّع الكلام وتكتبه في ملف UTF-8،
+#            وتطبع سطور إنجليزي قصيرة بالأرقام والمسار.
+_OUT = {"mode": "console", "lang": "ar", "lines": [], "facts": [], "cmd": "",
+        "keep": False}
+
+
+def out_config(mode="console", lang="ar", cmd=""):
+    _OUT["mode"] = mode
+    _OUT["lang"] = lang
+    _OUT["cmd"] = cmd
+    _OUT["lines"] = []
+    _OUT["facts"] = []
+
+
+def out_mode():
+    return _OUT["mode"]
+
+
+def out_lang():
+    return _OUT["lang"]
+
+
+def out_lines():
+    return list(_OUT["lines"])
+
+
+def out_cmd():
+    return _OUT["cmd"]
+
+
+def out_facts():
+    return list(_OUT["facts"])
+
+
+def fact(key, value):
+    """حقيقة بالأرقام تطلع في الوضع الإنجليزي عشان تفضل مفهومة."""
+    _OUT["facts"].append((str(key), str(value)))
+
+
 def say(line=""):
-    print(line)
-    sys.stdout.flush()
+    _OUT["lines"].append(line)
+    if _OUT["mode"] == "console":
+        print(line)
+        sys.stdout.flush()
 
 
 def guard_write(path):
