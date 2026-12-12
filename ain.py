@@ -801,6 +801,8 @@ def build_parser():
     ain_do.add_subcommands(sub)
     import ain_vec
     ain_vec.add_subcommands(sub)
+    import ain_auto
+    ain_auto.add_subcommands(sub)
     pc = sub.add_parser("config", help="أماكن البيانات: list / set")
     pc.add_argument("action", nargs="?", default="list", choices=["list", "set"])
     pc.add_argument("key", nargs="?", default=None)
