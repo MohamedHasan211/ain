@@ -1,4 +1,6 @@
-# عين (ain) - تثبيت بسطر واحد.
+﻿# عين (ain) - تثبيت بسطر واحد.
+# لازم يتحفظ UTF-8 بعلامة BOM: PowerShell 5.1 بيقرا الملف من غير BOM كـANSI،
+# وبايتات العربي بتتحوّل لعلامات تنصيص، فالسكربت كله بيفشل في القراءة.
 #   irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
