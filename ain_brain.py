@@ -6,6 +6,7 @@
 """
 
 import ctypes
+import hashlib
 import json
 import os
 import platform
@@ -43,15 +44,28 @@ def brain_dir():
     return data_dir("brain", os.path.join(HOME, "brain"))
 
 
-BRAIN_DIR = os.path.join(HOME, "brain")
-RUNNER_DIR = os.path.join(BRAIN_DIR, "runner")
-MODELS_DIR = os.path.join(BRAIN_DIR, "models")
-DL_DIR = os.path.join(BRAIN_DIR, "downloads")
+# brain_dir() واخواتها كانوا ثوابت بتتقرا مرة واحدة، فلو غيّرت المكان بـain brain dir
+# الأداة تفضل شايفة القديم. بقوا دوال بتقرا الإعدادات كل مرة.
+def BRAIN_DIR():
+    return brain_dir()
+
+
+def RUNNER_DIR():
+    return os.path.join(brain_dir(), "runner")
+
+
+def MODELS_DIR():
+    return os.path.join(brain_dir(), "models")
+
+
+def DL_DIR():
+    return os.path.join(brain_dir(), "downloads")
 def brain_json_path():
     return os.path.join(brain_dir(), "brain.json")
 
 
-BRAIN_JSON = os.path.join(BRAIN_DIR, "brain.json")
+def BRAIN_JSON():
+    return os.path.join(brain_dir(), "brain.json")
 
 UA = "ain/1.2 (personal reading tool; +https://github.com/MohamedHasan211/ain)"
 RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=1"
@@ -141,12 +155,49 @@ def head_size(url):
         return 0
 
 
-def download(url, dest, expected=0, label=""):
-    """بينزّل بجزء محفوظ (.part)، فلو اتقطع بيكمّل من مكانه."""
+def model_sha(repo, filename):
+    """بصمة sha256 اللي Hugging Face بينشرها للملف، أو "" لو مش منشورة."""
+    try:
+        url = "https://huggingface.co/api/models/%s?blobs=true" % repo
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        for sib in data.get("siblings") or []:
+            if sib.get("rfilename") == filename:
+                lfs = sib.get("lfs") or {}
+                return lfs.get("sha256") or lfs.get("oid") or ""
+    except Exception:
+        return ""
+    return ""
+
+
+def sha256_of(path, chunk=1024 * 1024):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def download(url, dest, expected=0, label="", sha256=None):
+    """بينزّل بجزء محفوظ (.part)، فلو اتقطع بيكمّل من مكانه.
+
+    الحجم بيتأكد دايمًا: ملف موجود مش معناه إنه كامل. لو الحجم مش معروف،
+    ملف صفر بايت مايتقبلش. ولو المصدر بينشر بصمة، البصمة بتتأكد كمان.
+    """
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
-    if os.path.exists(dest) and (not expected or os.path.getsize(dest) == expected):
-        return dest, os.path.getsize(dest), 0.0
+    if os.path.exists(dest):
+        have_size = os.path.getsize(dest)
+        ok = have_size > 0 and (not expected or have_size == expected)
+        if ok and sha256:
+            ok = sha256_of(dest) == sha256
+        if ok:
+            return dest, have_size, 0.0
+        say("  %s: الملف الموجود مش سليم (%s)، هينزل من جديد." % (label, human(have_size)))
     have = os.path.getsize(part) if os.path.exists(part) else 0
     if have and expected and have >= expected:
         os.replace(part, dest)
@@ -186,8 +237,14 @@ def download(url, dest, expected=0, label=""):
         say("  نفس الأمر هيكمّل من عنده، مش من الأول.")
         raise
     sys.stdout.write("\r" + " " * 70 + "\r")
-    if expected and got < expected:
-        raise RuntimeError("نزل %d بايت من %d" % (got, expected))
+    if expected and got != expected:
+        raise RuntimeError("نزل %d بايت والمتوقع %d" % (got, expected))
+    if not expected and got <= 0:
+        raise RuntimeError("نزل ملف فاضي (0 بايت) من %s" % url)
+    if sha256:
+        real = sha256_of(part)
+        if real != sha256:
+            raise RuntimeError("البصمة مش مطابقة: المتوقع %s واللي نزل %s" % (sha256[:12], real[:12]))
     os.replace(part, dest)
     return dest, got, time.time() - started
 
@@ -279,8 +336,16 @@ def info():
     model_path = data.get("model", {}).get("path")
     if not binary or not model_path:
         return None
+    # سجلات قديمة كانت بتخزّن مسار نسبي لـ HOME؛ بنقبل الاتنين.
     model_path = os.path.abspath(os.path.join(HOME, model_path)) if not os.path.isabs(model_path) else model_path
     if not os.path.exists(model_path):
+        return None
+    # brain.json لوحده مش دليل: الملف ممكن يكون ناقص أو صفر بايت.
+    real_size = os.path.getsize(model_path)
+    want = data.get("model", {}).get("size") or 0
+    if real_size <= 0:
+        return None
+    if want and real_size != want:
         return None
     data["runner_path"] = binary
     data["model_path"] = model_path
@@ -563,7 +628,7 @@ def cmd_setup(args):
            human(model_size) if model_size else "؟"))
     say("الموديل %s براميترز، والترخيص %s — مسموح للاستخدام الشخصي والتجاري بشرط ذكر الترخيص."
         % (spec["params"], spec["license"]))
-    say("المكان: %s" % BRAIN_DIR)
+    say("المكان: %s" % brain_dir())
     bdir = brain_dir()
     try:
         os.makedirs(bdir, exist_ok=True)
@@ -623,7 +688,11 @@ def cmd_setup(args):
     say("2) الموديل:")
     model_path = os.path.join(models_dir, spec["file"])
     try:
-        path, size, took = download(model_url, model_path, model_size, "الموديل")
+        published_sha = model_sha(spec["repo"], spec["file"])
+        if published_sha:
+            say("  بصمة الملف منشورة، وهتتأكد بعد التنزيل.")
+        path, size, took = download(model_url, model_path, model_size, "الموديل",
+                                    sha256=published_sha or None)
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
@@ -641,8 +710,9 @@ def cmd_setup(args):
         return 2
     say("  المشغّل شغال ورد على الاختبار.")
 
-    rel_model = os.path.relpath(model_path, HOME)
-    rel_runner = os.path.relpath(binary, HOME)
+    # مسار مطلق: relpath بيرمي ValueError لو الموديل على درايف تاني (B: مثلًا)
+    rel_model = os.path.abspath(model_path)
+    rel_runner = os.path.abspath(binary)
     old = read_json(brain_json_path()) or {}
     old_model = old.get("model", {}).get("path")
     write_json(brain_json_path(), {
@@ -656,7 +726,8 @@ def cmd_setup(args):
                    "path": rel_runner, "size": runner_size},
         "model": ({"key": key, "repo": spec["repo"], "file": spec["file"],
                    "params": spec["params"], "license": spec["license"],
-                   "path": rel_model, "size": size} if key != "coder" else _answer_model_record()),
+                   "path": rel_model, "size": size,
+                   "sha256": (published_sha or "")} if key != "coder" else _answer_model_record()),
     })
     # موديل الكود بيفضل جنب الموديل العام: ده بيجاوب، وده بيكتب الكود.
     if key == "coder" and old_model and old_model != rel_model:
@@ -690,7 +761,7 @@ def cmd_status(args):
     say("عين: العقل")
     if not data:
         say("  مفيش عقل متسطب. `ain ask --answer` هيرجع للبحث العادي ويقولك كده.")
-        say("  التركيب: ain brain setup  (بينزّل مشغّل + موديل جوه %s)" % BRAIN_DIR)
+        say("  التركيب: ain brain setup  (بينزّل مشغّل + موديل جوه %s)" % brain_dir())
         if total_ram:
             say("  رام الجهاز: %s (فاضي %s) — %d معالج."
                 % (human(total_ram), human(avail_ram), cpu_count()))
@@ -721,13 +792,13 @@ def cmd_status(args):
     else:
         say("  مقدرتش أقرا رام الجهاز على النظام ده.")
     size = 0
-    for root, _dirs, files in os.walk(BRAIN_DIR):
+    for root, _dirs, files in os.walk(brain_dir()):
         for name in files:
             try:
                 size += os.path.getsize(os.path.join(root, name))
             except OSError:
                 pass
-    say("  اللي العقل واخد على القرص: %s في %s" % (human(size), BRAIN_DIR))
+    say("  اللي العقل واخد على القرص: %s في %s" % (human(size), brain_dir()))
     say(READONLY_NOTE)
     return 0
 
@@ -802,7 +873,7 @@ def _answer_model_record():
         spec = MODELS["1.5b"]
         return {"key": "1.5b", "repo": spec["repo"], "file": spec["file"],
                 "params": spec["params"], "license": spec["license"],
-                "path": os.path.relpath(path, HOME), "size": os.path.getsize(path)}
+                "path": os.path.abspath(path), "size": os.path.getsize(path)}
     return old
 
 
