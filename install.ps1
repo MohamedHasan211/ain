@@ -27,7 +27,7 @@ if (-not $files -or $files.Count -lt 8) {
         'ain.py', 'ain_core.py', 'ain_io.py', 'ain_mem.py', 'ain_fetch.py', 'ain_brain.py', 'ain_pack.py',
         'ain_learn.py', 'ain_do.py', 'ain_walk.py', 'ain_vec.py', 'ain_auto.py', 'ain_live.py',
         'ain_goal.py', 'ain_health.py', 'ain_apps.py', 'ain_ui.py', 'ain_resolve.py',
-        'ain_skill.py', 'ain.cmd'
+        'ain_skill.py', 'ain_win.py', 'ain.cmd'
     )
 }
 
@@ -140,6 +140,24 @@ Write-Host "بنسجّل عين إنه يقوم مع الويندوز ويشتغ
 & cmd /c "ain live install"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "  مش مكتمل. تقدر تجربه بعدين بـ: ain live install" -ForegroundColor Yellow
+}
+
+# ------------------------------------------------------------------ shortcut
+# اختصار على الديسكتوب بيفتح النافذة. لو فشل، التثبيت مش بيفشل عشانه.
+try {
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    $lnk = Join-Path $desktop 'ain.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($lnk)
+    $sc.TargetPath = Join-Path $dir 'ain.cmd'
+    $sc.Arguments = 'win'
+    $sc.WorkingDirectory = $dir
+    $sc.WindowStyle = 1
+    $sc.Description = 'ain - type what you want'
+    $sc.Save()
+    Write-Host "  اختصار على الديسكتوب: $lnk  (بيفتح نافذة ain)"
+} catch {
+    Write-Host "  الاختصار مش اتعمل. تقدر تفتح النافذة بـ: ain win" -ForegroundColor Yellow
 }
 
 Write-Host ""
