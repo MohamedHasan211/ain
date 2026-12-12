@@ -655,6 +655,13 @@ def build_parser():
     ain_mem.add_subcommands(sub)
     import ain_brain
     ain_brain.add_subcommands(sub)
+    import ain_pack
+    ain_pack.add_subcommands(sub)
+    pc = sub.add_parser("config", help="أماكن البيانات: list / set")
+    pc.add_argument("action", nargs="?", default="list", choices=["list", "set"])
+    pc.add_argument("key", nargs="?", default=None)
+    pc.add_argument("path", nargs="?", default=None)
+    pc.set_defaults(func=lambda a: ain_brain.cmd_config(a))
     return p
 
 
