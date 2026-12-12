@@ -63,11 +63,22 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "  التسجيل مش مكتمل. تقدر تجربه بعدين بـ: ain auto setup" -ForegroundColor Yellow
 }
 
+# العملية اللي بتفضل شغالة: تتسجل في Run بتاع المستخدم (من غير صلاحيات ولا باسورد).
+Write-Host ""
+Write-Host "بنسجّل عين إنه يقوم مع الويندوز ويشتغل طول ما الجهاز مفتوح:"
+& cmd /c "ain live install"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  مش مكتمل. تقدر تجربه بعدين بـ: ain live install" -ForegroundColor Yellow
+}
+
 Write-Host ""
 Write-Host "عين اتثبت. افتح نافذة جديدة (مهم، عشان الـ PATH يتقرا من جديد) واكتب:"
 Write-Host "  ain index" -ForegroundColor Cyan
 Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (الفولدر اللي عايزه يراقبه)' -ForegroundColor Cyan
 Write-Host "  ain auto today     (اللي عمله النهاردة لوحده)" -ForegroundColor Cyan
+Write-Host "  ain live setup     (ينزّل whisper عشان يسمع الكلام)" -ForegroundColor Cyan
+Write-Host "  ain live day 16:00 (كنت بعمل ايه الساعة ٤)" -ForegroundColor Cyan
+Write-Host "  ain live stop      (يقفله — أمر واحد)"
 Write-Host "  ain auto remove    (لو عايز توقف الجولة التلقائية)"
 Write-Host ""
 Write-Host "بياناته كلها في: $env:USERPROFILE\.ain  (امسح الفولدر ده وبس، وخلاص)"
