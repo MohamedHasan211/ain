@@ -919,6 +919,13 @@ def main(argv=None):
     import ain_io
     argv, forced_lang, want_save = ain_io.extract_flags(argv)
     parser = build_parser()
+    lang = ain_io.decide_lang(forced_lang)
+    if lang == "en":
+        try:
+            import ain_help_en
+            ain_help_en.apply_english(parser)
+        except Exception:
+            pass
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         parser.print_help()
