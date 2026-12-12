@@ -55,8 +55,16 @@ try {
 }
 
 if (-not $files -or $files.Count -lt 8) {
-    # F27: القايمة المحفوظة كانت نسخة تانية من الحقيقة وبتقدم، فبتنسى ملفات جديدة.
-    # بدلها: بنقول إننا مش قادرين وبنوقف، بدل ما نثبّت نسخة ناقصة.
+    # F27: مفيش قايمة مكتوبة بإيد هنا. لو الـAPI مش راجع (حد استخدام أو شبكة)،
+    # بنقرا ain.files من الريبو نفسه — مصدر واحد، ومش محتاج API.
+    try {
+        $manifest = Invoke-WebRequest -Uri "$base/ain.files" -UseBasicParsing -TimeoutSec 30
+        $files = @(($manifest.Content -split "`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    } catch {
+        $files = @()
+    }
+}
+if (-not $files -or $files.Count -lt 8) {
     Say-Pair "Could not read the file list from GitHub, so nothing was installed. Check the connection and run the line again." "مقدرتش أقرا قايمة الملفات من GitHub، فمفيش حاجة اتسطبت. اتأكد من الاتصال وشغّل السطر تاني." Red
     exit 1
 }
