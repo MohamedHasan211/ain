@@ -121,7 +121,9 @@ def is_running():
 
 def acquire_lock():
     s = socket.socket()
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # على ويندوز SO_REUSEADDR بيسمح لنسخة تانية تاخد نفس المنفذ، فالقفل مايبقاش قفل.
+    if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
     try:
         s.bind(("127.0.0.1", LOCK_PORT))
         s.listen(1)
@@ -346,7 +348,7 @@ class AudioTap:
         model = whisper_model()
         try:
             out = subprocess.run([binary, "-m", model, "-f", wav, "-l", "ar", "-nt", "--no-prints"],
-                                 capture_output=True, text=True, timeout=600)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
         except Exception as exc:
             return None, str(exc)
         text = " ".join(line.strip() for line in (out.stdout or "").splitlines() if line.strip())
