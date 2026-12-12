@@ -87,6 +87,8 @@ def flush(cmd, code, facts=None, save=False, can_arabic=None):
         misses = out_misses().get("count", 0)
     except Exception:
         misses = 0
+    if code:
+        print("FAILED: ain %s exited %s" % (cmd or "", code))
     head = "ain %s: exit %s, %d lines" % (cmd or "", code, len(lines))
     if misses:
         head += ", %d lines not yet in English" % misses
