@@ -105,7 +105,7 @@ def winget_list():
         return None
     try:
         res = subprocess.run(["winget", "list", "--accept-source-agreements", "--disable-interactivity"],
-                             capture_output=True, text=True, timeout=180)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
     except Exception:
         return None
     if res.returncode != 0:
@@ -173,7 +173,7 @@ def winget_install(package_id):
     cmd = ["winget", "install", "--id", package_id, "-e",
            "--accept-source-agreements", "--accept-package-agreements",
            "--disable-interactivity", "--silent"]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
     return res.returncode, (res.stdout or "") + (res.stderr or "")
 
 
@@ -260,7 +260,7 @@ def cmd_app_install(args):
             break
     if exe:
         try:
-            res = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30)
+            res = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             first = (res.stdout or res.stderr or "").strip().splitlines()[:1]
             say("  وجربت أشغّله: %s%s" % (exe, (" — " + first[0][:80]) if first else ""))
         except Exception as exc:
