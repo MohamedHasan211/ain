@@ -16,7 +16,9 @@ import sys
 import time
 from datetime import datetime
 
-from ain_core import HOME, say, human, read_json, write_json, guard_write, secs_word
+from ain_core import (
+    open_out,HOME, say, human, read_json, write_json, guard_write,
+                      secs_word, fact)
 
 MAX_ATTEMPTS = 3
 RESULT_TAG = "AIN_RESULT"
@@ -425,7 +427,7 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
             reused = True
         else:
             reused = False
-            with open(script, "w", encoding="utf-8", newline="\n") as fh:
+            with open_out(script, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(code)
 
         if not quiet:
@@ -463,7 +465,7 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         "code": last_run["code"], "result": last_run.get("result"),
         "out": last_run["out"][-1500:], "seconds": round(last_run["seconds"], 2)}
     write_json(meta_path(slug), record)
-    with open(os.path.join(folder, "attempts.jsonl"), "a", encoding="utf-8") as fh:
+    with open_out(os.path.join(folder, "attempts.jsonl"), "a", encoding="utf-8") as fh:
         for attempt_rec in record["attempts"]:
             fh.write(json.dumps(dict(attempt_rec, need=need,
                                      at=record["updated"]), ensure_ascii=False) + "\n")
@@ -489,6 +491,7 @@ def cmd_skills(args):
             say("مفيش مهارات لسه. لو الهدف احتاج حاجة مش موجودة، اعملها بـ: ain skills build \"الحاجة\"")
             say("المكان اللي بتتحفظ فيه: %s" % skills_root())
             return 0
+        fact("skills", len(metas))
         say("مهارات عين (%d) في %s" % (len(metas), skills_root()))
         for meta in metas:
             state = {"ok": "شغالة", "gave_up": "فشلت", "building": "بتتبني"}.get(
