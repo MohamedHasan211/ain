@@ -747,6 +747,44 @@ def cmd_bench(args):
 
 
 # ---------------------------------------------------------------- cli
+def cmd_doctor(args):
+    """يفحص النسخة المتسطّبة: كل وحدة بتتحمّل؟ والبارسر بيتبني؟ لو لأ، بيقول أنهي وحدة."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    say("عين %s — فحص النسخة المتسطّبة" % VERSION)
+    say("  المكان: %s" % here)
+    say("  بايثون: %s" % sys.version.split()[0])
+    files = sorted(f for f in os.listdir(here) if f.endswith(".py"))
+    bad = []
+    ok_count = 0
+    for name in files:
+        mod = name[:-3]
+        if mod == "ain":
+            continue
+        try:
+            __import__(mod)
+            ok_count += 1
+        except Exception as exc:
+            bad.append((name, "%s: %s" % (type(exc).__name__, exc)))
+    say("  الوحدات: %d اتحمّلت، %d فشلت (من %d ملف)" % (ok_count, len(bad), len(files) - 1))
+    for name, err in bad:
+        say("  فشل: %s — %s" % (name, err))
+    parser_ok = True
+    try:
+        build_parser()
+    except Exception as exc:
+        parser_ok = False
+        say("  الأوامر مش بتتبني: %s: %s" % (type(exc).__name__, exc))
+    if bad or not parser_ok:
+        say("")
+        say("النسخة دي ناقصة. مفيش حاجة هتشتغل كده. شغّل سطر التثبيت تاني، ولو كرر، ابعت السطور دي.")
+        return 2
+    say("  الأوامر بتتبني تمام.")
+    say("كل حاجة سليمة.")
+    return 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="ain",
@@ -783,6 +821,9 @@ def build_parser():
     pb2 = sub.add_parser("bench", help="يقارن مسار البايثون والووكر بالرست على نفس الشجرة")
     pb2.add_argument("roots", nargs="*")
     pb2.set_defaults(func=cmd_bench)
+
+    pdoc = sub.add_parser("doctor", help="يفحص إن النسخة المتسطّبة كل وحداتها موجودة والأوامر بتشتغل")
+    pdoc.set_defaults(func=cmd_doctor)
 
     pr = sub.add_parser("roots", help="المسارات المفهرسة: list / add / remove")
     pr.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])
