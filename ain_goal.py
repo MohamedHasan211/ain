@@ -19,6 +19,8 @@ import time
 from datetime import datetime
 
 from ain_core import (
+    open_out,
+    fact,
     VERSION,
     HOME,
     human,
@@ -106,7 +108,7 @@ def log(record):
     record.setdefault("t", time.time())
     record.setdefault("at", dt(record["t"]))
     guard_write(LOG_PATH)
-    with open(LOG_PATH, "a", encoding="utf-8") as f:
+    with open_out(LOG_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())
@@ -381,6 +383,7 @@ def cmd_goal_add(args):
 def cmd_goal_list(args):
     data = load_all()
     goals = sorted_goals(data)
+    fact("goals", len(goals))
     say("عين: الأهداف")
     if not goals:
         say("  مفيش أهداف. زوّد واحد: ain goal add \"اتعلم وطوّر نفسك\"")
