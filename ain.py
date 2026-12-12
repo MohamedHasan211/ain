@@ -6,6 +6,8 @@ import sys
 import time
 from datetime import datetime
 
+MAX_DEPTH = 64
+
 from ain_core import (
     VERSION,
     say2,
@@ -89,6 +91,7 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
     progress_shown = False
     walked_roots = []
     missing_roots = []
+    visited = set()
 
     for root in roots:
         root = os.path.abspath(os.path.expanduser(root))
@@ -99,13 +102,21 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
         stack = [(root, 0)]
         while stack:
             current, depth = stack.pop()
+            real = os.path.normcase(os.path.abspath(current))
+            if real in visited:
+                # جذر جوه جذر تاني: الملفات بتتعد مرة واحدة، مش مرتين.
+                continue
+            visited.add(real)
+            if depth > MAX_DEPTH:
+                skipped.append([current, "أعمق من الحد (%d مستوى)" % MAX_DEPTH])
+                continue
             try:
                 entries = list(os.scandir(current))
             except PermissionError:
                 skipped.append([current, "الويندوز رفض القراءة (صلاحيات)"])
                 continue
             except OSError as exc:
-                skipped.append([current, "مقدرتش أقرا: %s" % exc.strerror or str(exc)])
+                skipped.append([current, "مقدرتش أقرا: %s" % (exc.strerror or str(exc))])
                 continue
             seen_dirs += 1
             for entry in entries:
