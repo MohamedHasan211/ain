@@ -163,7 +163,7 @@ def temperature():
               "if($t){foreach($z in $t){ '{0:N1}' -f (($z.CurrentTemperature / 10) - 273.15) } }")
     try:
         res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                             capture_output=True, text=True, timeout=25)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
         vals = [float(x) for x in (res.stdout or "").split() if x.strip()]
         if vals:
             return max(vals), ""
