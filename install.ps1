@@ -8,7 +8,7 @@ $dir  = Join-Path $env:LOCALAPPDATA 'ain'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 Write-Host "عين: بنزّل الملفات في $dir"
-foreach ($f in @('ain.py', 'ain_core.py', 'ain_mem.py', 'ain_brain.py', 'ain_pack.py', 'ain_learn.py', 'ain.cmd')) {
+foreach ($f in @('ain.py', 'ain_core.py', 'ain_mem.py', 'ain_brain.py', 'ain_pack.py', 'ain_learn.py', 'ain_do.py', 'ain.cmd')) {
     Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $dir $f) -UseBasicParsing
     Write-Host "  نزل: $f"
 }
@@ -52,4 +52,4 @@ Write-Host "عين اتثبت. افتح نافذة جديدة (مهم، عشان
 Write-Host "  ain index" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "بياناته كلها في: $env:USERPROFILE\.ain  (امسح الفولدر ده وبس، وخلاص)"
-Write-Host "وهو بيقرا بس: مابيمسحش ومابينقلش ومابيعدلش أي ملف."
+Write-Host "وهو مابيمسحش أي ملف، ومابيعدلش محتوى أي ملف. الترتيب (ain do organize) بيوقف قبل ما يحرّك أي حاجة إلا لو زوّدت --yes، وكل حركة ليها لوج بترجّعها."
