@@ -236,39 +236,27 @@ def write_brain(need, passages, error=None, attempt=1):
     model_file = (data or {}).get("model_path")
     if not binary or not model_file or not os.path.isfile(model_file):
         raise RuntimeError("model files are missing - run: ain brain setup")
-    example = (
-        "```python\n"
-        "import json\n"
-        "import os\n"
-        "import sys\n\n"
-        "path = sys.argv[1] if len(sys.argv) > 1 else \".\"\n"
-        "try:\n"
-        "    names = os.listdir(path)\n"
-        "except OSError as exc:\n"
-        "    print(\"AIN_RESULT \" + json.dumps({\"ok\": False, \"error\": str(exc)}))\n"
-        "    sys.exit(1)\n"
-        "print(\"files: \" + str(len(names)))\n"
-        "print(\"AIN_RESULT \" + json.dumps({\"ok\": True, \"count\": len(names)}))\n"
-        "```"
-    )
     prompt = (
         "You write one complete Python 3 script.\n\n"
         "TASK: " + need + "\n\n"
-        "HARD RULES:\n"
-        "1. Put every import you use on the first lines. If you use sys, os, json or re, import it.\n"
-        "2. Standard library only. Read inputs from sys.argv in the order given.\n"
-        "3. Never write, move or delete files.\n"
-        "4. On success print exactly one last line: " + RESULT_TAG +
-        " followed by json like {\"ok\": true, ...}\n"
-        "5. On failure print: " + RESULT_TAG +
-        " followed by json like {\"ok\": false, \"error\": \"...\"}\n"
-        "6. Output one line starting with PLAN:, then one ```python block. No other text.\n\n"
-        "WORKED EXAMPLE (a different task, follow this shape exactly):\n" + example + "\n"
+        "CHECKLIST (do every line, in this order):\n"
+        "1. Every import you use is on the first lines (sys, os, json, re - import what you use).\n"
+        "2. Standard library only. Inputs come from sys.argv in the order the task names them.\n"
+        "3. The script never writes, moves or deletes a file.\n"
+        "4. It prints ONE line starting with SELF-TEST: the exact value it computed, "
+        "written as key=value (for example SELF-TEST: count=7).\n"
+        "5. It then prints ONE last line: " + RESULT_TAG +
+        " followed by json that contains ok true and the same key and value as the self-test.\n"
+        "6. On failure it prints " + RESULT_TAG +
+        " followed by json with ok false and an error string, and exits 1.\n"
+        "7. Output one line starting with PLAN: saying which files or values it will look at and "
+        "which condition decides the answer, then one ```python block, then nothing else.\n"
+        "8. Do not copy any example: there is none. Solve the task above.\n"
     )
     if error:
         prompt += ("\n\nYour previous attempt failed with this exact error, fix that cause:\n%s"
                    % error[:800])
-    got = ain_brain.generate(prompt, max_tokens=900, ctx=2048,
+    got = ain_brain.generate(prompt, max_tokens=420, ctx=1536,
                              system="You write short, correct Python 3 scripts. "
                                     "Output only the script, no explanation.")
     if isinstance(got, dict):
@@ -313,6 +301,74 @@ def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
                 result = {"ok": False, "error": "سطر النتيجة مش JSON مفهوم"}
     return {"code": proc.returncode, "out": out.strip(), "err": err.strip()[-800:],
             "seconds": time.time() - t0, "result": result}
+
+
+FIXTURES = []
+
+
+def fixture(kind, words, build, key):
+    FIXTURES.append({"kind": kind, "words": words, "build": build, "key": key})
+
+
+def _fx_count_threshold(tmp):
+    import os
+    folder = os.path.join(tmp, "countfix")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "over.bin"), "wb") as fh:
+        fh.write(b"x" * (11 * 1024 * 1024))     # 11 MB - over a 10 MB threshold
+    with open(os.path.join(folder, "under.bin"), "wb") as fh:
+        fh.write(b"y" * 100)                    # 100 bytes - under
+    return [folder], {"count": 1}
+
+
+def _fx_sum_list(tmp):
+    import os
+    path = os.path.join(tmp, "numbers.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("1\n2\n3\n4\n5\n")
+    return [path], {"sum": 15}
+
+
+fixture("count_threshold", ["larger than", "bigger than", "اكبر من", "أكبر من", "size", "mb", "ميجا"],
+        _fx_count_threshold, "count")
+fixture("sum_list", ["sum", "total", "مجموع", "اجمع"], _fx_sum_list, "sum")
+
+
+def pick_fixture(need):
+    low = (need or "").lower()
+    best, best_score = None, 0
+    for item in FIXTURES:
+        score = sum(1 for word in item["words"] if word.lower() in low)
+        if score > best_score:
+            best, best_score = item, score
+    return best
+
+
+def check_fixture(script, shape):
+    """يشغّل السكربت على عيّنة بنيناها بنفسنا ويقارن الرقم بالمتوقع.
+
+    بيرجع (صح؟, التفاصيل). ده اللي بيفرق بين «اشتغل» و«الرقم صح».
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        args, expected = shape["build"](tmp)
+        run = run_script(script, args, timeout=120)
+        result = run.get("result") or {}
+        if not result.get("ok"):
+            return False, "the script failed on my own test folder: %s" % (
+                result.get("error") or run.get("err", "")[-120:] or "no result")
+        got = {}
+        for key, want in expected.items():
+            value = result.get(key)
+            if value is None:
+                for alt in ("count", "total", "sum", "n", "files", "result"):
+                    if alt in result:
+                        value = result[alt]
+                        break
+            got[key] = value
+            if value != want:
+                return False, "wrong number: %s=%r, expected %r" % (key, value, want)
+        return True, "checked against my own fixture: %s" % expected
 
 
 def verify(run):
@@ -403,6 +459,7 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         else:
             say("  [بحث] مفيش مصدر في الذاكرة عن الحاجة دي، فهكتب من اللي أعرفه.")
 
+    shape = pick_fixture(need)
     recipe = pick_recipe(need)
     if writer == "auto":
         writer = "template" if recipe else "brain"
@@ -470,7 +527,21 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         run = run_script(script, run_args, timeout=timeout)
         last_run = run
         passed, why = verify(run)
+        verification = None
+        if passed:
+            if shape:
+                checked, detail = check_fixture(script, shape)
+                if checked:
+                    verification = "verified"
+                    record["verification_detail"] = detail
+                else:
+                    passed = False
+                    why = detail
+                    verification = "wrong"
+            else:
+                verification = "unverified"
         attempt_rec = {"n": attempt, "changed": changed, "ok": passed,
+                       "verification": verification,
                        "code": run["code"], "seconds": round(run["seconds"], 2),
                        "result": run.get("result"), "error": None if passed else why,
                        "stderr": (run.get("err") or "")[-300:]}
@@ -488,6 +559,9 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         prev_error = why + ("\n" + (run.get("err") or "") if run.get("err") else "")
 
     record["status"] = "ok" if ok else "gave_up"
+    record["verification"] = None
+    if ok:
+        record["verification"] = "verified" if shape else "unverified"
     record["updated"] = datetime.now().isoformat(timespec="seconds")
     record["took"] = round(time.time() - started, 2)
     record["last"] = None if not last_run else {
@@ -586,6 +660,15 @@ def cmd_skills(args):
         say("")
         if record["status"] == "ok":
             last = record["last"] or {}
+            if record.get("verification") == "verified":
+                say("VERIFIED: %s" % json.dumps(last.get("result"), ensure_ascii=False))
+                say2("  الرقم ده اتأكد على عيّنة أنا عملتها: %s" % record.get("verification_detail", ""),
+                     "  checked against a fixture I built myself: %s" % record.get("verification_detail", ""))
+            else:
+                say("UNVERIFIED: it ran and printed a result, but I have no way to check the number: %s"
+                    % json.dumps(last.get("result"), ensure_ascii=False))
+                say2("  يعني: اشتغل، بس الرقم مش متأكد منه.",
+                     "  so: it ran, but the answer is not verified.")
             say("النتيجة: %s" % json.dumps(last.get("result"), ensure_ascii=False))
             if last.get("out"):
                 for line in last["out"].splitlines()[:-1][:12]:
