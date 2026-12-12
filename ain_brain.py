@@ -226,8 +226,17 @@ def download(url, dest, expected=0, label="", sha256=None):
                     if now - last > 1.0:
                         last = now
                         pct = ("%d%%" % (100 * got / expected)) if expected else ""
-                        sys.stdout.write("\r  %s: %s / %s  %s   "
-                                         % (label, human(got), human(expected) if expected else "؟", pct))
+                        bar = "  %s: %s / %s  %s   " % (
+                            label, human(got), human(expected) if expected else "?", pct)
+                        try:
+                            # سطر التقدّم بيطلع على طول (مش عن طريق say)، فبنحوّل وحداته هنا.
+                            import ain_core
+                            if ain_core._OUT.get("lang") == "en":
+                                import ain_msg_en
+                                bar = ain_msg_en._units(bar)
+                        except Exception:
+                            pass
+                        sys.stdout.write("\r" + bar)
                         sys.stdout.flush()
                 f.flush()
                 os.fsync(f.fileno())
