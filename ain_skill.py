@@ -642,6 +642,22 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         if actions and not quiet:
             say2("  الكود ده بيعمل: %s. بيشتغل بصلاحياتك انت." % "، ".join(actions),
                  "  this code does: %s. It runs with your own permissions." % ", ".join(actions))
+        blocked = [a for a in actions
+                   if a in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir",
+                            "os.system", "subprocess", "network", "os.chmod")]
+        if blocked:
+            # مش بنقدر نحبس الكود (نفس المستخدم، نفس الملفات، نفس الشبكة)،
+            # فالقرار: مانشغّلوش. ده منع فعلي، مش تحذير.
+            why = ("refused to run: the code does %s, and I cannot limit what it can touch"
+                   % ", ".join(blocked))
+            if not quiet:
+                say2("  الكود ده بيمسح أو بيشغّل أوامر أو بيوصل للشبكة، فمش هشغّله.",
+                     "  this code deletes, runs commands or uses the network, so I will not run it.")
+            record["attempts"].append({"n": attempt, "changed": changed, "ok": False,
+                                       "verification": None, "code": None, "seconds": 0,
+                                       "result": None, "error": why, "stderr": ""})
+            prev_error = why
+            continue
         run = run_script(script, run_args, timeout=timeout)
         last_run = run
         passed, why = verify(run)
