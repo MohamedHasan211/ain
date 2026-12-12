@@ -200,8 +200,16 @@ def download(url, dest, expected=0, label="", sha256=None):
         say("  %s: الملف الموجود مش سليم (%s)، هينزل من جديد." % (label, human(have_size)))
     have = os.path.getsize(part) if os.path.exists(part) else 0
     if have and expected and have >= expected:
-        os.replace(part, dest)
-        return dest, have, 0.0
+        ok_part = have == expected and (not sha256 or sha256_of(part) == sha256)
+        if ok_part:
+            os.replace(part, dest)
+            return dest, have, 0.0
+        say("  %s: الجزء اللي نزل قبل كده مش سليم، هينزل من الأول." % label)
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        have = 0
     headers = {"User-Agent": UA}
     if have:
         headers["Range"] = "bytes=%d-" % have
@@ -337,7 +345,7 @@ def runner_lib_dir(binary):
     return os.path.dirname(binary)
 
 
-def info():
+def info(allow_damaged=False):
     data = read_json(os.path.join(brain_dir(), "brain.json"))
     if not data:
         return None
@@ -352,10 +360,17 @@ def info():
     # brain.json لوحده مش دليل: الملف ممكن يكون ناقص أو صفر بايت.
     real_size = os.path.getsize(model_path)
     want = data.get("model", {}).get("size") or 0
-    if real_size <= 0:
-        return None
-    if want and real_size != want:
-        return None
+    if real_size <= 0 or (want and real_size != want):
+        # موجود بس ناقص أو مقاسه غلط: ده «متلف» مش «مش متسطب».
+        # الفرق مهم: «مش متسطب» بيتبعه تنزيل جيجا من الأول ببلاش.
+        if not allow_damaged:
+            return None
+        data["damaged"] = True
+        data["real_size"] = real_size
+        data["want_size"] = want
+        data["runner_path"] = binary
+        data["model_path"] = model_path
+        return data
     data["runner_path"] = binary
     data["model_path"] = model_path
     return data
@@ -765,7 +780,7 @@ def cmd_setup(args):
 
 
 def cmd_status(args):
-    data = info()
+    data = info(allow_damaged=True)
     total_ram, avail_ram = mem_info()
     say("عين: العقل")
     if not data:
@@ -775,6 +790,14 @@ def cmd_status(args):
             say("  رام الجهاز: %s (فاضي %s) — %d معالج."
                 % (human(total_ram), human(avail_ram), cpu_count()))
         say(READONLY_NOTE)
+        return 0
+    if data.get("damaged"):
+        say2("  الموديل موجود بس مقاسه غلط: %s من %s. شغّل: ain brain setup"
+             % (human(data.get("real_size") or 0), human(data.get("want_size") or 0)),
+             "  the model file is there but the wrong size: %s of %s. Run: ain brain setup"
+             % (human(data.get("real_size") or 0), human(data.get("want_size") or 0)))
+        say2("  المسار: %s" % data.get("model_path"),
+             "  path: %s" % data.get("model_path"))
         return 0
     model = data["model"]
     runner = data["runner"]
