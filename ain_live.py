@@ -112,6 +112,9 @@ def _lock_handle():
     return os.path.join(HOME, "live.lock")
 
 
+_HELD = {"handle": None}
+
+
 def _try_lock(path):
     """يحاول ياخد قفل الملف. بيرجع المقبض لو نجح، أو None لو حد تاني ماسكه.
 
@@ -119,8 +122,13 @@ def _try_lock(path):
     بيمتلي وأول فحص بيقول شغال والباقي بيقول مش شغال.
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    fh = open(path, "a+")
+    fh = open(path, "a+b")
     try:
+        if fh.seek(0, os.SEEK_END) == 0:
+            # على ويندوز القفل على بايت مش موجود مايتمسكش: بنكتب بايت الأول.
+            fh.write(b"\0")
+            fh.flush()
+        fh.seek(0)
         if os.name == "nt":
             import msvcrt
             msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
@@ -138,6 +146,8 @@ def _try_lock(path):
 
 def is_running():
     """شغال؟ بنحاول ناخد القفل: لو مقدرناش، يبقى حد ماسكه."""
+    if _HELD["handle"] is not None:
+        return True
     path = _lock_handle()
     if not os.path.exists(path):
         return False
@@ -152,6 +162,8 @@ def is_running():
 
 
 def _unlock(handle):
+    if _HELD["handle"] is handle:
+        _HELD["handle"] = None
     try:
         if os.name == "nt":
             import msvcrt
@@ -170,9 +182,13 @@ def _unlock(handle):
 
 def acquire_lock():
     """بياخد قفل الملف ويكتب الـpid جواه. المقبض لازم يفضل مفتوح."""
+    if _HELD["handle"] is not None:
+        # نفس العملية: قفل ويندوز مايتعارضش مع نفسه، فبنسجّل إننا ماسكينه.
+        return None
     handle = _try_lock(_lock_handle())
     if handle is None:
         return None
+    _HELD["handle"] = handle
     try:
         handle.seek(0)
         handle.truncate()
