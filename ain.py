@@ -8,6 +8,7 @@ from datetime import datetime
 
 from ain_core import (
     VERSION,
+    say2,
     out_config as ain_core_out_config,
     out_facts,
     fact,
