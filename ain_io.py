@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""عين: إخراج يتحمّل الكونسول اللي هو فيه.
+
+المشكلة: الكونسول القديم في ويندوز (conhost مع PowerShell 5.1) مش بيعمل bidi،
+فالعربي بيطلع حروفه وكلماته معكوسة. الحل هنا مش إننا نطلب من المستخدم يغيّر
+الطرفية بتاعته، ولا إننا نطبع عربي مكسّر:
+
+  - لو الكونسول بيعرض العربي صح: بنطبع عربي زي ما هو.
+  - لو لأ: بنكتب الكلام كله في ملف UTF-8 (بـBOM عشان Notepad يقراه صح)،
+    وبنطبع سطور إنجليزي قصيرة بالأرقام والمسار.
+  - `--lang ar` بيجبر العربي، و`--lang en` بيجبر الوضع الإنجليزي،
+    والافتراضي بيتبع اللي الكونسول يقدر عليه.
+"""
+
+import os
+import sys
+from datetime import datetime
+
+from ain_core import HOME, say, out_lines, out_mode, out_cmd, guard_write
+
+LONG_LINES = 30          # أكتر من كده مينفعش يتصب في كونسول
+GOOD_TERMINALS = ("WT_SESSION", "TERM_PROGRAM", "ALACRITTY_WINDOW_ID",
+                  "KITTY_WINDOW_ID", "WEZTERM_EXECUTABLE", "ConEmuANSI")
+
+
+def console_can_show_arabic():
+    """(بيعرض عربي صح؟, السبب). بيقرا البيئة، مش بيسأل المستخدم يغيّر حاجة."""
+    forced = os.environ.get("AIN_BIDI")
+    if forced in ("0", "1"):
+        return forced == "1", "AIN_BIDI=%s" % forced
+    if not sys.stdout.isatty():
+        # ملف أو أنبوبة: النص UTF-8 بيتقرا صح في أي محرر أو أي أداة تانية
+        return True, "الإخراج مش شاشة (ملف أو أنبوبة)"
+    if os.name != "nt":
+        return True, "مش ويندوز"
+    for name in GOOD_TERMINALS:
+        value = os.environ.get(name)
+        if not value:
+            continue
+        if name == "TERM_PROGRAM" and value.lower() in ("apple_terminal",):
+            continue
+        if name == "TERM_PROGRAM" and value.lower() == "vscode":
+            return True, "طرفية VS Code"
+        return True, "طرفية حديثة: %s" % name
+    if os.environ.get("POWERSHELL_DISTRIBUTION_CHANNEL"):
+        # PowerShell 7+ بيعمل bidi في الكونسول الجديد
+        return True, "PowerShell 7"
+    return False, "conhost القديم (PowerShell 5.1) مش بيعمل bidi"
+
+
+def decide_lang(forced):
+    """'ar' أو 'en'. الافتراضي بيتبع الكونسول."""
+    if forced in ("ar", "en"):
+        return forced
+    can, _why = console_can_show_arabic()
+    return "ar" if can else "en"
+
+
+def out_dir():
+    path = os.path.join(HOME, "out")
+    try:
+        os.makedirs(path, exist_ok=True)
+    except Exception:
+        pass
+    return path
+
+
+def write_lines(cmd, lines):
+    """بيكتب الكلام في ملف UTF-8 بـBOM، وبيرجع المسار."""
+    path = os.path.join(out_dir(), "%s-%s.txt" % (
+        (cmd or "ain").replace(" ", "_"), datetime.now().strftime("%Y%m%d-%H%M%S")))
+    guard_write(path)
+    with open(path, "w", encoding="utf-8-sig", newline="\r\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return path
+
+
+def flush(cmd, code, facts=None, save=False, can_arabic=None):
+    """آخر الأمر: يقرر يطبع ولا يكتب ملف، ويطبع السطور الإنجليزية."""
+    lines = out_lines()
+    if out_mode() == "console" and not save:
+        return None
+    long_output = len(lines) > LONG_LINES
+    path = write_lines(cmd, lines) if (lines and (out_mode() != "console" or save or long_output)) else None
+    head = "ain %s: exit %s, %d lines" % (cmd or "", code, len(lines))
+    if path:
+        head += " -> %s" % path
+    print(head)
+    for key, value in (facts or []):
+        print("  %s=%s" % (key, value))
+    if path and not long_output:
+        print("  (full Arabic text is in that file; open it in Notepad or VS Code)")
+    sys.stdout.flush()
+    return path
+
+
+def extract_flags(argv):
+    """يسحب --lang و--save من أي مكان في الأمر، ويرجع (الباقي, اللغة, الحفظ)."""
+    rest = []
+    lang = "auto"
+    save = False
+    i = 0
+    while i < len(argv):
+        item = argv[i]
+        if item == "--lang" and i + 1 < len(argv):
+            lang = argv[i + 1]
+            i += 2
+            continue
+        if item.startswith("--lang="):
+            lang = item.split("=", 1)[1]
+            i += 1
+            continue
+        if item == "--save":
+            save = True
+            i += 1
+            continue
+        rest.append(item)
+        i += 1
+    if lang not in ("ar", "en", "auto"):
+        lang = "auto"
+    return rest, lang, save
+
+
+def add_global_args(parser):
+    parser.add_argument("--lang", choices=("ar", "en", "auto"), default="auto",
+                        help="لغة الإخراج: ar عربي، en سطور إنجليزي بالأرقام، auto حسب الكونسول")
+    parser.add_argument("--save", action="store_true",
+                        help="اكتب مخرجات الأمر في ملف واطبع مساره")
