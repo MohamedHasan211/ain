@@ -20,6 +20,7 @@ import urllib.request
 import zipfile
 
 from ain_core import (
+    say2,
     open_out,
     HOME, READONLY_NOTE, say, human, files_word, docs_word, chars_word, dt, ago,
     elapsed_word, guard_write, write_json, read_json, norm_ar,
@@ -314,12 +315,16 @@ def cmd_setup(args):
         target = os.path.abspath(os.path.expanduser(args.dir))
         exists, writable, free, total = dir_report(target)
         if not exists:
-            say("الفولدر اللي طلبته مش موجود: %s" % target)
-            say("مش هحط الموديلات في مكان تاني من غير ما تقول. اعمل الفولدر الأول، أو اكتب مسار موجود.")
+            say2("الفولدر اللي طلبته مش موجود: %s" % target,
+                 "That folder does not exist: %s" % target)
+            say2("مش هحط الموديلات في مكان تاني من غير ما تقول. اعمل الفولدر الأول، أو اكتب مسار موجود.",
+                 "Create it first, or give a path that exists. (ain brain setup --dir D:\\ain-models)")
             return 2
         if not writable:
-            say("الفولدر موجود بس مش قابل للكتابة: %s" % target)
-            say("مش هكمل. صلّح الصلاحيات أو اختار مكان تاني.")
+            say2("الفولدر موجود بس مش قابل للكتابة: %s" % target,
+                 "That folder exists but is not writable: %s" % target)
+            say2("مش هكمل. صلّح الصلاحيات أو اختار مكان تاني.",
+                 "Not continuing. Fix permissions or pick another folder with --dir.")
             return 2
         cfg = _cfg()
         paths = dict(cfg.get("paths") or {})
@@ -341,20 +346,52 @@ def cmd_setup(args):
     use_gpu = bool(gpu_name)
     if use_gpu:
         say("لقيت كارت NVIDIA: %s (%s)." % (gpu_name, human(vram_mb * 1024 * 1024)))
+        say2("  الموديل الافتراضي 1.5B مناسب لكارت بالحجم ده.",
+             "  The default 1.5B model fits a card this size.")
+        if vram_mb and vram_mb < 6000:
+            say2("  لو اخترت 7B: الموديل لوحده أكبر من الذاكرة بتاعة الكارت (%s)، "
+                 "فجزء كبير منه هيمشي على المعالج، والرد يبقى بطيء (دقايق مش ثواني)، "
+                 "والتنزيل 3.3 جيجا بدل 1.0." % human(vram_mb * 1024 * 1024),
+                 "  If you pick 7B: the model alone is bigger than this card's memory (%s), "
+                 "so much of it runs on the CPU, answers get slow (minutes, not seconds), "
+                 "and the download is 3.3 GB instead of 1.0."
+                 % human(vram_mb * 1024 * 1024))
         say("بدوّر على مشغّل llama.cpp بنسخة CUDA:")
     else:
         say("مفيش كارت NVIDIA على الجهاز، فهنستخدم نسخة CPU.")
         say("بدوّر على مشغّل llama.cpp بنسخة CPU:")
+    release = None
+    api_error = None
     try:
         release = fetch_json(RELEASES_API)[0]
+    except urllib.error.HTTPError as exc:
+        api_error = "HTTP %s" % exc.code
+        if exc.code in (403, 429):
+            api_error += " (rate limited: GitHub allows 60 uncounted calls an hour)"
     except Exception as exc:
-        say("  مقدرتش أوصل لجيت هب: %s" % exc)
+        api_error = "%s: %s" % (type(exc).__name__, exc)
+    if release is None:
+        say2("  مقدرتش أقرا قايمة إصدارات llama.cpp من جيت هب: %s" % api_error,
+             "  Could not read the llama.cpp release list from GitHub: %s" % api_error)
+        say2("  التنزيل مش هيكمل. مفيش حاجة اتغيرت على الجهاز.",
+             "  Not downloading. Nothing on this machine was changed.")
+        say2("  اللي تعمله: استنى دقيقتين وشغّل نفس الأمر تاني (حد جيت هب بيرجع لوحده)، "
+             "ولو كرر اتأكد إن النت شغال.",
+             "  What to do: wait a couple of minutes and run the same command again "
+             "(GitHub's limit resets on its own); if it repeats, check the connection.")
         return 2
     asset = pick_asset(release.get("assets", []), want_gpu=use_gpu)
     if not asset:
-        say("  مفيش نسخة مناسبة لنظامك (%s/%s) في الإصدار %s."
-            % (platform.system(), platform.machine(), release.get("tag_name")))
-        say("  ده معناه إن العقل مش هيتسطب، وأوامر التقرير زي ما هي.")
+        names = [a.get("name", "") for a in release.get("assets", [])]
+        say2("  مفيش نسخة مناسبة لنظامك (%s/%s) في الإصدار %s."
+             % (platform.system(), platform.machine(), release.get("tag_name")),
+             "  No asset matches this system (%s/%s) in release %s."
+             % (platform.system(), platform.machine(), release.get("tag_name")))
+        say2("  ده معناه إن العقل مش هيتسطب، وأوامر التقرير زي ما هي.",
+             "  So the brain cannot be installed; the other commands stay as they are.")
+        if names:
+            say2("  الموجود في الإصدار: %s" % "، ".join(names[:8]),
+                 "  What the release does have: %s" % ", ".join(names[:8]))
         return 2
     runner_size = asset["size"]
     say("  %s  (%s)" % (asset["name"], human(runner_size)))
@@ -383,28 +420,32 @@ def cmd_setup(args):
         % (spec["params"], spec["license"]))
     say("المكان: %s" % BRAIN_DIR)
     bdir = brain_dir()
+    try:
+        os.makedirs(bdir, exist_ok=True)
+    except OSError as exc:
+        say2("مقدرتش أعمل فولدر الموديلات %s: %s" % (bdir, exc),
+             "Could not create the models folder %s: %s" % (bdir, exc))
+        say2("اختار مكان تاني بـ --dir.", "Pick another folder with --dir.")
+        return 2
     exists, writable, free, total = dir_report(bdir)
     if not exists or not writable:
-        say("فولدر الموديلات مش جاهز: %s (موجود=%s، قابل للكتابة=%s)" % (bdir, exists, writable))
-        say("مش هبدأ تنزيل. اختار مكان تاني بـ --dir.")
+        say2("فولدر الموديلات مش جاهز: %s (موجود=%s، قابل للكتابة=%s)" % (bdir, exists, writable),
+             "The models folder is not ready: %s (exists=%s, writable=%s)" % (bdir, exists, writable))
+        say2("مش هبدأ تنزيل. اختار مكان تاني بـ --dir.",
+             "Not starting the download. Pick another folder with --dir.")
         return 2
     say("  الفاضي في %s قبل التنزيل: %s." % (bdir, human(free)))
     if total and (runner_size + model_size) > free:
         short = (runner_size + model_size) - free
         say("")
-        say("مش هينفع: التنزيل %s والفاضي %s — ناقص %s."
-            % (human(runner_size + model_size), human(free), human(short)))
-        say("فضّي مساحة، أو اختار درايف تاني: ain brain setup --dir D:\\ain-models")
+        say2("مش هينفع: التنزيل %s والفاضي %s — ناقص %s."
+             % (human(runner_size + model_size), human(free), human(short)),
+             "Not enough space: the download is %s, free is %s - short by %s."
+             % (human(runner_size + model_size), human(free), human(short)))
+        say2("فضّي مساحة، أو اختار درايف تاني: ain brain setup --dir D:\\ain-models",
+             "Free some space, or use another drive: ain brain setup --dir D:\\ain-models")
         return 2
     say("")
-    if not args.yes:
-        try:
-            answer = input("نكمّل التنزيل؟ [y/N] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            answer = ""
-        if answer not in ("y", "yes", "نعم", "ايوه", "أيوه"):
-            say("مفيش حاجة اتزلت. الذاكرة زي ما هي.")
-            return 0
 
     dl_dir = os.path.join(bdir, "downloads")
     models_dir = os.path.join(bdir, "models")
