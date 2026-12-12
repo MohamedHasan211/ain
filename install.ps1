@@ -99,12 +99,14 @@ function Check-Ain {
 
 Write-Host ""
 Write-Host "بنتأكد إن النسخة المتسطّبة بتشتغل فعلًا:"
-Check-Ain 'ain --version' @('--version') | Out-Null
 Check-Ain 'ain doctor (كل الوحدات)' @('doctor') | Out-Null
+Check-Ain 'ain --version' @('--version') | Out-Null
 Check-Ain 'ain health' @('health') | Out-Null
 Check-Ain 'ain goal list' @('goal', 'list') | Out-Null
 Check-Ain 'ain skills list' @('skills', 'list') | Out-Null
-Check-Ain 'ain ui windows' @('ui', 'windows') | Out-Null
+# الاتنين دول بالـ --help: ui windows بيرجع بكود غير صفر لو مفيش نوافذ،
+# وlive stop بيقفل العملية الشغالة — مش شغل التثبيت.
+Check-Ain 'ain ui windows --help' @('ui', 'windows', '--help') | Out-Null
 Check-Ain 'ain live stop --help' @('live', 'stop', '--help') | Out-Null
 
 if ($failed.Count -gt 0) {
