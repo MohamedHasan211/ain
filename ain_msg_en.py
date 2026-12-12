@@ -14,6 +14,14 @@ ARABIC = re.compile(r"[\u0600-\u06ff]")
 
 
 RULES = [
+    (r"^  شفت ملف واحد في فولدر واحد\.$", "  saw 1 file in 1 folder."),
+    (r"^  شفت ملف واحد في فولدرين\.$", "  saw 1 file in 2 folders."),
+    (r"^  شفت ملف واحد في (\d+) فولدرات\.$", r"  saw 1 file in \1 folders."),
+    (r"^  شفت (\d+) ملفات في فولدر واحد\.$", r"  saw \1 files in 1 folder."),
+    (r"^  شفت ملفين في فولدر واحد\.$", "  saw 2 files in 1 folder."),
+    (r"^  شفت ملفين في فولدرين\.$", "  saw 2 files in 2 folders."),
+    (r"^  شفت ملفين في (\d+) فولدرات\.$", r"  saw 2 files in \1 folders."),
+    (r"^  شفت (\d+) ملفات في فولدرين\.$", r"  saw \1 files in 2 folders."),
     # --- brain setup (long download, progress lines)
     (r"^عين: تنزيل العقل\. كله جوه (.+)، ومفيش أي حاجة بتتسطب على النظام\.$",
      r"ain: downloading the brain. all of it inside \1, nothing is installed on the system."),
@@ -317,7 +325,10 @@ WORDS = {
 _ORDERED = sorted(WORDS.items(), key=lambda kv: -len(kv[0]))
 
 
-WORDS = [
+PHRASES = [
+    ("الفولدر", "the folder"), ("الملفات", "the files"), ("الملف", "the file"),
+    ("ملف واحد", "1 file"), ("فولدر واحد", "1 folder"),
+    ("ملفين", "2 files"), ("فولدرين", "2 folders"),
     ("أول محاولة: كتبت من الموديل المحلي", "first try: written by the local model"),
     ("السكربت قال إنه فشل: ", "the script said it failed: "),
     ("سطر النتيجة مش JSON مفهوم", "its result line is not valid JSON"),
@@ -340,12 +351,18 @@ WORDS = [
 ]
 
 
+def _whole(text, ar, en):
+    """استبدال الكلمة ككلمة كاملة: مش جوه اسم برنامج أو فولدر."""
+    pattern = r"(?<![\w\u0600-\u06ff])" + re.escape(ar) + r"(?![\w\u0600-\u06ff])"
+    return re.sub(pattern, en, text)
+
+
 def _units(text):
     text = text.lstrip("\ufeff")
-    for ar, en in WORDS:
+    for ar, en in PHRASES:
         text = text.replace(ar, en)
     for ar, en in _ORDERED:
-        text = text.replace(ar, en)
+        text = _whole(text, ar, en)
     text = re.sub(r"(\d+)\s*سطر", r"\1 lines", text)
     text = re.sub(r"(\d+)\s*سطور", r"\1 lines", text)
     text = text.replace("،", ",")
