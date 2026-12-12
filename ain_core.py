@@ -12,7 +12,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 HOME = os.environ.get("AIN_HOME") or os.path.join(os.path.expanduser("~"), ".ain")
 CONFIG_PATH = os.path.join(HOME, "config.json")
@@ -246,11 +246,38 @@ def fact(key, value):
     _OUT["facts"].append((str(key), text))
 
 
+_MISSES = {"count": 0, "samples": []}
+
+
 def say(line=""):
     _OUT["lines"].append(line)
-    if _OUT["mode"] == "console":
-        print(line)
-        sys.stdout.flush()
+    if _OUT["mode"] != "console":
+        if _OUT["lang"] == "en" and "\n" in line:
+            # تقرير أو لوج بيتبعت كسطر واحد فيه أسطر كتير: نترجمه سطر سطر
+            for part in line.split("\n"):
+                say(part)
+            return
+        if _OUT["lang"] == "en" and line.strip():
+            try:
+                import ain_msg_en
+                english = ain_msg_en.translate(line)
+            except Exception:
+                english = None
+            if english is None:
+                _MISSES["count"] += 1
+                if len(_MISSES["samples"]) < 5:
+                    _MISSES["samples"].append(line.strip()[:60])
+                return
+            print(english)
+            sys.stdout.flush()
+            return
+        return
+    print(line)
+    sys.stdout.flush()
+
+
+def out_misses():
+    return dict(_MISSES)
 
 
 def ensure_parent(path):
