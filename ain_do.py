@@ -883,22 +883,27 @@ def cmd_delete(args):
     log_line(handle, {"log": "delete", "version": VERSION, "mode": mode, "at": dt(time.time())})
     done = 0
     freed = 0
+    failed = 0
     for path in targets:
         if not os.path.exists(path):
             say("  مش موجود: %s" % path)
             log_line(handle, {"path": path, "ok": False, "why": "مش موجود"})
+            failed += 1
             continue
         if is_system_folder(path):
             say("  ده فولدر نظام، مش همسحه: %s" % path)
             log_line(handle, {"path": path, "ok": False, "why": "فولدر نظام"})
+            failed += 1
             continue
         if is_drive_root(path):
             say("  مش همسح درايف كامل: %s" % path)
             log_line(handle, {"path": path, "ok": False, "why": "درايف كامل"})
+            failed += 1
             continue
         if os.path.abspath(path) == os.path.abspath(HOME) or inside(path, HOME) or inside(HOME, path):
             say("  مش همسح فولدر بيانات عين أو أي حاجة حواليها: %s" % path)
             log_line(handle, {"path": path, "ok": False, "why": "فولدر بيانات عين"})
+            failed += 1
             continue
         size = path_size(path)
         say("  %s  (%s، %s)" % (path, human(size), "فولدر" if os.path.isdir(path) else "ملف"))
@@ -918,8 +923,14 @@ def cmd_delete(args):
             say("    فشل: %s" % str(exc)[:160])
             log_line(handle, {"path": path, "size": size, "mode": mode, "ok": False,
                               "why": str(exc)[:200]})
+            failed += 1
             continue
         ok = not os.path.exists(path)
+        if not ok:
+            failed += 1
+            if os.name == "nt" and mode == "recycle":
+                say2("    المسح على ويندوز عن طريق سلة المحذوفات مش شغال هنا: الملف لسه موجود.",
+                     "    Windows deletion through the Recycle Bin does not work here: the file is still there.")
         if ok:
             done += 1
             freed += size
@@ -936,6 +947,10 @@ def cmd_delete(args):
     else:
         say("  ده مسح نهائي: مفيش ترجيع.")
     say("مافيش مسح لمجلد بيانات عين نفسه، ولا لدرايف كامل.")
+    if failed:
+        say2("  %d حاجة مااتمسحتش. التفاصيل فوق وفي اللوج." % failed,
+             "  %d item(s) were not deleted. The details are above and in the log." % failed)
+        return 2
     return 0
 
 
