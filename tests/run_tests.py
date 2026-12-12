@@ -647,6 +647,69 @@ def test_installer_hardening_stays_in_place():
     check("-split ';'" in src, "PATH membership is still a wildcard match")
 
 
+@test
+def test_lock_records_and_verifies_its_owner():
+    """اللي ماسك القفل بيتسجل، والقفل القديم مايقتلش عملية غريبة."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        handle = ain_live.acquire_lock()
+        check(handle is not None, "the lock was not acquired")
+        record = ain_live.read_lock_record()
+        check(record and record.get("pid") == os.getpid(), "the lock does not record its pid")
+        check(record.get("home") == os.path.abspath(h), "the lock does not record the data folder")
+        pid, why = ain_live.lock_owner()
+        check(pid is None or pid == os.getpid(), "the owner came back as another process: %s" % why)
+        ain_live._unlock(handle)
+        # سجل قديم يشاور على عملية مش موجودة: مفيش قتل، والقفل بيتشال
+        with open(ain_live._lock_handle(), "wb") as fh:
+            fh.write(json.dumps({"pid": 999999, "ain": "ain.py"}).encode("utf-8"))
+        pid, why = ain_live.lock_owner()
+        check(pid is None and "stale" in why, "a dead pid was accepted as the owner: %s" % why)
+        # سجل فاضي: مفيش مالك
+        with open(ain_live._lock_handle(), "wb"):
+            pass
+        pid, why = ain_live.lock_owner()
+        check(pid is None, "an empty lock record was accepted as an owner")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_model_written_code_is_not_run_automatically():
+    """فلتر الكلمات مش حبس: الكود المتولّد مايتشغّلش لوحده."""
+    src = open(os.path.join(ROOT, "ain_skill.py"), encoding="utf-8").read()
+    check("will not run on its own" in src, "model-written code is still executed automatically")
+
+
+@test
+def test_delete_handles_synthetic_files_and_protected_folders():
+    """ملف عادي بيتمسح (لسلة المحذوفات)، وفولدر البيانات نفسه مرفوض."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_del_")
+    try:
+        victim = os.path.join(work, "throwaway.txt")
+        with open(victim, "w") as fh:
+            fh.write("synthetic")
+        code, out = run(["do", "delete", victim], h)
+        check(not os.path.exists(victim), "an ordinary synthetic file was not deleted: %s" % out[-300:])
+        check(code == 0, "deleting an ordinary file exited %s" % code)
+        if os.name != "nt":
+            trash = os.path.join(os.path.expanduser("~"), ".local", "share", "Trash", "files")
+            check(os.path.isdir(trash) and os.listdir(trash), "the file did not go to the trash")
+        code, out = run(["do", "delete", h], h)
+        check(os.path.isdir(h), "the data folder was deleted")
+        check("data folder" in out.lower() or "بيانات" in out,
+              "the data folder delete was not refused clearly: %s" % out[-300:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
