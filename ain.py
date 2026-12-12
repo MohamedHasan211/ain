@@ -768,7 +768,7 @@ def cmd_doctor(args):
     if here not in sys.path:
         sys.path.insert(0, here)
     import ain_io
-    can_ar, _why = ain_io.console_can_show_arabic()
+    can_ar = (ain_io.decide_lang("ar" if os.environ.get("AIN_BIDI") == "1" else "auto") == "ar")
 
     def t(ar, en):
         say(ar if can_ar else en)
@@ -792,6 +792,12 @@ def cmd_doctor(args):
       "  modules: %d loaded, %d failed (of %d files)" % (ok_count, len(bad), len(files) - 1))
     for name, err in bad:
         say("  FAIL: %s - %s" % (name, err))
+    try:
+        import tkinter  # noqa: F401
+        t("  النافذة: tkinter موجود.", "  window: tkinter present.")
+    except Exception as exc:
+        bad.append(("tkinter (ain win)", "%s: %s" % (type(exc).__name__, exc)))
+        say("  FAIL: tkinter (ain win) - %s: %s" % (type(exc).__name__, exc))
     parser_ok = True
     try:
         build_parser()
@@ -900,6 +906,12 @@ def main(argv=None):
     # الاتنين دول بيشتغلوا قبل ما الأوامر تتبني، عشان النسخة المكسورة تقدر
     # تقول إنها مكسورة بدل ما ترمي ModuleNotFoundError من غير تفسير.
     if argv and argv[0] == "doctor":
+        if "--lang" in argv:
+            pos = argv.index("--lang")
+            if pos + 1 < len(argv) and argv[pos + 1] == "ar":
+                os.environ["AIN_BIDI"] = "1"
+            elif pos + 1 < len(argv) and argv[pos + 1] == "en":
+                os.environ["AIN_BIDI"] = "0"
         return cmd_doctor(None)
     if argv and argv[0] in ("--version", "-v"):
         say("ain %s" % VERSION)
