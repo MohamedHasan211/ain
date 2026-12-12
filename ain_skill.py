@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 
@@ -35,6 +36,20 @@ def slugify(text):
     text = re.sub(r"[^\w\u0600-\u06ff]+", "_", text)
     text = re.sub(r"_+", "_", text).strip("_")
     return text[:40] or "skill"
+
+
+def safe_skill_name(name):
+    """الاسم لازم يفضل جوه فولدر المهارات: ".." أو مسار كامل مايتقبلش.
+
+    نفس الحماية في build وshow وremove وrun — قبل كده كانت في remove بس.
+    """
+    if not name:
+        return None
+    root = os.path.abspath(skills_root())
+    folder = os.path.abspath(skill_dir(name))
+    if os.path.dirname(folder) != root or os.path.basename(folder) in ("", ".", ".."):
+        return None
+    return os.path.basename(folder)
 
 
 def skill_dir(name):
@@ -320,6 +335,37 @@ def extract_code(text):
 
 
 # ------------------------------------------------------------------ التشغيل والتحقق
+def request_number(need):
+    """أول رقم في الطلب اللي جنبه وحدة (ميجا/كيلو/جيجا/mb/kb/gb)، أو None."""
+    text = (need or "").lower()
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:mb|kb|gb|ميجا|كيلو|جيجا|byte|بايت)", text)
+    if match:
+        return match.group(1)
+    return None
+
+
+RISKY_CALLS = ("os.remove", "os.unlink", "os.rmdir", "shutil.rmtree", "os.rename",
+                "os.replace", "subprocess.", "os.system", "shutil.move", "os.chmod")
+
+
+def code_actions(script):
+    """إيه اللي الكود المتولّد بيعمله فعلاً: كتابة، مسح، تشغيل أوامر، شبكة."""
+    try:
+        with open(script, encoding="utf-8") as fh:
+            src = fh.read()
+    except OSError:
+        return []
+    found = []
+    for call in RISKY_CALLS:
+        if call in src:
+            found.append(call.rstrip("."))
+    if re.search(r"open\([^)]*['\"][wa]", src):
+        found.append("open(..., 'w')")
+    if re.search(r"urllib|requests|socket", src):
+        found.append("network")
+    return found
+
+
 def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -327,9 +373,11 @@ def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
     if extra_env:
         env.update(extra_env)
     cmd = [sys.executable, path] + [str(a) for a in args]
+    # فولدر شغل مؤقت: الكود المتولّد بيشتغل من جوه فولدر فاضي، مش من فولدر بيانات عين.
+    work = tempfile.mkdtemp(prefix="ain_run_")
     t0 = time.time()
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=work)
     except subprocess.TimeoutExpired:
         return {"code": 124, "out": "", "err": "خد وقت أطول من %d ثانية" % timeout,
                 "seconds": time.time() - t0, "result": None}
@@ -342,6 +390,7 @@ def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
                 result = json.loads(line[len(RESULT_TAG):].strip())
             except Exception:
                 result = {"ok": False, "error": "سطر النتيجة مش JSON مفهوم"}
+    shutil.rmtree(work, ignore_errors=True)
     return {"code": proc.returncode, "out": out.strip(), "err": err.strip()[-800:],
             "seconds": time.time() - t0, "result": result}
 
@@ -415,10 +464,10 @@ def check_fixture(script, shape):
             for key, want in expected.items():
                 value = result.get(key)
                 if value is None:
-                    for alt in ("count", "total", "sum", "n", "files", "result"):
-                        if alt in result:
-                            value = result[alt]
-                            break
+                    # مفيش بدايل: المفتاح اللي العيّنة بتقيسه هو اللي لازم يطلع،
+                    # وإلا أي رقم في أي مفتاح كان بيعدّي.
+                    return False, "the script did not report %r (got keys: %s)" % (
+                        key, ", ".join(sorted(result.keys())) or "none")
                 if value != want:
                     return False, "wrong number: %s=%r, expected %r" % (key, value, want)
                 seen.append("%s=%s" % (key, value))
@@ -490,9 +539,20 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
           timeout=RUN_TIMEOUT, quiet=False):
     """الخطوة الكاملة: يدوّر ويقرا، يكتب، يشغّل، ويتحقق. بيرجع dict فيه كل حاجة."""
     slug = name or slugify(need)
+    safe = safe_skill_name(slug)
+    if safe is None:
+        raise SystemExit("اسم غلط: «%s». المهارات جوّه %s بس." % (slug, skills_root()))
+    slug = safe
     folder = skill_dir(slug)
     script = code_path(slug)
     run_args = list(args or [])
+    asked_number = request_number(need)
+    param_note = ""
+    if asked_number is not None and not any(str(asked_number) in str(a) for a in run_args):
+        # الطلب فيه رقم (مثلاً "أكبر من 10 ميجا") والسكربت ماخدهوش:
+        # بنمرّره، ونقول إننا مرّرناه، بدل ما نعلّمها VERIFIED على رقم افتراضي.
+        run_args.append(str(asked_number))
+        param_note = "passed %s from your request" % asked_number
     started = time.time()
     record = {"need": need, "need_slug": slugify(need), "name": slug, "args": run_args,
               "created": datetime.now().isoformat(timespec="seconds"),
@@ -578,6 +638,10 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
             else:
                 say("    كتبت %s سطر في %s" % (len(code.splitlines()), script))
 
+        actions = code_actions(script)
+        if actions and not quiet:
+            say2("  الكود ده بيعمل: %s. بيشتغل بصلاحياتك انت." % "، ".join(actions),
+                 "  this code does: %s. It runs with your own permissions." % ", ".join(actions))
         run = run_script(script, run_args, timeout=timeout)
         last_run = run
         passed, why = verify(run)
@@ -592,6 +656,11 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
                     passed = False
                     why = detail
                     verification = "wrong"
+            elif any(a in actions for a in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir", "os.system", "subprocess")):
+                # بيمسح أو بيشغّل أوامر: الرقم ممكن يكون صح، بس مش هسميه متأكد.
+                verification = "unverified"
+                record["verification_detail"] = ("it deletes or runs commands, so the number "
+                                                 "is not called verified")
             else:
                 verification = "unverified"
         attempt_rec = {"n": attempt, "changed": changed, "ok": passed,
@@ -664,7 +733,10 @@ def cmd_skills(args):
         say("تشوف كود واحدة: ain skills show <الاسم> | تمسحها: ain skills remove <الاسم>")
         return 0
     if action == "show":
-        name = args.name
+        name = safe_skill_name(args.name)
+        if name is None:
+            say("اسم غلط: «%s». المهارات جوّه %s بس." % (args.name, skills_root()))
+            return 2
         meta = load_meta(name)
         if not meta:
             say("مفيش مهارة اسمها «%s». شوف القايمة: ain skills list" % name)
@@ -693,11 +765,9 @@ def cmd_skills(args):
                     say("  " + line)
         return 0
     if action == "remove":
-        name = args.name
-        root = os.path.abspath(skills_root())
+        name = safe_skill_name(args.name) or args.name
         folder = os.path.abspath(skill_dir(name))
-        # الاسم لازم يفضل جوه فولدر المهارات: ".." أو مسار كامل يطلع بره مايتقبلش.
-        if os.path.dirname(folder) != root or os.path.basename(folder) in ("", ".", ".."):
+        if safe_skill_name(args.name) is None:
             say("اسم غلط: «%s». المهارات جوّه %s بس، ومفيش اسم بيطلع بره الفولدر ده." % (name, skills_root()))
             return 2
         if not os.path.isdir(folder):
