@@ -226,9 +226,24 @@ def out_facts():
     return list(_OUT["facts"])
 
 
+_EN_UNITS = {"بايت": "B", "كيلو": "KB", "ميجا": "MB", "جيجا": "GB", "تيرا": "TB",
+             "صفحة": "pages", "صفحات": "pages", "ملف": "files", "ملفات": "files",
+             "مستند": "docs", "مستندات": "docs", "ثانية": "s", "دقيقة": "min"}
+
+
+def _en_value(value):
+    out = str(value)
+    for ar, en in _EN_UNITS.items():
+        out = out.replace(ar, en)
+    return " ".join(out.split())
+
+
 def fact(key, value):
     """حقيقة بالأرقام تطلع في الوضع الإنجليزي عشان تفضل مفهومة."""
-    _OUT["facts"].append((str(key), str(value)))
+    text = str(value)
+    if _OUT.get("lang") == "en":
+        text = _en_value(text)
+    _OUT["facts"].append((str(key), text))
 
 
 def say(line=""):
