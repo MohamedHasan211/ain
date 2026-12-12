@@ -194,11 +194,24 @@ def say(line=""):
 
 
 def guard_write(path):
-    """كل كتابة لازم تكون جوه فولدر بيانات الأداة."""
+    """كل كتابة لازم تكون جوه فولدر بيانات الأداة، أو جوه فولدر إنت اختارته بنفسك."""
     root = os.path.abspath(HOME)
     target = os.path.abspath(path)
-    if os.path.commonpath([root, target]) != root:
-        raise RuntimeError("محاولة كتابة بره فولدر البيانات اترفضت: %s" % target)
+    allowed = [root]
+    try:
+        cfg = read_json(os.path.join(HOME, "config.json"), {}) or {}
+        for value in (cfg.get("paths") or {}).values():
+            if value:
+                allowed.append(os.path.abspath(os.path.expanduser(value)))
+    except Exception:
+        pass
+    for base in allowed:
+        try:
+            if os.path.commonpath([base, target]) == base:
+                return
+        except ValueError:
+            continue
+    raise RuntimeError("محاولة كتابة بره فولدر البيانات اترفضت: %s" % target)
 
 
 def write_json(path, data):
