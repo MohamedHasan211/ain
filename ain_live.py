@@ -108,28 +108,79 @@ def read_day(day=None):
 
 
 # ------------------------------------------------------------------ lock
-def is_running():
+def _lock_handle():
+    return os.path.join(HOME, "live.lock")
+
+
+def _try_lock(path):
+    """يحاول ياخد قفل الملف. بيرجع المقبض لو نجح، أو None لو حد تاني ماسكه.
+
+    قبل كده القفل كان TCP: is_running() بتعمل connect ومفيش حد بيقبل، فالطابور
+    بيمتلي وأول فحص بيقول شغال والباقي بيقول مش شغال.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fh = open(path, "a+")
     try:
-        s = socket.socket()
-        s.settimeout(1)
-        s.connect(("127.0.0.1", LOCK_PORT))
-        s.close()
-        return True
-    except Exception:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        try:
+            fh.close()
+        except Exception:
+            pass
+        return None
+
+
+def is_running():
+    """شغال؟ بنحاول ناخد القفل: لو مقدرناش، يبقى حد ماسكه."""
+    path = _lock_handle()
+    if not os.path.exists(path):
         return False
+    handle = _try_lock(path)
+    if handle is None:
+        return True
+    try:
+        _unlock(handle)
+    finally:
+        pass
+    return False
+
+
+def _unlock(handle):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        handle.close()
+    except Exception:
+        pass
 
 
 def acquire_lock():
-    s = socket.socket()
-    # على ويندوز SO_REUSEADDR بيسمح لنسخة تانية تاخد نفس المنفذ، فالقفل مايبقاش قفل.
-    if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-    try:
-        s.bind(("127.0.0.1", LOCK_PORT))
-        s.listen(1)
-    except OSError:
+    """بياخد قفل الملف ويكتب الـpid جواه. المقبض لازم يفضل مفتوح."""
+    handle = _try_lock(_lock_handle())
+    if handle is None:
         return None
-    return s
+    try:
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()))
+        handle.flush()
+    except Exception:
+        pass
+    return handle
 
 
 # ------------------------------------------------------------------ window (cheap)
@@ -458,6 +509,20 @@ def cmd_live_start(args):
     return run_loop(args)
 
 
+def pid_looks_like_ain(pid):
+    """نتأكد إن الـpid ده عين فعلاً قبل ما نقتله: ملف pid قديم ممكن يشاور على أي حاجة."""
+    try:
+        if os.name != "nt":
+            with open("/proc/%d/cmdline" % pid, "rb") as fh:
+                return b"ain" in fh.read()
+        res = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace")
+        out = (res.stdout or "").lower()
+        return "python" in out
+    except Exception:
+        return False
+
+
 def cmd_live_stop(args):
     if not is_running():
         say("عين مش شغال أصلاً.")
@@ -468,10 +533,17 @@ def cmd_live_stop(args):
             pid = int(f.read().strip())
     except Exception:
         pass
+    if pid and not pid_looks_like_ain(pid):
+        say2("  في pid متسجل (%s) بس مش قادر أتأكد إنه عين، فمش هوقّفه." % pid,
+             "  a pid is recorded (%s) but I cannot confirm it is ain, so I will not kill it." % pid)
+        say2("  شوف بنفسك: ain live status، أو اقفل العملية من Task Manager.",
+             "  check it yourself: ain live status, or close the process from Task Manager.")
+        return 2
     if pid:
         try:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace")
             else:
                 os.kill(pid, signal.SIGTERM)
         except Exception as exc:
