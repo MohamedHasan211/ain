@@ -658,6 +658,20 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
                                        "result": None, "error": why, "stderr": ""})
             prev_error = why
             continue
+        if code is not None and writer != "template":
+            # كود اتكتب من الموديل: مفيش تنفيذ تلقائي. فلتر الكلمات مش حبس،
+            # فإحنا مانشغّلوش لوحدنا؛ بنسجله وبنقول لمحمد يشغّله هو لو عايز.
+            if not quiet:
+                say2("  الكود اتكتب ومش هيتشغّل لوحده. تشغّله انت: ain skills run %s" % slug,
+                     "  the code is written but will not run on its own. Run it yourself: ain skills run %s" % slug)
+            record["attempts"].append({"n": attempt, "changed": changed, "ok": False,
+                                       "verification": "not run", "code": None, "seconds": 0,
+                                       "result": None,
+                                       "error": "written by the model; not run automatically",
+                                       "stderr": ""})
+            prev_error = "written by the model; not run automatically"
+            record["status"] = "written"
+            break
         run = run_script(script, run_args, timeout=timeout)
         last_run = run
         passed, why = verify(run)
