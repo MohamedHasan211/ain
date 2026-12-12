@@ -63,9 +63,144 @@ RULES = [
     (r"^التقرير ده قراءة بس: مفيش أي ملف اتلمس\.$",
      "This report is read-only: no file was touched."),
     (r"^\((.+) ثانية\)$", r"(\1 s)"),
+    # --- automatic round (auto)
+    (r"^عين: جولة لوحدها \((.+)\)$", r"ain: a round on its own (\1)"),
+    (r"^      الوقت: (.+)$", r"      time: \1"),
+    (r"^      خدت (.+)\.$", r"      took \1."),
+    (r"^      اللوج: (.+)$", r"      log: \1"),
+    (r"^      شوف النهاردة: ain auto today$", "      see today: ain auto today"),
+    (r"^عين: الإعدادات اتحفظت \(المواعيد: (.+)، سقف التعلّم: (.+) صفحة\)\.$",
+     r"ain: settings saved (times: \1, learning cap: \2 pages)."),
+    (r"^تسجيل المهمة المجدولة بيحصل على ويندوز بس\. الجولة نفسها شغالة في أي مكان: ain auto run$",
+     "Registering the scheduled task happens on Windows only. The round itself works anywhere: ain auto run"),
+    (r"^عين: تسجيل الجولة التلقائية$", "ain: registering the automatic round"),
+    (r"^      المواعيد: (.+) كل يوم$", r"      times: \1 every day"),
+    (r"^      بتشتغل بحسابك \((.+)\)، من غير أي باسورد محفوظ، وبأقل صلاحيات\.$",
+     r"      runs as you (\1), with no saved password and the fewest permissions."),
+    (r"^      لو الجهاز كان مقفول في الميعاد، بتشتغل أول ما يرجع \(StartWhenAvailable\)\.$",
+     "      if the machine was off at that time it runs as soon as it is back (StartWhenAvailable)."),
+    (r"^      سقف التعلّم في الجولة: (.+)\.$", r"      learning cap per round: \1."),
+    (r"^      التسجيل فشل \(كود (\d+)\): (.+)$", r"      registration failed (code \1): \2"),
+    (r"^      المهمة اتسجلت: (.+)$", r"      task registered: \1"),
+    (r"^      إزالتها بأمر واحد: ain auto remove$", "      remove it with one command: ain auto remove"),
+    (r"^      تجربة فورًا: ain auto run --notify$", "      try it now: ain auto run --notify"),
+    (r"^    مفيش مهمة مجدولة على النظام ده أصلاً\.$", "    There is no scheduled task on this system."),
+    (r"^    المهمة اتشالت\. مفيش حاجة هتشتغل لوحدها تاني\.$",
+     "    The task was removed. Nothing runs on its own now."),
+    (r"^    مقدرتش أشيلها \(كود (\d+)\): (.+)$", r"    Could not remove it (code \1): \2"),
+    (r"^عين: الفولدرات اللي بيراقبها$", "ain: the folders it watches"),
+    (r"^      مفيش ولا واحد\. زوّد: ain auto watch .*$",
+     "      None yet. Add one: ain auto watch <folder>"),
+    (r"^    اتشال من المراقبة: (.+)$", r"    No longer watched: \1"),
+    (r"^    مش في القايمة: (.+)$", r"    Not in the list: \1"),
+    (r"^    مفيش فولدر بالمسار ده: (.+)$", r"    No folder at that path: \1"),
+    (r"^عين هيبص على الفولدر ده في كل جولة: (.+)$",
+     r"ain will look at this folder every round: \1"),
+    (r"^      أول جولة بعد كده بتسجّل اللي موجود، والجولات اللي بعدها بتقول الجديد\.$",
+     "      the next round records what is there; later rounds report what is new."),
+    (r"^      ما بيمسحش، وما بينقلش، وما بيفتح الملفات: بيقرا الاسم والحجم والتاريخ بس\.$",
+     "      it does not delete, move or open files: it reads name, size and date only."),
+    (r"^عين: النهاردة$", "ain: today"),
+    (r"^      مفيش أي جولة اتسجلت\. لو المفروض يشتغل لوحده: ain auto setup$",
+     "      No round was recorded. If it should run on its own: ain auto setup"),
+    (r"^      آخر جولة: (.+) \((.+)\) — (.+)$", r"      last round: \1 (\2) - \3"),
+    (r"^      النهاردة لسه مجراش حاجة\.$", "      Nothing has run today yet."),
+
+    # --- always-on (live)
+    (r"^عين شغال خلاص \(في عملية تانية\)\. مش هشغّل نسخة كمان\.$",
+     "ain is already running (in another process). Not starting a second copy."),
+    (r"^عين صاحي\. بيسجّل من دلوقت في: (.+)$", r"ain is awake. Recording from now into: \1"),
+    (r"^      البص على النافذة كل (\d+) ثانية، ونصها كل (\d+) ثانية\.$",
+     r"      window check every \1 s, its text every \2 s."),
+    (r"^      نص النافذة مش متاح \((.+)\)\. هسجّل العنوان والبرنامج بس\.$",
+     r"      window text not available (\1). Recording the title and program only."),
+    (r"^      الصوت مش متاح \((.+)\)\.$", r"      audio not available (\1)."),
+    (r"^عين وقف\.$", "ain stopped."),
+    (r"^عين شغال خلاص\.$", "ain is already running."),
+    (r"^عين اشتغل في الخلفية\.$", "ain started in the background."),
+    (r"^بشغّله في المقدمة\. Ctrl-C بيوقفه\.$", "Running in the foreground. Ctrl-C stops it."),
+    (r"^عين مش شغال أصلاً\.$", "ain is not running."),
+    (r"^مقدرتش أوقفه \(pid (.+)\): (.+)$", r"Could not stop it (pid \1): \2"),
+    (r"^عين: الحالة$", "ain: status"),
+    (r"^      شغال دلوقت: (.+)$", r"      running now: \1"),
+    (r"^      النهاردة: (\d+) سطر مسجل$", r"      today: \1 lines recorded"),
+    (r"^      النهاردة: مفيش أي سطر$", "      today: no lines"),
+    (r"^      آخر سطر: (.+) \((.+)\)$", r"      last line: \1 (\2)"),
+    (r"^      حجم لوج النهاردة: (.+)$", r"      today's log size: \1"),
+    (r"^      أوامر: ain live stop / ain live day / ain live cost$",
+     "      commands: ain live stop / ain live day / ain live cost"),
+    (r"^اكتب الوقت بالشكل ده: ain live day 16:00$", "Write the time like this: ain live day 16:00"),
+    (r"^عين: يومك$", "ain: your day"),
+    (r"^      مفيش أي حاجة مسجلة النهاردة\. لو المفروض يسجّل: ain live status$",
+     "      Nothing recorded today. If it should record: ain live status"),
+    (r"^      حوالين (.+):$", r"      around \1:"),
+    (r"^      النهاردة كلها:$", "      all of today:"),
+    (r"^      مفيش أي حاجة مسجلة في الوقت ده\.$", "      Nothing recorded in that time."),
+    (r"^      البرامج اللي كنت فيها:$", "      programs you were in:"),
+    (r"^        (.+) — (\d+) مرة، آخر عنوان: (.+)$", r"        \1 - \2 times, last title: \3"),
+    (r"^      الكلام اللي اتسمع:$", "      speech it heard:"),
+    (r"^      نص من النافذة \(آخر ٣\):$", "      window text (last 3):"),
+    (r"^      اللوج: (.+)$", r"      log: \1"),
+    (r"^عين: تكلفته$", "ain: what it costs"),
+    (r"^      بجرب العملية نفسها (\d+) ثانية وأقيس\.$", r"      measuring the process itself for \1 s."),
+    # --- the brain
+    (r"^عين: العقل$", "ain: the brain"),
+    (r"^  الموديل: (.+)$", r"  model: \1"),
+    (r"^  الترخيص: (.+)$", r"  license: \1"),
+    (r"^  حجم الموديل على القرص: (.+)$", r"  model size on disk: \1"),
+    (r"^  المشغّل: (.+)$", r"  runner: \1"),
+    (r"^  المشغّل اللي اتختار: CPU لأن مفيش كارت NVIDIA على الجهاز$",
+     "  runner chosen: CPU build (no NVIDIA card on this machine)"),
+    (r"^  المشغّل اللي اتختار: (.+)$", r"  runner chosen: \1"),
+    (r"^  المسار: (.+)$", r"  path: \1"),
+    (r"^  فاضي على الدرايف ده: (.+) من (.+)\.$", r"  free on this drive: \1 of \2."),
+    (r"^  اتسطب: (.+) \(من (.+)\)$", r"  installed: \1 (\2 ago)"),
+    (r"^  رام الجهاز: (.+) \(فاضي دلوقت (.+)\)، (\d+) معالج\.$",
+     r"  machine RAM: \1 (free now \2), \3 CPU cores."),
+    (r"^  التركيب: (.+)$", r"  to install: \1"),
+    (r"^عين: تنزيل العقل\. كله جوه (.+)، ومفيش أي حاجة بتتسطب على النظام\.$",
+     r"ain: downloading the brain. Everything goes in \1; nothing is installed system-wide."),
+    (r"^مفيش كارت NVIDIA على الجهاز، فهنستخدم نسخة CPU\.$",
+     "No NVIDIA card on this machine, so the CPU build is used."),
+    (r"^لقيت كارت NVIDIA: (.+)\.$", r"Found an NVIDIA card: \1."),
+    (r"^بدوّر على مشغّل llama.cpp بنسخة (.+):$", r"Looking for the llama.cpp build for \1:"),
+    (r"^بدوّر على الموديل:$", "Looking for the model:"),
+    (r"^اللي هنزّله: (.+)\s+\((.+) مشغّل \+ (.+) موديل\)\.$",
+     r"To download: \1 (\2 runner + \3 model)."),
+    (r"^المكان: (.+)$", r"Location: \1"),
+    (r"^  الفاضي في (.+) قبل التنزيل: (.+)\.$", r"  free in \1 before the download: \2."),
+    (r"^1\) المشغّل:$", "1) the runner:"),
+    (r"^2\) الموديل:$", "2) the model:"),
+    (r"^العقل جاهز\.$", "The brain is ready."),
+    (r"^لأ$", "no"),
+    (r"^أيوه$", "yes"),
+    (r"^شغال$", "running"),
+    # --- goals and skills lists
+    (r"^  #(\d+) أولوية (\d+) مفتوح — (.+)$", r"  #\1 priority \2 open - \3"),
+    (r"^     اتعمل عليه: (\d+) خطوة$", r"     done on it: \1 steps"),
+    (r"^  تشيل هدف: ain goal remove (\d+) \| توقف اللوب: ain goal stop \| ترجّعه: ain goal start$",
+     "  remove a goal: ain goal remove <n> | stop the loop: ain goal stop | restart: ain goal start"),
+    (r"^  (.+) فشلت محاولات: (\d+) (.+)$", r"  \1 failed, attempts: \2 \3"),
+    (r"^  (.+) شغالة محاولات: (\d+) (.+)$", r"  \1 ok, attempts: \2 \3"),
+
+
+
 ]
 
 COMPILED = [(re.compile(pattern), repl) for pattern, repl in RULES]
+
+
+def _dedent_pattern(pattern):
+    return re.sub(r"^\^ +", "^", pattern)
+
+
+def _dedent_repl(repl):
+    return re.sub(r"^ +", "", repl)
+
+
+# نفس القواعد من غير مسافات أول السطر — الأوامر بتستخدم مسافات مختلفة لنفس المعنى
+COMPILED_ANY = [(re.compile(_dedent_pattern(pattern)), _dedent_repl(repl))
+                for pattern, repl in RULES]
 
 WORDS = {
     "بايت": "B", "كيلو": "KB", "ميجا": "MB", "جيجا": "GB", "تيرا": "TB",
@@ -73,6 +208,8 @@ WORDS = {
     "فولدر": "folder", "فولدرات": "folders", "ثانية": "s", "دقيقة": "min",
     "ساعة": "hour", "ساعات": "hours", "يوم": "day", "أيام": "days",
     "من أقل من دقيقة": "under a minute",
+    "مش متاح": "not available",
+    "براميترز": "parameters", "معالج": "CPU", "كارت": "card", "فاضي": "free",
 }
 
 
@@ -82,6 +219,8 @@ _ORDERED = sorted(WORDS.items(), key=lambda kv: -len(kv[0]))
 def _units(text):
     for ar, en in _ORDERED:
         text = text.replace(ar, en)
+    text = text.replace("،", ",")
+    text = re.sub(r"لأ(?!ن)", "no", text)
     out = []
     for line in text.split("\n"):
         lead = line[: len(line) - len(line.lstrip())]
@@ -93,6 +232,11 @@ def translate(line):
     """بيرجع النص الإنجليزي، أو None لو مفيش ترجمة للسطر ده."""
     for pattern, repl in COMPILED:
         if pattern.match(line):
-            out = pattern.sub(repl, line)
-            return _units(out)
+            return _units(pattern.sub(repl, line))
+    stripped = line.strip()
+    if stripped:
+        lead = line[: len(line) - len(line.lstrip())]
+        for pattern, repl in COMPILED_ANY:
+            if pattern.match(stripped):
+                return lead + _units(pattern.sub(repl, stripped))
     return None
