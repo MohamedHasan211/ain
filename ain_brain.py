@@ -292,6 +292,25 @@ def is_installed():
 
 
 # ------------------------------------------------------------------ commands
+def other_drive_with_room(need_bytes):
+    """أي درايف تاني فيه مساحة تكفي. بيرجع حرفه (D:) أو None."""
+    if os.name != "nt":
+        return None
+    found = []
+    for letter in "DEFGHIJKLMNOPQRSTUVWXYZ":
+        root = letter + ":\\"
+        try:
+            usage = shutil.disk_usage(root)
+        except OSError:
+            continue
+        if usage.free >= need_bytes * 1.1:
+            found.append((letter + ":", usage.free))
+    if not found:
+        return None
+    found.sort(key=lambda item: -item[1])
+    return found[0][0]
+
+
 def dir_report(path):
     """يرجّع (موجود، قابل للكتابة، فاضي بايت، إجمالي بايت) للمسار."""
     path = os.path.expanduser(path)
@@ -310,6 +329,63 @@ def dir_report(path):
         return True, writable, usage.free, usage.total
     except OSError:
         return True, writable, 0, 0
+
+
+def cmd_dir(args):
+    """يعرض أو يغيّر مكان الموديلات."""
+    current = brain_dir()
+    if not getattr(args, "path", None):
+        exists, writable, free, total = dir_report(current)
+        say("ain brain dir")
+        say2("  المكان الحالي: %s" % current, "  current location: %s" % current)
+        say2("  موجود: %s، قابل للكتابة: %s" % (exists, writable),
+             "  exists: %s, writable: %s" % (exists, writable))
+        if exists:
+            say2("  الفاضي: %s من %s." % (human(free), human(total)),
+                 "  free: %s of %s." % (human(free), human(total)))
+        say2("  تغييره: ain brain dir D:\\ain-models",
+             "  change it: ain brain dir D:\\ain-models")
+        return 0
+    target = os.path.abspath(os.path.expanduser(args.path))
+    try:
+        os.makedirs(target, exist_ok=True)
+    except OSError as exc:
+        say2("مقدرتش أعمل الفولدر %s: %s" % (target, exc),
+             "Could not create the folder %s: %s" % (target, exc))
+        return 2
+    exists, writable, free, total = dir_report(target)
+    if not writable:
+        say2("الفولدر مش قابل للكتابة: %s" % target,
+             "That folder is not writable: %s" % target)
+        return 2
+    cfg = _cfg()
+    paths = dict(cfg.get("paths") or {})
+    paths["brain"] = target
+    cfg["paths"] = paths
+    write_json(os.path.join(HOME, "config.json"), cfg)
+    say2("مكان الموديلات بقى: %s (اتحفظ في الإعدادات)." % target,
+         "The models folder is now: %s (saved in the config)." % target)
+    say2("  الفاضي هناك: %s من %s." % (human(free), human(total)),
+         "  free there: %s of %s." % (human(free), human(total)))
+    moved = 0
+    old_dir = os.path.join(HOME, "brain", "models")
+    new_models = os.path.join(target, "models")
+    if os.path.isdir(old_dir) and os.path.abspath(old_dir) != os.path.abspath(new_models):
+        os.makedirs(new_models, exist_ok=True)
+        for name in os.listdir(old_dir):
+            src = os.path.join(old_dir, name)
+            dst = os.path.join(new_models, name)
+            if os.path.isfile(src) and not os.path.exists(dst):
+                try:
+                    shutil.move(src, dst)
+                    moved += 1
+                except OSError:
+                    pass
+    if moved:
+        say2("  نقلت %d ملف موديل للمكان الجديد." % moved,
+             "  moved %d model file(s) to the new place." % moved)
+    say2("  عايز تنزّل تاني: ain brain setup", "  to download again: ain brain setup")
+    return 0
 
 
 def cmd_setup(args):
@@ -402,6 +478,69 @@ def cmd_setup(args):
     runner_size = asset["size"]
     say("  %s  (%s)" % (asset["name"], human(runner_size)))
 
+    # اللي هننزّله كله: المشغّل + موديل الإجابة + موديل الكود (لو مش موجود)
+    wanted = [(key, spec)]
+    if key != "coder" and not getattr(args, "no_coder", False):
+        if not model_path_for("coder"):
+            wanted.append(("coder", MODELS["coder"]))
+    planned = []
+    for mkey, mspec in wanted:
+        if model_path_for(mkey):
+            continue
+        murl = "https://huggingface.co/%s/resolve/main/%s" % (mspec["repo"], mspec["file"])
+        msize = 0
+        try:
+            mdata = fetch_json("https://huggingface.co/api/models/%s?blobs=true" % mspec["repo"])
+            for sib in mdata.get("siblings", []):
+                if sib.get("rfilename") == mspec["file"]:
+                    msize = int(sib.get("size") or 0)
+        except Exception:
+            pass
+        if not msize:
+            msize = head_size(murl)
+        planned.append({"key": mkey, "spec": mspec, "url": murl, "size": msize})
+    need_total = runner_size + sum(item["size"] for item in planned)
+    bdir = brain_dir()
+    try:
+        os.makedirs(bdir, exist_ok=True)
+    except OSError as exc:
+        say2("مقدرتش أعمل فولدر الموديلات %s: %s" % (bdir, exc),
+             "Could not create the models folder %s: %s" % (bdir, exc))
+        return 2
+    exists, writable, free, total = dir_report(bdir)
+    if not writable:
+        say2("فولدر الموديلات مش قابل للكتابة: %s" % bdir,
+             "The models folder is not writable: %s" % bdir)
+        say2("اختار مكان تاني: ain brain dir D:\\ain-models",
+             "Pick another place: ain brain dir D:\\ain-models")
+        return 2
+    say("")
+    say2("اللي هننزّله: %s (مشغّل %s + %d موديل)." % (human(need_total), human(runner_size), len(planned)),
+         "To download: %s (runner %s + %d model(s))." % (human(need_total), human(runner_size), len(planned)))
+    for item in planned:
+        say2("  %s  (%s، ترخيص %s)" % (item["spec"]["file"], human(item["size"]), item["spec"]["license"]),
+             "  %s  (%s, license %s)" % (item["spec"]["file"], human(item["size"]), item["spec"]["license"]))
+    say2("  الفاضي على %s: %s من %s." % (bdir, human(free), human(total)),
+         "  free on %s: %s of %s." % (bdir, human(free), human(total)))
+    if need_total and need_total > free:
+        short = need_total - free
+        say("")
+        say2("مش هينفع أبدأ: محتاج %s والفاضي %s — ناقص %s."
+             % (human(need_total), human(free), human(short)),
+             "Not starting: this needs %s and only %s is free - short by %s."
+             % (human(need_total), human(free), human(short)))
+        other = other_drive_with_room(need_total)
+        if other:
+            say2("فيه مساحة كفاية على %s. حط الموديلات هناك بأمر واحد: ain brain dir \"%s\\ain-models\""
+                 % (other, other),
+                 "There is enough room on %s. Put the models there with one command: ain brain dir \"%s\\ain-models\""
+                 % (other, other))
+        else:
+            say2("فضّي مساحة أو اختار درايف تاني: ain brain dir D:\\ain-models",
+                 "Free some space, or pick another drive: ain brain dir D:\\ain-models")
+        say2("مفيش حاجة اتنزّلت، ومفيش حاجة اتغيرت.", "Nothing was downloaded and nothing was changed.")
+        return 2
+
     model_url = "https://huggingface.co/%s/resolve/main/%s" % (spec["repo"], spec["file"])
     say("بدوّر على الموديل:")
     model_size = 0
@@ -440,17 +579,7 @@ def cmd_setup(args):
         say2("مش هبدأ تنزيل. اختار مكان تاني بـ --dir.",
              "Not starting the download. Pick another folder with --dir.")
         return 2
-    say("  الفاضي في %s قبل التنزيل: %s." % (bdir, human(free)))
-    if total and (runner_size + model_size) > free:
-        short = (runner_size + model_size) - free
-        say("")
-        say2("مش هينفع: التنزيل %s والفاضي %s — ناقص %s."
-             % (human(runner_size + model_size), human(free), human(short)),
-             "Not enough space: the download is %s, free is %s - short by %s."
-             % (human(runner_size + model_size), human(free), human(short)))
-        say2("فضّي مساحة، أو اختار درايف تاني: ain brain setup --dir D:\\ain-models",
-             "Free some space, or use another drive: ain brain setup --dir D:\\ain-models")
-        return 2
+
     say("")
 
     dl_dir = os.path.join(bdir, "downloads")
@@ -927,8 +1056,13 @@ def cmd_catalog(args):
 
 def add_subcommands(sub):
     p = sub.add_parser("brain", help="العقل: تنزيل موديل محلي، وحالته")
-    p.add_argument("action", nargs="?", default="status", choices=["setup", "status", "catalog"])
+    p.add_argument("action", nargs="?", default="status",
+                   choices=["setup", "status", "catalog", "dir"])
+    p.add_argument("path", nargs="?", default=None,
+                   help="مكان الموديلات الجديد (مع brain dir)")
     p.add_argument("--model", default="1.5b", choices=sorted(MODELS))
+    p.add_argument("--no-coder", action="store_true",
+                   help="ماينزّلش موديل الكود (بيوفر ١ جيجا)")
     p.add_argument("--yes", action="store_true", help="من غير سؤال قبل التنزيل")
     p.add_argument("--dir", default=None, help="مكان تاني للمشغّل والموديلات (بيتحفظ في الإعدادات)")
     def dispatch(a):
@@ -936,6 +1070,8 @@ def add_subcommands(sub):
             return cmd_setup(a)
         if a.action == "catalog":
             return cmd_catalog(a)
+        if a.action == "dir":
+            return cmd_dir(a)
         return cmd_status(a)
 
     p.set_defaults(func=dispatch)
