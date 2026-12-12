@@ -170,6 +170,25 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
     }
 
 
+# ---------------------------------------------------------------- walker
+def scan_any(roots, hash_max_bytes, hash_cache, verbose=True, use_walker=True):
+    """بيجرّب الووكر بالرست الأول. لو مش موجود أو فشل، بيرجع للبايثون ويقول ده صريح."""
+    if use_walker:
+        try:
+            import ain_walk
+            result = ain_walk.scan(roots, hash_max_bytes, HASHES_PATH)
+            if verbose:
+                say("  الووكر بالرست شغال، والملفات اتقرت بيه.")
+            return result, "rust"
+        except Exception as exc:
+            if verbose:
+                say("  الووكر بالرست مش شغال هنا (%s)." % exc)
+                say("  بمشي بمسار البايثون، وهو بيعمل نفس الشغل بالظبط.")
+    result = scan(roots, hash_max_bytes, hash_cache, verbose=verbose)
+    result["walker"] = "python"
+    return result, "python"
+
+
 # ---------------------------------------------------------------- commands
 def ask_roots_first_run(home):
     say("دي أول مرة لعين على الجهاز ده، فمفيش مسارات متسجلة.")
@@ -210,7 +229,8 @@ def cmd_index(args):
 
     old_index = read_json(INDEX_PATH)
     hash_cache = read_json(HASHES_PATH, {}) or {}
-    result = scan(roots, hash_max, hash_cache, verbose=True)
+    result, walker = scan_any(roots, hash_max, hash_cache, verbose=True,
+                              use_walker=bool(getattr(args, "walker", False)))
 
     new_cache = {}
     for path, info in result["files"].items():
@@ -225,6 +245,7 @@ def cmd_index(args):
         "scanned_at": now,
         "scanned_at_text": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"),
         "duration": result["duration"],
+        "walker": walker,
         "roots": result["roots"],
         "missing_roots": result["missing_roots"],
         "files": result["files"],
@@ -238,6 +259,7 @@ def cmd_index(args):
     write_json(HASHES_PATH, new_cache)
 
     say("خلصت في %s." % elapsed_word(result["duration"]))
+    say("  المسار: %s." % ("الووكر بالرست" if walker == "rust" else "بايثون"))
     say("  شفت %s في %s." % (files_word(index["file_count"]), dirs_word(result["dirs"])))
     say("  الحجم الكلي: %s." % human(index["total_bytes"]))
     if index["hashed_count"] == index["file_count"]:
@@ -558,6 +580,14 @@ def cmd_status(args):
             pass
     say("  حجم بيانات الأداة نفسها: %s" % human(size))
     say("  حد البصمة: %s" % human(int(cfg.get("hash_max_mb", HASH_DEFAULT_MB)) * 1024 * 1024))
+    try:
+        import ain_walk
+        line = ain_walk.status_line()
+        say("  الووكر بالرست: %s" % (line or "مش متسطّب، فالفهرسة بتمشي بمسار البايثون"))
+    except Exception:
+        pass
+    if index.get("walker"):
+        say("  آخر فهرسة مشت بـ: %s" % ("الووكر بالرست" if index["walker"] == "rust" else "بايثون"))
     say(READONLY_NOTE)
     return 0
 
@@ -614,6 +644,108 @@ def cmd_roots(args):
     return 2
 
 
+# ---------------------------------------------------------------- bench
+def cache_from(result):
+    return {path: [info["s"], info["m"], info["h"]]
+            for path, info in result["files"].items() if info.get("h")}
+
+
+def write_bench_cache(path, cache):
+    write_json(path, cache)
+
+
+def cmd_bench(args):
+    cfg = load_config()
+    roots = list(args.roots) if args.roots else list(cfg.get("roots", []))
+    if not roots:
+        say("مفيش مسارات. اكتب مسار: ain bench \"D:\\\"")
+        return 2
+    import ain_walk
+    binary = ain_walk.find_binary()
+    hash_max = int(cfg.get("hash_max_mb", HASH_DEFAULT_MB)) * 1024 * 1024
+    say("عين: مقارنة المسارين على نفس الشجرة")
+    say("  المسارات: %s" % "، ".join(roots))
+    say("  حد البصمة: %s" % human(hash_max))
+    if not binary:
+        say("")
+        say("  الووكر بالرست مش متسطّب على الجهاز ده، فمفيش حاجة تتقارن.")
+        say("  الملف المطلوب: %s (بيجي مع التثبيت، أو من إصدارات الريبو)." % ain_walk.BIN_NAME)
+        say("  الفهرسة شغالة عادي بمسار البايثون من غيره.")
+        say(READONLY_NOTE)
+        return 2
+    say("  الووكر: %s" % ain_walk.status_line())
+    say("")
+    cache_file = os.path.join(HOME, "bench-cache.json")
+    rows = {}
+    for label in ("بايثون", "رست"):
+        cold = warm = None
+        result = None
+        for round_no in (1, 2):
+            if label == "بايثون":
+                cache = {} if round_no == 1 else cache_from(result)
+                started = time.perf_counter()
+                res = scan(roots, hash_max, cache, verbose=False)
+                took = time.perf_counter() - started
+            else:
+                if round_no == 1:
+                    if os.path.exists(cache_file):
+                        try:
+                            os.remove(cache_file)
+                        except OSError:
+                            pass
+                    cpath = None
+                else:
+                    write_bench_cache(cache_file, cache_from(result))
+                    cpath = cache_file
+                started = time.perf_counter()
+                res = ain_walk.scan(roots, hash_max, cpath)
+                took = time.perf_counter() - started
+            if round_no == 1:
+                cold = took
+            else:
+                warm = took
+            result = res
+        rows[label] = (cold, warm, result)
+
+    py = rows["بايثون"][2]
+    rs = rows["رست"][2]
+    same_set = set(py["files"]) == set(rs["files"])
+    diff = 0
+    if same_set:
+        for path, info in py["files"].items():
+            other = rs["files"][path]
+            if info["s"] != other["s"] or info["m"] != other["m"] or info.get("h") != other.get("h"):
+                diff += 1
+
+    say("  %-8s %-14s %-14s %s" % ("المسار", "من غير كاش", "بالكاش", "ملفات"))
+    for label in ("بايثون", "رست"):
+        cold, warm, res = rows[label]
+        say("  %-8s %-14s %-14s %s"
+            % (label, elapsed_word(cold), elapsed_word(warm), files_word(len(res["files"]))))
+    say("")
+    say("  الحجم: %s في %s." % (human(py["total_bytes"]), dirs_word(py["dirs"])))
+    if same_set and diff == 0:
+        say("  نفس النتيجة؟ أيوه: نفس الملفات، ونفس الحجم والتاريخ والبصمة لكل ملف.")
+    elif not same_set:
+        say("  النتيجتين مختلفتين في الملفات! بايثون %s، رست %s."
+            % (files_word(len(py["files"])), files_word(len(rs["files"]))))
+    else:
+        say("  تنبيه: %s فيهم اختلاف في الحجم أو التاريخ أو البصمة." % files_word(diff))
+    say("")
+    py_cold, py_warm, _ = rows["بايثون"]
+    rs_cold, rs_warm, _ = rows["رست"]
+    r_cold = py_cold / rs_cold if rs_cold > 0 else 0
+    r_warm = py_warm / rs_warm if rs_warm > 0 else 0
+    say("  الفرق: رست أسرع %.1f مرة من غير كاش، و%.1f مرة بالكاش." % (r_cold, r_warm))
+    if r_cold < 1.3:
+        say("  وده مش فرق واضح. لو الأرقام دي هي اللي على جهازك، الأفضل نسيب مسار البايثون هو الأساس.")
+    say("  ملاحظة: الأرقام دي للقراءة بس. الوقت الكلي لـ`ain index` فيه كمان كتابة"
+        " الفهرس بالبايثون (index.json و hashes.json)، ودي نفسها في المسارين، فبتاكل جزء من الفرق.")
+    say("  الأرقام دي من الجهاز اللي شغّلت عليه الأمر، مش من جهاز تاني.")
+    say(READONLY_NOTE)
+    return 0
+
+
 # ---------------------------------------------------------------- cli
 def build_parser():
     p = argparse.ArgumentParser(
@@ -625,6 +757,8 @@ def build_parser():
 
     pi = sub.add_parser("index", help="يفهرس المسارات ويسجّل كل ملف")
     pi.add_argument("roots", nargs="*", help="مسارات للفهرسة (افتراضيًا اللي في config.json)")
+    pi.add_argument("--walker", action="store_true",
+                    help="يجرّب الووكر بالرست بدل مسار البايثون (قارن الأول: ain bench)")
     pi.set_defaults(func=cmd_index)
 
     pc = sub.add_parser("changes", help="اللي اتغير من آخر فهرسة")
@@ -645,6 +779,10 @@ def build_parser():
 
     ps = sub.add_parser("status", help="آخر فهرسة وحجم البيانات")
     ps.set_defaults(func=cmd_status)
+
+    pb2 = sub.add_parser("bench", help="يقارن مسار البايثون والووكر بالرست على نفس الشجرة")
+    pb2.add_argument("roots", nargs="*")
+    pb2.set_defaults(func=cmd_bench)
 
     pr = sub.add_parser("roots", help="المسارات المفهرسة: list / add / remove")
     pr.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])
