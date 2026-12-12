@@ -12,7 +12,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 
 HOME = os.environ.get("AIN_HOME") or os.path.join(os.path.expanduser("~"), ".ain")
 CONFIG_PATH = os.path.join(HOME, "config.json")
@@ -273,6 +273,20 @@ def say(line=""):
             return
         return
     print(line)
+    sys.stdout.flush()
+
+
+def say2(ar, en):
+    """سطر بلغتين: العربي بيتسجل في الملف، والإنجليزي بيطلع على الشاشة في وضع en.
+
+    بتستعملها لما الكلام يكون سبب فشل — الفشل لازم يتقري على الشاشة، مش في ملف.
+    """
+    _OUT["lines"].append(ar)
+    if _OUT["mode"] == "console":
+        print(ar)
+        sys.stdout.flush()
+        return
+    print(en if _OUT["lang"] == "en" else ar)
     sys.stdout.flush()
 
 
