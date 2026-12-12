@@ -120,7 +120,7 @@ def pending_for_subject(subject):
     import ain_learn
     import ain_mem
     hosts = set()
-    for src in ain_learn.SOURCES.get(subject, []):
+    for src in ain_learn.sources_for(subject):
         hosts.add(_host(src["url"]))
     total = 0
     try:
@@ -171,7 +171,7 @@ def learn_once(conf, run_id):
     subject, why = pick_subject(conf)
     if not subject:
         return {"subject": None, "pages": 0, "why": why, "ok": True}
-    sources = ain_learn.SOURCES.get(subject, []) or [{}]
+    sources = ain_learn.sources_for(subject) or [{}]
     left = budget
     ran = []
     for src in sources:
