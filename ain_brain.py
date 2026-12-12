@@ -20,6 +20,7 @@ import urllib.request
 import zipfile
 
 from ain_core import (
+    open_out,
     HOME, READONLY_NOTE, say, human, files_word, docs_word, chars_word, dt, ago,
     elapsed_word, guard_write, write_json, read_json, norm_ar,
 )
@@ -291,7 +292,7 @@ def dir_report(path):
         return False, False, 0, 0
     try:
         probe = os.path.join(path, ".ain-write-test")
-        with open(probe, "w", encoding="utf-8") as f:
+        with open_out(probe, "w", encoding="utf-8") as f:
             f.write("ok")
         os.remove(probe)
         writable = True
