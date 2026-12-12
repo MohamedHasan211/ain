@@ -13,6 +13,8 @@ import subprocess
 import sys
 import threading
 
+_SAID_PERMS = {"done": False}
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIN = os.path.join(HERE, "ain.py")
 
@@ -277,6 +279,10 @@ def main_window():
                     "install needs a program name", "write needs the text in quotes"):
             return
         emit("No command covers that yet. Building it: search, write, run, check.")
+        if not _SAID_PERMS["done"]:
+            emit("The code ain writes runs here with your own permissions: it can read, "
+                 "write and delete the same files you can.")
+            _SAID_PERMS["done"] = True
         emit("(this is: ain skills build \"" + text + "\")")
         run(["skills", "build", text, "--attempts", "3"], emit, timeout=900)
 
