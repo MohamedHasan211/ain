@@ -8,6 +8,9 @@ from datetime import datetime
 
 from ain_core import (
     VERSION,
+    out_config as ain_core_out_config,
+    out_facts,
+    fact,
     HOME,
     CONFIG_PATH,
     INDEX_PATH,
@@ -261,6 +264,8 @@ def cmd_index(args):
     say("خلصت في %s." % elapsed_word(result["duration"]))
     say("  المسار: %s." % ("الووكر بالرست" if walker == "rust" else "بايثون"))
     say("  شفت %s في %s." % (files_word(index["file_count"]), dirs_word(result["dirs"])))
+    fact("files", index["file_count"])
+    fact("dirs", result["dirs"])
     say("  الحجم الكلي: %s." % human(index["total_bytes"]))
     if index["hashed_count"] == index["file_count"]:
         say("  البصمة اتحسبت لكل الملفات.")
@@ -752,9 +757,15 @@ def cmd_doctor(args):
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
-    say("عين %s — فحص النسخة المتسطّبة" % VERSION)
-    say("  المكان: %s" % here)
-    say("  بايثون: %s" % sys.version.split()[0])
+    import ain_io
+    can_ar, _why = ain_io.console_can_show_arabic()
+
+    def t(ar, en):
+        say(ar if can_ar else en)
+
+    t("عين %s — فحص النسخة المتسطّبة" % VERSION, "ain %s - checking the installed copy" % VERSION)
+    t("  المكان: %s" % here, "  dir: %s" % here)
+    t("  بايثون: %s" % sys.version.split()[0], "  python: %s" % sys.version.split()[0])
     files = sorted(f for f in os.listdir(here) if f.endswith(".py"))
     bad = []
     ok_count = 0
@@ -767,21 +778,24 @@ def cmd_doctor(args):
             ok_count += 1
         except Exception as exc:
             bad.append((name, "%s: %s" % (type(exc).__name__, exc)))
-    say("  الوحدات: %d اتحمّلت، %d فشلت (من %d ملف)" % (ok_count, len(bad), len(files) - 1))
+    t("  الوحدات: %d اتحمّلت، %d فشلت (من %d ملف)" % (ok_count, len(bad), len(files) - 1),
+      "  modules: %d loaded, %d failed (of %d files)" % (ok_count, len(bad), len(files) - 1))
     for name, err in bad:
-        say("  فشل: %s — %s" % (name, err))
+        say("  FAIL: %s - %s" % (name, err))
     parser_ok = True
     try:
         build_parser()
     except Exception as exc:
         parser_ok = False
-        say("  الأوامر مش بتتبني: %s: %s" % (type(exc).__name__, exc))
+        t("  الأوامر مش بتتبني: %s: %s" % (type(exc).__name__, exc),
+          "  commands do not build: %s: %s" % (type(exc).__name__, exc))
     if bad or not parser_ok:
         say("")
-        say("النسخة دي ناقصة. مفيش حاجة هتشتغل كده. شغّل سطر التثبيت تاني، ولو كرر، ابعت السطور دي.")
+        t("النسخة دي ناقصة. مفيش حاجة هتشتغل كده. شغّل سطر التثبيت تاني، ولو كرر، ابعت السطور دي.",
+          "This copy is incomplete and nothing will run. Re-run the install line; if it repeats, send these lines.")
         return 2
-    say("  الأوامر بتتبني تمام.")
-    say("كل حاجة سليمة.")
+    t("  الأوامر بتتبني تمام.", "  commands build fine.")
+    t("كل حاجة سليمة.", "Everything is fine.")
     return 0
 
 
@@ -791,6 +805,8 @@ def build_parser():
         description="عين — بيقرا اللابتوب ويسجّله، ويقرا اللي إنت بتديهوله، وبيرتّب فولدر لما تطلب. مفيش مسح خالص.",
     )
     p.add_argument("--version", action="version", version="ain " + VERSION)
+    import ain_io
+    ain_io.add_global_args(p)
     sub = p.add_subparsers(dest="cmd")
 
     pi = sub.add_parser("index", help="يفهرس المسارات ويسجّل كل ملف")
@@ -876,23 +892,37 @@ def main(argv=None):
     if argv and argv[0] in ("--version", "-v"):
         say("ain %s" % VERSION)
         return 0
+    import ain_io
+    argv, forced_lang, want_save = ain_io.extract_flags(argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         parser.print_help()
         return 0
+    lang = ain_io.decide_lang(forced_lang)
+    cmd_name = " ".join([getattr(args, "cmd", "") or "",
+                         getattr(args, "action", "") or ""]).strip()
+    ain_core_out_config("console" if lang == "ar" else "buffer", lang, cmd_name)
+    code = 0
     try:
-        return args.func(args)
+        code = args.func(args)
     except KeyboardInterrupt:
         say("")
         say("اتوقفت. مفيش حاجة اتغيرت بره فولدر البيانات.")
-        return 130
+        code = 130
     except BrokenPipeError:
         try:
             sys.stdout.close()
         except Exception:
             pass
-        return 0
+        code = 0
+    finally:
+        try:
+            ain_io.flush(cmd_name, code, facts=out_facts(), save=want_save)
+        except Exception as exc:
+            print("ain %s: exit %s (could not write the output file: %s)"
+                  % (cmd_name, code, type(exc).__name__))
+    return code
 
 
 if __name__ == "__main__":
