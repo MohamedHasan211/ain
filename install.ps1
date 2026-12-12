@@ -8,7 +8,7 @@ $dir  = Join-Path $env:LOCALAPPDATA 'ain'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 Write-Host "عين: بنزّل الملفات في $dir"
-foreach ($f in @('ain.py', 'ain_core.py', 'ain_mem.py', 'ain.cmd')) {
+foreach ($f in @('ain.py', 'ain_core.py', 'ain_mem.py', 'ain_brain.py', 'ain.cmd')) {
     Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $dir $f) -UseBasicParsing
     Write-Host "  نزل: $f"
 }
