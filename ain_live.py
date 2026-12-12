@@ -23,6 +23,7 @@ import time
 from datetime import datetime, timedelta
 
 from ain_core import (
+    open_out,
     VERSION,
     HOME,
     human,
@@ -84,7 +85,7 @@ def append(event):
     guard_write(log_path())
     event.setdefault("t", time.time())
     event.setdefault("at", datetime.fromtimestamp(event["t"]).strftime("%H:%M:%S"))
-    with open(log_path(), "a", encoding="utf-8") as f:
+    with open_out(log_path(), "a", encoding="utf-8") as f:
         f.write(json.dumps(event, ensure_ascii=False) + "\n")
         f.flush()
 
@@ -360,7 +361,7 @@ def run_loop(args):
     if lock is None:
         say("عين شغال خلاص (في عملية تانية). مش هشغّل نسخة كمان.")
         return 2
-    with open(PID_PATH, "w", encoding="utf-8") as f:
+    with open_out(PID_PATH, "w", encoding="utf-8") as f:
         f.write(str(os.getpid()))
     append({"kind": "start", "version": VERSION, "pid": os.getpid(),
             "window_secs": st["window_secs"], "uia_secs": st["uia_secs"],
