@@ -32,9 +32,10 @@ def run(args, home_dir, timeout=180):
     env = dict(os.environ)
     env["AIN_HOME"] = home_dir
     env.pop("AIN_LANG", None)
+    # ain writes UTF-8 now, so decode as UTF-8 here: on Windows the default is cp1252
     p = subprocess.run([PY, os.path.join(ROOT, "ain.py")] + args,
-                       capture_output=True, text=True, timeout=timeout, env=env,
-                       cwd=ROOT)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=timeout, env=env, cwd=ROOT)
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
