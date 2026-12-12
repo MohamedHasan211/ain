@@ -747,6 +747,141 @@ def cmd_find(args):
     return 0
 
 
+# ------------------------------------------------------------------ delete
+TRASH_PS = r"""
+param([string]$Path, [string]$Kind, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+if ($Kind -eq 'dir') {
+  if ($Mode -eq 'permanent') {
+    [System.IO.Directory]::Delete($Path, $true)
+  } else {
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($Path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+  }
+} else {
+  if ($Mode -eq 'permanent') {
+    [System.IO.File]::Delete($Path)
+  } else {
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($Path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+  }
+}
+"""
+
+
+def _trash_dir():
+    return os.path.join(os.path.expanduser("~"), ".local", "share", "Trash")
+
+
+def recycle_linux(path):
+    """سلة المهملات على لينكس (freedesktop): نقل لـ Trash/files مع ملف .trashinfo."""
+    trash = _trash_dir()
+    files_dir = os.path.join(trash, "files")
+    info_dir = os.path.join(trash, "info")
+    os.makedirs(files_dir, exist_ok=True)
+    os.makedirs(info_dir, exist_ok=True)
+    base = os.path.basename(path.rstrip(os.sep)) or "item"
+    target = os.path.join(files_dir, base)
+    n = 1
+    while os.path.exists(target):
+        target = os.path.join(files_dir, "%s.%d" % (base, n))
+        n += 1
+    info = os.path.join(info_dir, os.path.basename(target) + ".trashinfo")
+    with open(info, "w", encoding="utf-8") as f:
+        f.write("[Trash Info]\nPath=%s\nDeletionDate=%s\n"
+                % (path.replace("\n", " "), time.strftime("%Y-%m-%dT%H:%M:%S")))
+    shutil.move(path, target)
+    return target
+
+
+def recycle_windows(path):
+    kind = "dir" if os.path.isdir(path) else "file"
+    res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                          TRASH_PS, "-Path", path, "-Kind", kind, "-Mode", "recycle"],
+                         capture_output=True, text=True, timeout=120)
+    if res.returncode != 0:
+        raise RuntimeError(((res.stderr or res.stdout) or "فشل").strip()[:200])
+
+
+def path_size(path):
+    if os.path.isfile(path):
+        try:
+            return os.path.getsize(path)
+        except OSError:
+            return 0
+    total = 0
+    for base, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(base, name))
+            except OSError:
+                continue
+    return total
+
+
+def cmd_delete(args):
+    targets = [os.path.abspath(os.path.expanduser(p)) for p in args.paths]
+    mode = "permanent" if args.permanent else "recycle"
+    say("عين: مسح")
+    say("  الطريقة: %s" % ("مسح نهائي" if mode == "permanent" else "سلة المحذوفات (ينفع ترجّعها)"))
+    say("")
+    logfile = log_path("delete")
+    handle = open(logfile, "w", encoding="utf-8")
+    log_line(handle, {"log": "delete", "version": VERSION, "mode": mode, "at": dt(time.time())})
+    done = 0
+    freed = 0
+    for path in targets:
+        if not os.path.exists(path):
+            say("  مش موجود: %s" % path)
+            log_line(handle, {"path": path, "ok": False, "why": "مش موجود"})
+            continue
+        if is_drive_root(path):
+            say("  مش همسح درايف كامل: %s" % path)
+            log_line(handle, {"path": path, "ok": False, "why": "درايف كامل"})
+            continue
+        if os.path.abspath(path) == os.path.abspath(HOME) or inside(path, HOME) or inside(HOME, path):
+            say("  مش همسح فولدر بيانات عين أو أي حاجة حواليها: %s" % path)
+            log_line(handle, {"path": path, "ok": False, "why": "فولدر بيانات عين"})
+            continue
+        size = path_size(path)
+        say("  %s  (%s، %s)" % (path, human(size), "فولدر" if os.path.isdir(path) else "ملف"))
+        where = ""
+        try:
+            if mode == "permanent":
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            else:
+                if os.name == "nt":
+                    recycle_windows(path)
+                else:
+                    where = recycle_linux(path)
+        except Exception as exc:
+            say("    فشل: %s" % str(exc)[:160])
+            log_line(handle, {"path": path, "size": size, "mode": mode, "ok": False,
+                              "why": str(exc)[:200]})
+            continue
+        ok = not os.path.exists(path)
+        if ok:
+            done += 1
+            freed += size
+        say("    %s%s" % ("اتمسح" if ok else "لسه موجود بعد المحاولة",
+                          (" — اتنقل لسلة المحذوفات: %s" % where) if where and ok else ""))
+        log_line(handle, {"path": path, "size": size, "mode": mode, "ok": ok,
+                          "trash": where or None})
+    handle.close()
+    say("")
+    say("اتمسح فعلاً: %s، إجمالي %s." % (files_word(done), human(freed)))
+    say("  المسار الكامل لكل حاجة اتشالت في اللوج: %s" % logfile)
+    if mode == "recycle":
+        say("  الترجيع: من سلة المحذوفات، والمسار الأصلي مكتوب في اللوج.")
+    else:
+        say("  ده مسح نهائي: مفيش ترجيع.")
+    say("مافيش مسح لمجلد بيانات عين نفسه، ولا لدرايف كامل.")
+    return 0
+
+
 # ------------------------------------------------------------------ close
 BLOCKED_EXES = {"explorer.exe", "csrss.exe", "winlogon.exe", "services.exe", "lsass.exe",
                 "wininit.exe", "smss.exe", "dwm.exe", "svchost.exe", "system", "registry"}
@@ -1032,6 +1167,11 @@ def add_subcommands(sub):
     q.add_argument("words", nargs="+")
     q.add_argument("--limit", type=int, default=8)
     q.set_defaults(func=cmd_find)
+
+    q = dsub.add_parser("delete", help="يمسح ملفات أو فولدرات — سلة المحذوفات افتراضيًا")
+    q.add_argument("paths", nargs="+")
+    q.add_argument("--permanent", action="store_true", help="مسح نهائي بدل سلة المحذوفات")
+    q.set_defaults(func=cmd_delete)
 
     q = dsub.add_parser("close", help="يقفل برنامج أو نافذة بالاسم، أو بالـ pid")
     q.add_argument("target", nargs="+", help="اسم البرنامج أو النافذة")
