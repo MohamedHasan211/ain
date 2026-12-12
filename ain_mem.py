@@ -22,6 +22,7 @@ import zlib
 import ain_fetch
 
 from ain_core import (
+    open_out,
     HOME, READONLY_NOTE, say, human, files_word, dirs_word, docs_word, chars_word,
     pages_word, banned_word, failed_word, secs_word, dt, ago, elapsed_word,
     guard_write, write_json, read_json, norm_ar,
@@ -89,7 +90,7 @@ def save_doc(kind, source, title, text, extra=None):
     body = header + text
     guard_write(path)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open_out(tmp, "w", encoding="utf-8") as f:
         f.write(body)
         f.flush()
         os.fsync(f.fileno())
@@ -116,7 +117,7 @@ def save_doc(kind, source, title, text, extra=None):
 def append_index(entry):
     guard_write(INDEX_PATH)
     os.makedirs(MEM_DIR, exist_ok=True)
-    with open(INDEX_PATH, "a", encoding="utf-8") as f:
+    with open_out(INDEX_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())
@@ -160,7 +161,7 @@ def compact_index():
         return
     guard_write(INDEX_PATH)
     tmp = INDEX_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open_out(tmp, "w", encoding="utf-8") as f:
         for entry in uniq.values():
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         f.flush()
@@ -542,7 +543,7 @@ def crawl_log(event, **fields):
     row.update(fields)
     try:
         guard_write(path)
-        with open(path, "a", encoding="utf-8") as f:
+        with open_out(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
     except Exception:
