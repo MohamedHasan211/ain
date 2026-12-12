@@ -257,8 +257,11 @@ def whisper_binary():
 
 
 def whisper_model():
+    """الموديل اللي اتسطب فعلاً، مش الافتراضي دايمًا."""
     import ain_brain
-    return os.path.join(ain_brain.brain_dir(), "whisper", DEFAULTS["whisper_model"])
+    st = load_state()
+    name = st.get("whisper_model") or DEFAULTS["whisper_model"]
+    return os.path.join(ain_brain.brain_dir(), "whisper", name)
 
 
 RECORD_SCRIPT = r"""
