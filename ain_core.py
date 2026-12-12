@@ -250,6 +250,11 @@ _MISSES = {"count": 0, "samples": []}
 
 
 def say(line=""):
+    if _OUT["mode"] != "console" and _OUT["lang"] == "en" and "\n" in line:
+        # سطر كبير فيه أسطر كتير: بيترجم سطر سطر، والسطر الكبير مايتسجلش كمان.
+        for part in line.split("\n"):
+            say(part)
+        return
     _OUT["lines"].append(line)
     if _OUT["mode"] != "console":
         if _OUT["lang"] == "en" and "\n" in line:
@@ -317,7 +322,11 @@ def ensure_parent(path):
 
 
 def open_out(path, mode="w", encoding="utf-8", newline=None):
-    """يفتح ملف للكتابة، ويعمل الفولدر بتاعه الأول، ويمنع الكتابة بره فولدر البيانات."""
+    """يفتح ملف للكتابة ويعمل الفولدر بتاعه الأول.
+
+    الحماية مش هنا: اللي عايز يمنع الكتابة بره فولدر البيانات بينده guard_write
+    بنفسه. الوصف القديم كان بيقول إنها بتحمي، وهي ما كانتش بتحمي.
+    """
     ensure_parent(path)
     binary = "b" in mode
     if binary:
@@ -349,7 +358,8 @@ def guard_write(path):
 def write_json(path, data):
     guard_write(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    # اسم مؤقت فريد: الثابت كان بيخلي كاتبين في نفس اللحظة يدوسوا على بعض.
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), int(time.time() * 1000))
     ensure_parent(tmp)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
@@ -396,5 +406,12 @@ def norm_ar(text):
     text = re.sub(r"[\u064B-\u0652\u0670\u0640]", "", text)
     text = text.replace("\u0623", "\u0627").replace("\u0625", "\u0627").replace("\u0622", "\u0627")
     text = text.replace("\u0649", "\u064A").replace("\u0629", "\u0647")
+    for src, dst in zip("\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669", "0123456789"):
+        text = text.replace(src, dst)
+    for src, dst in zip("\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9", "0123456789"):
+        text = text.replace(src, dst)
+    # النقطة العشرية بتتحفظ: "3.5" كانت بتبقى "3 5"
+    text = re.sub(r"(?<=\d)\.(?=\d)", "\x01", text)
     text = re.sub(r"[\u061F\u060C\u061B.,;:!?\"'\(\)\[\]\{\}<>\-_/\\|]+", " ", text)
+    text = text.replace("\x01", ".")
     return re.sub(r"\s+", " ", text).strip()
