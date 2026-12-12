@@ -58,6 +58,9 @@ SUPPORTED_EXT = TEXT_EXT | SUB_EXT | DOC_EXT
 
 
 # ------------------------------------------------------------------ storage
+CURRENT_SUBJECT = None
+
+
 def doc_id(source):
     return hashlib.sha1(source.encode("utf-8")).hexdigest()[:16]
 
@@ -96,6 +99,8 @@ def save_doc(kind, source, title, text, extra=None):
     }
     if extra:
         entry.update(extra)
+    if CURRENT_SUBJECT:
+        entry["subject"] = CURRENT_SUBJECT
     append_index(entry)
     return entry
 
@@ -529,13 +534,27 @@ def extract_file(path):
 
 
 # ------------------------------------------------------------------ read
-def load_queue():
-    return read_json(QUEUE_PATH)
+def queue_path(host=None):
+    """طابور لكل موقع لوحده، عشان المصادر ما تمسحش طابور بعض."""
+    if not host:
+        return os.path.join(MEM_DIR, "queue.json")
+    safe = re.sub(r"[^a-z0-9._-]+", "_", host.lower())
+    return os.path.join(MEM_DIR, "queue-%s.json" % safe)
 
 
-def save_queue(queue):
+def load_queue(host=None):
+    data = read_json(queue_path(host))
+    if data is None and host:
+        legacy = read_json(os.path.join(MEM_DIR, "queue.json"))
+        if legacy and legacy.get("host") == host:
+            save_queue(legacy, host)
+            return legacy
+    return data
+
+
+def save_queue(queue, host=None):
     queue["updated"] = time.time()
-    write_json(QUEUE_PATH, queue)
+    write_json(queue_path(host), queue)
 
 
 def cmd_read(args):
@@ -568,7 +587,7 @@ def cmd_read(args):
         say("الذاكرة زي ما هي. مفيش حاجة اتقرت، والطابور ماتلمسش.")
         return 3
 
-    queue = load_queue()
+    queue = load_queue(host)
     if queue and queue.get("host") == host and queue.get("status") == "done" and not args.fresh:
         say("الموقع ده اتقري قبل كده لآخره: %s محفوظة في الذاكرة." % pages_word(len(queue["done"])))
         say("مفيش حاجة مستنية في الطابور، فمش هطلب من الموقع حاجة تاني.")
@@ -583,9 +602,14 @@ def cmd_read(args):
         queue = {"seed": seed, "host": host, "status": "running",
                  "pending": [[seed, 0]], "done": [], "failed": {}, "blocked": [],
                  "started": time.time(), "pages_total": 0}
-        save_queue(queue)
+        save_queue(queue, host)
 
     done = set(queue["done"])
+    fresh_queue = not resuming
+    already = set()
+    for known in load_index():
+        if known.get("kind") == "page" and known.get("source"):
+            already.add(known["source"])
     pending = queue["pending"]
     if seed not in done and all(item[0] != seed for item in pending):
         pending.insert(0, [seed, 0])
@@ -611,7 +635,7 @@ def cmd_read(args):
         while pending:
             if fetched >= budget:
                 queue["status"] = "capped"
-                save_queue(queue)
+                save_queue(queue, host)
                 say("")
                 say("وقفت عند السقف: %s في الجولة دي. ده سقف أنا حاططه، مش الموقع."
                     % pages_word(budget))
@@ -623,12 +647,20 @@ def cmd_read(args):
                 pending.pop(0)
                 skipped_seen += 1
                 continue
+            if url in already and not (fresh_queue and url == seed):
+                # مقروء قبل كده في الذاكرة، مش هنعيد تحميله
+                pending.pop(0)
+                done.add(url)
+                queue["done"].append(url)
+                save_queue(queue, host)
+                skipped_seen += 1
+                continue
             path = urllib.parse.urlsplit(url).path or "/"
             allowed, rule = robots.allowed(path)
             if not allowed:
                 pending.pop(0)
                 queue["blocked"].append([url, rule])
-                save_queue(queue)
+                save_queue(queue, host)
                 say("  ممنوع بـ robots.txt: %s  (%s)" % (url, rule))
                 continue
             time.sleep(delay)
@@ -642,19 +674,19 @@ def cmd_read(args):
                 else:
                     queue["failed"][url] = "HTTP %d" % exc.code
                     say("  %d: %s" % (exc.code, url))
-                save_queue(queue)
+                save_queue(queue, host)
                 continue
             except Exception as exc:
                 pending.pop(0)
                 queue["failed"][url] = str(exc)[:120]
                 say("  فشل: %s (%s)" % (url, str(exc)[:80]))
-                save_queue(queue)
+                save_queue(queue, host)
                 continue
             pending.pop(0)
             if "html" not in ctype.lower() and "text/" not in ctype.lower():
                 queue["failed"][url] = "مش نص (%s)" % (ctype.split(";")[0] or "نوع مش معروف")
                 say("  اتخطى (مش نص): %s" % url)
-                save_queue(queue)
+                save_queue(queue, host)
                 continue
             title, text, links = extract_page(data, charset)
             entry = save_doc("page", url, title, text, extra={"host": host})
@@ -671,12 +703,12 @@ def cmd_read(args):
                     if nxt in done or any(item[0] == nxt for item in pending):
                         continue
                     pending.append([nxt, depth + 1])
-            save_queue(queue)
+            save_queue(queue, host)
         else:
             queue["status"] = "done"
-            save_queue(queue)
+            save_queue(queue, host)
     except KeyboardInterrupt:
-        save_queue(queue)
+        save_queue(queue, host)
         say("")
         say("وقفت في نص الطريق (Ctrl-C). الحالة محفوظة: %s خلصوا، %s لسه في الطابور."
             % (pages_word(len(done)), pages_word(len(pending))))
@@ -696,7 +728,7 @@ def cmd_read(args):
     if queue["blocked"]:
         say("  %s بـ robots.txt." % banned_word(len(queue["blocked"])))
     if queue["failed"]:
-        say("  %s (الأسباب محفوظة في %s)." % (failed_word(len(queue["failed"])), QUEUE_PATH))
+        say("  %s (الأسباب محفوظة في %s)." % (failed_word(len(queue["failed"])), queue_path(host)))
     if queue["status"] == "capped":
         say("  الطابور لسه فيه %s. شغّل نفس الأمر تاني وهيكمل." % pages_word(len(pending)))
     say("")
@@ -1054,4 +1086,5 @@ def add_subcommands(sub):
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--answer", action="store_true",
                    help="يجاوب من الذاكرة بموديل محلي، ومصادره معاه")
+    p.add_argument("--subject", default=None, help="يبحث في موضوع واحد بس")
     p.set_defaults(func=cmd_ask)
