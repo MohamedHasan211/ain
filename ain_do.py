@@ -750,8 +750,11 @@ def cmd_find(args):
 
 # ------------------------------------------------------------------ delete
 TRASH_PS = r"""
-param([string]$Path, [string]$Kind, [string]$Mode)
 $ErrorActionPreference = 'Stop'
+$Path = $env:AIN_TRASH_PATH
+$Kind = $env:AIN_TRASH_KIND
+$Mode = $env:AIN_TRASH_MODE
+if (-not $Path) { Write-Error 'no path'; exit 2 }
 if ($Kind -eq 'dir') {
   if ($Mode -eq 'permanent') {
     [System.IO.Directory]::Delete($Path, $true)
@@ -795,13 +798,35 @@ def recycle_linux(path):
     return target
 
 
-def recycle_windows(path):
+def recycle_windows(path, mode="recycle"):
+    """بيمسح على ويندوز عن طريق PowerShell، والقيم بتوصل كمتغيّرات بيئة.
+
+    قبل كده كانت بتتبعت كوسائط بعد -Command، والمسار اللي فيه ; كان ممكن
+    يتنفّذ كأمر. دلوقتي السكربت في ملف مؤقت والقيم في البيئة، فمفيش نص
+    بيتفسّر ككود.
+    """
     kind = "dir" if os.path.isdir(path) else "file"
-    res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                          TRASH_PS, "-Path", path, "-Kind", kind, "-Mode", "recycle"],
-                         capture_output=True, text=True, timeout=120)
+    import tempfile
+    env = dict(os.environ)
+    env["AIN_TRASH_PATH"] = path
+    env["AIN_TRASH_KIND"] = kind
+    env["AIN_TRASH_MODE"] = mode
+    fd, ps1 = tempfile.mkstemp(suffix=".ps1")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(TRASH_PS)
+        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive",
+                              "-ExecutionPolicy", "Bypass", "-File", ps1],
+                             capture_output=True, text=True, timeout=120, env=env)
+    finally:
+        try:
+            os.remove(ps1)
+        except OSError:
+            pass
     if res.returncode != 0:
         raise RuntimeError(((res.stderr or res.stdout) or "فشل").strip()[:200])
+    if os.path.exists(path):
+        raise RuntimeError("الملف لسه موجود بعد الأمر: المسح ما اتمش")
 
 
 def path_size(path):
