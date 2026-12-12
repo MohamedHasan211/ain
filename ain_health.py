@@ -20,6 +20,7 @@ import time
 from datetime import datetime
 
 from ain_core import (
+    open_out,
     VERSION,
     HOME,
     human,
@@ -58,7 +59,7 @@ def append(row):
     row.setdefault("t", time.time())
     row.setdefault("at", dt(row["t"]))
     guard_write(HISTORY_PATH)
-    with open(HISTORY_PATH, "a", encoding="utf-8") as f:
+    with open_out(HISTORY_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
         f.flush()
 
