@@ -813,7 +813,7 @@ def recycle_windows(path, mode="recycle"):
     env["AIN_TRASH_MODE"] = mode
     fd, ps1 = tempfile.mkstemp(suffix=".ps1")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8-sig") as fh:
             fh.write(TRASH_PS)
         res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive",
                               "-ExecutionPolicy", "Bypass", "-File", ps1],
@@ -845,6 +845,25 @@ def path_size(path):
     return total
 
 
+def is_system_folder(path):
+    """فولدرات النظام وفولدر المستخدم نفسه: المسح فيها مش غرض الأداة."""
+    if os.name != "nt":
+        return path in ("/", "/usr", "/etc", "/bin", "/boot", "/lib", "/var", "/home")
+    roots = [os.environ.get("SystemRoot") or "C:\\Windows",
+             os.environ.get("ProgramFiles") or "C:\\Program Files",
+             os.environ.get("ProgramFiles(x86)") or "C:\\Program Files (x86)",
+             os.environ.get("ProgramData") or "C:\\ProgramData",
+             os.environ.get("USERPROFILE") or ""]
+    low = os.path.normcase(os.path.abspath(path))
+    for root in roots:
+        if not root:
+            continue
+        r = os.path.normcase(os.path.abspath(root))
+        if low == r or low.startswith(r + os.sep):
+            return True
+    return False
+
+
 def cmd_delete(args):
     targets = [os.path.abspath(os.path.expanduser(p)) for p in args.paths]
     mode = "permanent" if args.permanent else "recycle"
@@ -860,6 +879,10 @@ def cmd_delete(args):
         if not os.path.exists(path):
             say("  مش موجود: %s" % path)
             log_line(handle, {"path": path, "ok": False, "why": "مش موجود"})
+            continue
+        if is_system_folder(path):
+            say("  ده فولدر نظام، مش همسحه: %s" % path)
+            log_line(handle, {"path": path, "ok": False, "why": "فولدر نظام"})
             continue
         if is_drive_root(path):
             say("  مش همسح درايف كامل: %s" % path)
