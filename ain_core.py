@@ -12,7 +12,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 HOME = os.environ.get("AIN_HOME") or os.path.join(os.path.expanduser("~"), ".ain")
 CONFIG_PATH = os.path.join(HOME, "config.json")
