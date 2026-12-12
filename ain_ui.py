@@ -18,6 +18,7 @@ import sys
 import time
 
 from ain_core import (
+    open_out,
     VERSION,
     HOME,
     say,
@@ -142,7 +143,7 @@ class FakeBackend:
 
     def save(self):
         # الخلفية الوهمية بتكتب ملف التجربة بتاعها بنفسها (اختبار بس، مش بيانات الأداة)
-        with open(self.path, "w", encoding="utf-8") as f:
+        with open_out(self.path, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False)
 
     def windows(self):
@@ -225,7 +226,7 @@ def log_action(record):
     os.makedirs(UI_DIR, exist_ok=True)
     record.setdefault("at", dt(time.time()))
     guard_write(LOG_PATH)
-    with open(LOG_PATH, "a", encoding="utf-8") as f:
+    with open_out(LOG_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
         f.flush()
 
