@@ -36,15 +36,22 @@ RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_pag
 # الموديلات اللي اتجربت فعلاً وبتلتزم بالقواعد. مفيش غير واحد عن قصد:
 # الأصغر منه (0.5B) اتجرب وهلوس (قال «أستراليا» و«رئيس مصر» من بره النص)، فمش موجود هنا.
 MODELS = {
-    "medium": {
+    "1.5b": {
         "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
         "file": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-        "params": "1.5B",
-        "license": "Apache-2.0",
-        "note": "أصغر موديل جربته والتزم: بيجاوب من المقاطع بس، وبيعرف يقول مفيش.",
+        "params": "1.5B", "license": "Apache-2.0",
+        "tested": "اتجرب هنا: بيرفض أمين، وبيجاوب بمصدر في الإنجليزي، وبيرفض في العربي أكتر من اللازم.",
+    },
+    "7b": {
+        "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+        "file": "qwen2.5-7b-instruct-q3_k_m.gguf",
+        "params": "7B (Q3_K_M: الملف الواحد الكبير مقسوم جزئين في النسخة q4، فاخترت النسخة اللي ملف واحد)", "license": "Apache-2.0",
+        "tested": "مش مقدر يجرب على الجهاز اللي بنيت عليه (رام ٢ جيجا). محتاج تجربه عندك.",
     },
 }
 
+# مفيش 3B هنا عن قصد: موديل Qwen2.5-3B على Hugging Face ترخيصه «other»
+# (رخصة بحثية مش Apache-2.0)، فمش مسموح بالاستخدام اللي إحنا عايزينه.
 REFUSAL = "مفيش في النص اللي عندي إجابة على السؤال ده."
 
 SYS_PROMPT = (
@@ -181,16 +188,40 @@ def extract_archive(path, dest):
 
 
 # ------------------------------------------------------------------ runner
-def pick_asset(assets):
+def gpu_info():
+    """بيرجع (اسم الكارت، رام الكارت بالميجا) أو (None, 0)."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total",
+                              "--format=csv,noheader,nounits"],
+                             capture_output=True, timeout=15)
+        text = (out.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+        if text:
+            parts = [p.strip() for p in text[0].split(",")]
+            name = parts[0]
+            vram = int(float(parts[1])) if len(parts) > 1 else 0
+            return name, vram
+    except Exception:
+        pass
+    return None, 0
+
+
+def pick_asset(assets, want_gpu=False):
     system = platform.system().lower()
     machine = platform.machine().lower()
     arm = machine in ("arm64", "aarch64")
     if system == "windows":
         want = "bin-win-cpu-arm64.zip" if arm else "bin-win-cpu-x64.zip"
+        gpu_want = "bin-win-cuda-12.4-x64.zip"
     elif system == "darwin":
         want = "bin-macos-arm64.tar.gz" if arm else "bin-macos-x64.tar.gz"
+        gpu_want = None
     else:
         want = "bin-ubuntu-arm64.tar.gz" if arm else "bin-ubuntu-x64.tar.gz"
+        gpu_want = "bin-ubuntu-cuda-13.5-x64.tar.gz"
+    if want_gpu and gpu_want:
+        for asset in assets:
+            if asset["name"].endswith(gpu_want):
+                return asset
     for asset in assets:
         if asset["name"].endswith(want):
             return asset
@@ -236,13 +267,20 @@ def cmd_setup(args):
     say("عين: تنزيل العقل. كله جوه %s، ومفيش أي حاجة بتتسطب على النظام." % BRAIN_DIR)
     say("")
 
-    say("بدوّر على مشغّل llama.cpp لآخر إصدار (نسخة CPU، من غير كروت شاشة):")
+    gpu_name, vram_mb = gpu_info()
+    use_gpu = bool(gpu_name)
+    if use_gpu:
+        say("لقيت كارت NVIDIA: %s (%s)." % (gpu_name, human(vram_mb * 1024 * 1024)))
+        say("بدوّر على مشغّل llama.cpp بنسخة CUDA:")
+    else:
+        say("مفيش كارت NVIDIA على الجهاز، فهنستخدم نسخة CPU.")
+        say("بدوّر على مشغّل llama.cpp بنسخة CPU:")
     try:
         release = fetch_json(RELEASES_API)[0]
     except Exception as exc:
         say("  مقدرتش أوصل لجيت هب: %s" % exc)
         return 2
-    asset = pick_asset(release.get("assets", []))
+    asset = pick_asset(release.get("assets", []), want_gpu=use_gpu)
     if not asset:
         say("  مفيش نسخة مناسبة لنظامك (%s/%s) في الإصدار %s."
             % (platform.system(), platform.machine(), release.get("tag_name")))
@@ -342,8 +380,11 @@ def cmd_setup(args):
 
     rel_model = os.path.relpath(model_path, HOME)
     rel_runner = os.path.relpath(binary, HOME)
+    old = read_json(BRAIN_JSON) or {}
+    old_model = old.get("model", {}).get("path")
     write_json(BRAIN_JSON, {
         "version": 1,
+        "gpu": {"name": gpu_name, "vram_mb": vram_mb, "offload": use_gpu},
         "installed_at": time.time(),
         "installed_at_text": time.strftime("%Y-%m-%d %H:%M:%S"),
         "runner": {"tag": release.get("tag_name"), "asset": asset["name"],
@@ -351,6 +392,14 @@ def cmd_setup(args):
         "model": {"key": key, "repo": spec["repo"], "file": spec["file"], "params": spec["params"],
                   "license": spec["license"], "path": rel_model, "size": size},
     })
+    if old_model and old_model != rel_model:
+        old_path = os.path.join(HOME, old_model)
+        if os.path.exists(old_path):
+            try:
+                os.remove(old_path)
+                say("  شلت الموديل القديم بعد ما الجديد اتأكد إنه شغال: %s" % os.path.basename(old_path))
+            except OSError:
+                say("  الموديل القديم لسه موجود (مقدرتش أشيله): %s" % old_path)
     say("")
     say("خلص. العقل جاهز: %s + %s." % (spec["file"], release.get("tag_name")))
     say("  `ain ask \"سؤالك\" --answer` هيجاوب من الذاكرة بمصادره.")
@@ -377,6 +426,13 @@ def cmd_status(args):
     say("  الترخيص: %s" % model.get("license", "؟"))
     say("  حجم الموديل على القرص: %s" % human(model.get("size", 0)))
     say("  المشغّل: llama.cpp %s (%s)" % (runner.get("tag", "؟"), runner.get("asset", "؟")))
+    gpu = data.get("gpu") or {}
+    if gpu.get("name"):
+        say("  الكارت: %s (%s)، والشغل عليه: %s"
+            % (gpu["name"], human(int(gpu.get("vram_mb", 0)) * 1024 * 1024),
+               "على الكارت (CUDA)" if gpu.get("offload") else "على المعالج (CPU)"))
+    else:
+        say("  الكارت: مفيش NVIDIA، فالشغل على المعالج (CPU).")
     say("  المسار: %s" % os.path.dirname(data["model_path"]))
     say("  اتسطب: %s (%s)" % (data.get("installed_at_text", "؟"), ago(data.get("installed_at", time.time()))))
     if total_ram:
@@ -417,11 +473,13 @@ def run_model(binary, model_path, question, passages, max_tokens=160, ctx=1536):
                              for i, p in enumerate(passages))
         user = "السؤال: %s\n\nالمقاطع:\n%s\n\nالإجابة:" % (question, ctx_text)
     threads = str(max(1, min(cpu_count(), 8)))
+    gpu = (read_json(BRAIN_JSON) or {}).get("gpu") or {}
+    ngl = "99" if gpu.get("offload") else "0"
     cmd = [binary, "-m", model_path]
     if passages is not None:
         cmd += ["-sys", SYS_PROMPT]
     cmd += ["-p", user, "-st",
-           "-n", str(max_tokens), "-c", str(ctx), "--temp", "0", "-ngl", "0",
+           "-n", str(max_tokens), "-c", str(ctx), "--temp", "0", "-ngl", ngl,
            "--no-warmup", "-t", threads, "--seed", "42"]
     started = time.time()
     try:
@@ -488,9 +546,54 @@ def answer(question, passages):
             "tok_s": result.get("tok_s"), "rss_mb": result.get("rss_mb")}
 
 
+def cmd_catalog(args):
+    total_ram, avail_ram = mem_info()
+    gpu_name, vram_mb = gpu_info()
+    say("موديلات عين. كلها Apache-2.0، وكلها بتشتغل في نفس الفولدر.")
+    if total_ram:
+        say("جهازك: رام %s (فاضي %s)، %d معالج%s."
+            % (human(total_ram), human(avail_ram), cpu_count(),
+               ("، كارت %s (%s)" % (gpu_name, human(vram_mb * 1024 * 1024))) if gpu_name else "، مفيش كارت NVIDIA"))
+    say("")
+    for key in ("1.5b", "7b"):
+        spec = MODELS[key]
+        size = 0
+        try:
+            data = fetch_json("https://huggingface.co/api/models/%s?blobs=true" % spec["repo"])
+            for sib in data.get("siblings", []):
+                if sib.get("rfilename") == spec["file"]:
+                    size = int(sib.get("size") or 0)
+        except Exception:
+            pass
+        need_ram = int(size * 1.7) if size else 0
+        say("  %-4s %s (%s)" % (key, spec["file"], spec["params"]))
+        say("       الترخيص: %s" % spec["license"])
+        say("       التنزيل: %s" % (human(size) if size else "مش معروف دلوقت"))
+        if need_ram:
+            say("       يحتاج رام: حوالي %s، أو %s على الكارت."
+                % (human(need_ram), human(int(size * 1.15))))
+        if total_ram and need_ram and need_ram > total_ram:
+            say("       على الجهاز ده: مش هيلاقي رام كفاية.")
+        elif total_ram and need_ram and need_ram > avail_ram:
+            say("       على الجهاز ده: الفاضي دلوقت أقل من كده.")
+        say("       %s" % spec.get("tested", ""))
+        say("")
+    say("تركيب: ain brain setup --model 7b")
+    say("الموديل القديم بيتشال بعد ما الجديد يتأكد إنه شغال، مش قبله.")
+    say(READONLY_NOTE)
+    return 0
+
+
 def add_subcommands(sub):
     p = sub.add_parser("brain", help="العقل: تنزيل موديل محلي، وحالته")
-    p.add_argument("action", nargs="?", default="status", choices=["setup", "status"])
+    p.add_argument("action", nargs="?", default="status", choices=["setup", "status", "catalog"])
     p.add_argument("--model", default="medium", choices=sorted(MODELS))
     p.add_argument("--yes", action="store_true", help="من غير سؤال قبل التنزيل")
-    p.set_defaults(func=lambda a: cmd_setup(a) if a.action == "setup" else cmd_status(a))
+    def dispatch(a):
+        if a.action == "setup":
+            return cmd_setup(a)
+        if a.action == "catalog":
+            return cmd_catalog(a)
+        return cmd_status(a)
+
+    p.set_defaults(func=dispatch)
