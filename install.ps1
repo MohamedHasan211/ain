@@ -13,6 +13,14 @@ foreach ($f in @('ain.py', 'ain_core.py', 'ain_mem.py', 'ain_brain.py', 'ain_pac
     Write-Host "  نزل: $f"
 }
 
+# الووكر بالرست (اختياري). لو مش موجود، ain بيمشي بمسار البايثون عادي.
+try {
+    Invoke-WebRequest -Uri 'https://github.com/MohamedHasan211/ain/releases/download/walker-latest/ain_walk.exe' -OutFile (Join-Path $dir 'ain_walk.exe') -UseBasicParsing
+    Write-Host "  نزل: ain_walk.exe (اختياري — ain index --walker، وقارن بـ ain bench)"
+} catch {
+    Write-Host "  ain_walk.exe مش متاح دلوقت. مش مشكلة: ain بيمشي بمسار البايثون." -ForegroundColor Yellow
+}
+
 # بايثون موجود؟
 $py = $null
 foreach ($cand in @('py', 'python', 'python3')) {
