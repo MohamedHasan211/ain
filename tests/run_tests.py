@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""عين: اختبارات الانحدار.
+
+بتشتغل من غير أي مكتبة برّه بايثون القياسي، وعلى ويندوز ولينكس.
+كل اختبار بيعمل فولدر بيانات فاضي لوحده، فمفيش حاجة بتتلمس في بياناتك.
+
+    python tests/run_tests.py            # كل الاختبارات
+    python tests/run_tests.py brain      # اللي اسمه فيه brain بس
+"""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PY = sys.executable
+
+RESULTS = []
+
+
+def home():
+    return tempfile.mkdtemp(prefix="ain_test_")
+
+
+def run(args, home_dir, timeout=180):
+    env = dict(os.environ)
+    env["AIN_HOME"] = home_dir
+    env.pop("AIN_LANG", None)
+    p = subprocess.run([PY, os.path.join(ROOT, "ain.py")] + args,
+                       capture_output=True, text=True, timeout=timeout, env=env,
+                       cwd=ROOT)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def test(fn):
+    RESULTS.append(fn)
+    return fn
+
+
+def check(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+# ------------------------------------------------------------------ العقل
+@test
+def test_brain_paths_on_another_drive():
+    """مسار الموديل على درايف تاني مايوقعش الأداة (relpath كان بيرمي ValueError)."""
+    import importlib
+    sys.path.insert(0, ROOT)
+    h = home()
+    other = tempfile.mkdtemp(prefix="ain_other_")
+    try:
+        os.environ["AIN_HOME"] = h
+        runner_dir = os.path.join(h, "brain", "runner", "llama-b13171")
+        os.makedirs(runner_dir, exist_ok=True)
+        runner = os.path.join(runner_dir, "llama-cli")
+        with open(runner, "w") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(runner, 0o755)
+        model = os.path.join(other, "m.gguf")
+        with open(model, "wb") as fh:
+            fh.write(b"x" * 100)
+        with open(os.path.join(h, "brain", "brain.json"), "w") as fh:
+            json.dump({"version": 1, "installed_at": 0, "installed_at_text": "x",
+                       "gpu": {"offload": False, "reason": "CPU"},
+                       "runner": {"tag": "b", "asset": "a.zip", "path": runner},
+                       "model": {"key": "1.5b", "repo": "r", "file": "m.gguf",
+                                 "params": "1.5B", "license": "x",
+                                 "path": model, "size": 100}}, fh)
+        for mod in ("ain_brain", "ain_core"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        info = ain_brain.info()
+        check(info is not None, "the brain with a model on another root was not recognised")
+        check(info["model_path"] == model, "model path came back wrong: %r" % (info["model_path"],))
+        # ملف صفر بايت مش عقل متسطب
+        with open(model, "wb"):
+            pass
+        check(ain_brain.info() is None, "a 0-byte model was accepted as installed")
+        # ومقاس مختلف عن المسجّل كمان
+        with open(model, "wb") as fh:
+            fh.write(b"x" * 50)
+        check(ain_brain.info() is None, "a wrong-size model was accepted as installed")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(other, ignore_errors=True)
+
+
+@test
+def test_brain_dir_follows_the_config():
+    """تغيير مكان العقل لازم يبان في status على طول (الثوابت القديمة كانت بتفضل)."""
+    h = home()
+    target = tempfile.mkdtemp(prefix="ain_bdir_")
+    try:
+        code, out = run(["brain", "dir", target], h)
+        check(code == 0, "brain dir failed: %s" % out[-300:])
+        code, out = run(["brain", "status"], h)
+        check(target in out, "brain status still shows the old folder: %s" % out[-300:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(target, ignore_errors=True)
+
+
+@test
+def test_download_verifies_size_and_hash():
+    """ملف موجود مش معناه إنه كامل: المقاس لازم يتأكد، والبصمة لو منشورة."""
+    import importlib
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    src_dir = tempfile.mkdtemp(prefix="ain_src_")
+    try:
+        sys.modules.pop("ain_brain", None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        src = os.path.join(src_dir, "src.bin")
+        with open(src, "wb") as fh:
+            fh.write(b"y" * 100)
+        dest = os.path.join(src_dir, "dest.bin")
+        with open(dest, "wb"):
+            pass
+        got = ain_brain.download("file://" + src, dest, 100, "t")
+        check(got[1] == 100 and os.path.getsize(dest) == 100,
+              "a 0-byte destination was not re-downloaded")
+        try:
+            ain_brain.download("file://" + src, os.path.join(src_dir, "d2.bin"), 50, "t")
+            raise AssertionError("a wrong expected size was accepted")
+        except AssertionError:
+            raise
+        except Exception:
+            pass
+        bad_sha = "0" * 64
+        try:
+            ain_brain.download("file://" + src, os.path.join(src_dir, "d3.bin"), 100, "t", sha256=bad_sha)
+            raise AssertionError("a wrong sha256 was accepted")
+        except AssertionError:
+            raise
+        except Exception:
+            pass
+        real = ain_brain.sha256_of(src)
+        got = ain_brain.download("file://" + src, os.path.join(src_dir, "d4.bin"), 100, "t", sha256=real)
+        check(got[1] == 100, "a correct hash download failed")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(src_dir, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ المهارات
+@test
+def test_skills_remove_cannot_leave_the_folder():
+    """اسم فيه .. مايمسحش حاجة بره فولدر المهارات."""
+    h = home()
+    try:
+        os.makedirs(os.path.join(h, "memory"), exist_ok=True)
+        with open(os.path.join(h, "memory", "keep.txt"), "w") as fh:
+            fh.write("keep")
+        code, out = run(["skills", "remove", "../memory"], h)
+        check(code != 0, "removing ../memory was accepted")
+        check(os.path.isfile(os.path.join(h, "memory", "keep.txt")),
+              "something outside the skills folder was deleted")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_fixture_rejects_a_hardcoded_answer():
+    """سكربت بيرجّع رقم ثابت مايتقبلش كـVERIFIED."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        sys.modules.pop("ain_skill", None)
+        import ain_skill
+        shape = ain_skill.pick_fixture("count files larger than 1 mb")
+        check(shape is not None, "no fixture for the count case")
+        script = os.path.join(h, "fake.py")
+        with open(script, "w") as fh:
+            fh.write('import json\nprint("AIN_RESULT " + json.dumps({"ok": True, "count": 1}))\n')
+        ok, why = ain_skill.check_fixture(script, shape)
+        check(not ok, "a hardcoded answer passed the fixture: %s" % why)
+        with open(script, "w") as fh:
+            fh.write("import json, os, sys\n"
+                     "root = sys.argv[1]\nn = 0\n"
+                     "for here, _d, fs in os.walk(root):\n"
+                     "    for f in fs:\n"
+                     "        if os.path.getsize(os.path.join(here, f)) >= 1048576:\n"
+                     "            n += 1\n"
+                     'print("AIN_RESULT " + json.dumps({"ok": True, "count": n}))\n')
+        ok, why = ain_skill.check_fixture(script, shape)
+        check(ok, "a correct script failed the fixture: %s" % why)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_skill_success_path_does_not_nameerror():
+    """say2 لازم يكون مستورد في ain_skill (كان NameError بعد نجاح البناء)."""
+    sys.path.insert(0, ROOT)
+    import ain_skill
+    check(hasattr(ain_skill, "say2"), "say2 is not imported in ain_skill")
+
+
+@test
+def test_skills_build_end_to_end():
+    """بناء مهارة من الأول لآخره: exit 0، ومفيش سطر عربي متساب."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_fx_")
+    try:
+        with open(os.path.join(folder, "big.bin"), "wb") as fh:
+            fh.write(b"x" * (11 * 1024 * 1024))
+        with open(os.path.join(folder, "small.bin"), "wb") as fh:
+            fh.write(b"y" * 100)
+        code, out = run(["skills", "build", "count files larger than 1 mb in " + folder,
+                         "--writer", "template", "--args", folder], h)
+        check(code == 0, "skills build failed: %s" % out[-500:])
+        check("VERIFIED" in out, "the build did not report VERIFIED: %s" % out[-300:])
+        check("[ar]" not in out, "Arabic lines leaked into English mode: %s" % out[-300:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ اللغة
+@test
+def test_english_mode_drops_nothing():
+    """كل سطر عربي بيطلع في وضع الإنجليزي، إما مترجم أو معلّم بـ[ar]، ومش بيختفي."""
+    h = home()
+    try:
+        code_ar, out_ar = run(["--lang", "ar", "status"], h)
+        code_en, out_en = run(["--lang", "en", "status"], h)
+        check(code_ar == 0 and code_en == 0, "status failed")
+        ar_lines = [l for l in out_ar.splitlines() if l.strip()]
+        en_lines = [l for l in out_en.splitlines() if l.strip()]
+        # آخر سطرين هما ملخص الأمر ومسار الملف، ومش جزء من التقرير نفسه
+        check(len(en_lines) >= len(ar_lines) - 1,
+              "English printed %d lines but Arabic printed %d" % (len(en_lines), len(ar_lines)))
+        check(all(not l.startswith("[ar]") for l in en_lines),
+              "some status lines are still Arabic: %s" % [l for l in en_lines if l.startswith("[ar]")])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_untranslated_line_is_marked_not_dropped():
+    """سطر مالوش قاعدة بيتطبع بعلامة، مش بيتشال."""
+    sys.path.insert(0, ROOT)
+    import ain_core
+    ain_core.out_config("buffer", "en", "test")
+    buf = io.StringIO()
+    old = sys.stdout
+    sys.stdout = buf
+    try:
+        ain_core.say("سطر عربي مالوش أي قاعدة ترجمة هنا خالص ١٢٣")
+    finally:
+        sys.stdout = old
+    out = buf.getvalue()
+    check(out.strip() != "", "an untranslated line disappeared")
+    check(out.startswith("[ar]"), "an untranslated line was not marked: %r" % out)
+
+
+@test
+def test_save_flag_reaches_the_command():
+    """--save بيتشال قبل argparse، فلازم يوصل للأمر برضه."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_save_")
+    try:
+        with open(os.path.join(folder, "a.txt"), "w") as fh:
+            fh.write("x")
+        code, out = run(["do", "report", folder, "--save"], h)
+        check(code == 0, "do report --save failed: %s" % out[-300:])
+        reports = os.path.join(h, "reports")
+        check(os.path.isdir(reports) and os.listdir(reports),
+              "--save wrote no report file")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ القفل والتشغيل
+@test
+def test_second_copy_cannot_take_the_lock():
+    """نسخة تانية من ain مايصحّش تاخد القفل."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        sys.modules.pop("ain_live", None)
+        import ain_live
+        first = ain_live.acquire_lock()
+        check(first is not None, "the first lock was not acquired")
+        try:
+            second = ain_live.acquire_lock()
+            check(second is None, "a second copy took the same lock")
+        finally:
+            first.close()
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_recycle_windows_never_passes_a_command_string():
+    """مسار فيه ; مايتنفّذش ككود: السكربت في ملف، والقيم في متغيّرات بيئة."""
+    sys.path.insert(0, ROOT)
+    src = open(os.path.join(ROOT, "ain_do.py"), encoding="utf-8").read()
+    start = src.index("def recycle_windows(")
+    body = src[start:start + 1600]
+    call = body.split("subprocess.run", 1)[-1]
+    check('"-Command"' not in call, "recycle_windows still passes -Command")
+    check('"-File"' in body or "-File" in body, "recycle_windows does not run a script file")
+    check("AIN_TRASH_PATH" in body, "the path is not passed through the environment")
+    check("os.path.exists(path)" in body, "recycle_windows does not check the file is gone")
+
+
+@test
+def test_whisper_model_comes_from_state():
+    """الموديل المختار بيتسجل، ولازم يتقرا، مش الافتراضي دايمًا."""
+    sys.path.insert(0, ROOT)
+    src = open(os.path.join(ROOT, "ain_live.py"), encoding="utf-8").read()
+    start = src.index("def whisper_model(")
+    body = src[start:start + 400]
+    check("load_state()" in body, "whisper_model ignores the recorded model")
+
+
+@test
+def test_vector_paths_are_strings():
+    """ain vec كان بيرمي TypeError لأن MODELS_DIR بقت دالة."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        code, out = run(["vec", "status"], h)
+        check("Traceback" not in out, "ain vec status crashed: %s" % out[-300:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_every_safe_command_runs_without_a_traceback():
+    """كل أمر آمن على فولدر فاضي: مفيش Traceback."""
+    h = home()
+    safe = ["status", "health", "doctor", "index", "changes", "find x",
+            "brain status", "brain dir", "auto status", "auto today", "live status",
+            "app list", "do logs", "skills list", "goal list", "roots list",
+            "mem stats", "bench", "vec status", "pack list", "learn status"]
+    try:
+        bad = []
+        for c in safe:
+            code, out = run(c.split(), h, timeout=180)
+            if "Traceback" in out:
+                bad.append((c, out.strip().splitlines()[-1][:120]))
+        check(not bad, "commands crashed: %s" % bad)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+def main():
+    wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
+    passed = failed = 0
+    for fn in RESULTS:
+        if wanted and wanted not in fn.__name__.lower():
+            continue
+        name = fn.__name__
+        try:
+            fn()
+            print("ok    %s" % name)
+            passed += 1
+        except AssertionError as exc:
+            print("FAIL  %s: %s" % (name, exc))
+            failed += 1
+        except Exception:
+            print("ERROR %s\n%s" % (name, traceback.format_exc()))
+            failed += 1
+    print("\n%d passed, %d failed" % (passed, failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
