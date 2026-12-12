@@ -22,6 +22,7 @@ import urllib.request
 from array import array
 
 from ain_core import (
+    open_out,
     VERSION,
     HOME,
     READONLY_NOTE,
@@ -291,7 +292,7 @@ def cmd_vec_index(args):
     written = 0
     tmp = chunks_path() + ".tmp"
     try:
-        with Engine() as engine, open(tmp, "w", encoding="utf-8") as out:
+        with Engine() as engine, open_out(tmp, "w", encoding="utf-8") as out:
             batch, pending = [], []
 
             def flush():
