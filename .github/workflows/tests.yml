@@ -1,0 +1,26 @@
+name: tests
+
+# الاختبارات بتشتغل على ويندوز ولينكس، على كل تعديل.
+# اللي بيعدّي هنا هو اللي نقدر نقول عليه «اتجرّب»، مش اللي اتجرب على جهاز محمد.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: ain version
+        run: python ain.py --version
+      - name: regression tests
+        run: python tests/run_tests.py
