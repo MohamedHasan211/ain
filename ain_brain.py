@@ -650,6 +650,20 @@ def run_model(binary, model_path, question, passages, max_tokens=160, ctx=1536):
     return {"text": answer, "secs": took, "tok_s": tok_s, "rss_mb": rss_mb}
 
 
+def generate(prompt, max_tokens=700, ctx=2048, system=None):
+    """توليد نص حر من الموديل — من غير قاعدة «جاوب من المقاطع بس».
+
+    بيستخدم نفس مسار run_model اللي بيتكلم مع llama.cpp ويتعامل مع مخرجاته،
+    بس من غير مقاطع ومن غير system prompt الإجابة.
+    """
+    data = info()
+    if not data:
+        return {"error": "model files are missing - run: ain brain setup"}
+    got = run_model(data["runner_path"], data["model_path"], prompt, None,
+                    max_tokens=max_tokens, ctx=ctx)
+    return got
+
+
 def answer(question, passages):
     """يرجّع dict: ok/reason/text/cited/secs/tok_s/rss_mb."""
     data = info()
