@@ -377,7 +377,7 @@ def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
     work = tempfile.mkdtemp(prefix="ain_run_")
     t0 = time.time()
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=work)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=work)
     except subprocess.TimeoutExpired:
         return {"code": 124, "out": "", "err": "خد وقت أطول من %d ثانية" % timeout,
                 "seconds": time.time() - t0, "result": None}
