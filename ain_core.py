@@ -105,6 +105,58 @@ def groups_word(n):
     return "%d مجموعة" % n
 
 
+def chars_word(n):
+    if n < 1024:
+        return "%d حرف" % n
+    return human(n) + " حرف"
+
+
+def pages_word(n):
+    if n == 1:
+        return "صفحة واحدة"
+    if n == 2:
+        return "صفحتين"
+    if n <= 10:
+        return "%d صفحات" % n
+    return "%d صفحة" % n
+
+
+def docs_word(n):
+    if n == 1:
+        return "مستند واحد"
+    if n == 2:
+        return "مستندين"
+    if n <= 10:
+        return "%d مستندات" % n
+    return "%d مستند" % n
+
+
+def banned_word(n):
+    if n == 1:
+        return "صفحة واحدة ممنوعة"
+    if n == 2:
+        return "صفحتين ممنوعتين"
+    if n <= 10:
+        return "%d صفحات ممنوعة" % n
+    return "%d صفحة ممنوعة" % n
+
+
+def failed_word(n):
+    if n == 1:
+        return "صفحة واحدة فشلت"
+    if n == 2:
+        return "صفحتين فشلتا"
+    if n <= 10:
+        return "%d صفحات فشلت" % n
+    return "%d صفحة فشلت" % n
+
+
+def secs_word(value):
+    if value >= 1:
+        return "%.1f ثانية" % value
+    return "%d مللي ثانية" % int(round(value * 1000))
+
+
 def dt(ts):
     try:
         return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
