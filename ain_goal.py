@@ -235,7 +235,7 @@ def run_cmd(args, timeout=900):
     here = os.path.dirname(os.path.abspath(__file__))
     cmd = [sys.executable, os.path.join(here, "ain.py")] + args
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                               env=dict(os.environ))
     except subprocess.TimeoutExpired:
         return 1, "خد وقت أطول من %d ثانية واتوقف" % timeout
