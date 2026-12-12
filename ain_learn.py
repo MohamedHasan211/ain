@@ -92,6 +92,69 @@ def save_state(state):
     write_json(state_path(), state)
 
 
+CUSTOM_PATH = os.path.join(HOME, "memory", "sources.json")
+
+
+def load_custom():
+    data = read_json(CUSTOM_PATH, {}) or {}
+    return data.get("sources", [])
+
+
+def save_custom(items):
+    write_json(CUSTOM_PATH, {"sources": items})
+
+
+def sources_for(subject):
+    """مصادرك انت الأول، وبعدين القايمة اللي جوه الأداة. القايمة ترتيب بداية، مش سور."""
+    mine = [s for s in load_custom() if s.get("subject") == subject]
+    return mine + list(SOURCES.get(subject, []))
+
+
+def cmd_learn_add(args):
+    url = args.url.strip()
+    if not url.startswith("http"):
+        say("لازم يبدأ بـ http أو https: %s" % url)
+        return 2
+    subject = args.subject or "programming"
+    if subject not in SUBJECTS:
+        say("موضوع مش معروف: %s" % subject)
+        say("المواضيع: %s" % "، ".join(SUBJECTS))
+        return 2
+    host = urllib.parse.urlsplit(url).netloc.lower()
+    items = load_custom()
+    for item in items:
+        if item.get("url") == url:
+            say("المصدر ده متسجل خلاص: %s" % url)
+            return 0
+    item = {"url": url, "name": args.name or host, "subject": subject,
+            "license": "انت اللي اخترته", "covers": "من عندك",
+            "depth": args.depth, "added": time.strftime("%Y-%m-%d %H:%M:%S")}
+    items.append(item)
+    save_custom(items)
+    say("اتضاف: %s (%s) في %s" % (item["name"], url, SUBJECT_AR.get(subject, subject)))
+    say("  هيبقى أول مصدر في الموضوع ده، قبل القايمة الأصلية.")
+    say("  وأول قراءة: ain learn %s" % subject)
+    say("  ملاحظة: robots.txt بيتحكم زي أي موقع تاني، ولو الموقع رافض مش هيتقري.")
+    say(READONLY_NOTE)
+    return 0
+
+
+def cmd_learn_sources(args):
+    say("عين: المصادر")
+    for subject in SUBJECTS:
+        mine = [s for s in load_custom() if s.get("subject") == subject]
+        say("")
+        say("  %s (%s):" % (subject, SUBJECT_AR.get(subject, subject)))
+        for src in mine:
+            say("    * %s — %s   (بتاعك)" % (src["name"], src["url"]))
+        for src in SOURCES.get(subject, []):
+            say("    - %s — %s" % (src["name"], src["url"]))
+    say("")
+    say("  زوّد مصدر بتاعك: ain learn add https://example.com --subject programming")
+    say(READONLY_NOTE)
+    return 0
+
+
 def cmd_learn(args):
     import ain_mem
 
@@ -111,7 +174,7 @@ def cmd_learn(args):
     for subject in subjects:
         say("")
         say("=== %s (%s) ===" % (subject, SUBJECT_AR.get(subject, subject)))
-        for source in SOURCES[subject]:
+        for source in sources_for(subject):
             host = urllib.parse.urlsplit(source["url"]).netloc.lower()
             if only and not any(host.endswith(o) or o in host for o in only):
                 continue
@@ -210,3 +273,14 @@ def add_subcommands(sub):
     p.add_argument("--seconds", type=int, default=0, help="أقصى وقت للمصدر الواحد")
     p.add_argument("--only", default=None, help="مصادر بعينها بالنطاق: docs.python.org,doc.rust-lang.org")
     p.set_defaults(func=cmd_learn)
+
+    q = sub.add_parser("source", help="مصادر التعلّم: زوّد مصدر انت اختارته، أو اعرضهم")
+    qsub = q.add_subparsers(dest="action")
+    a = qsub.add_parser("add", help="زوّد مصدر لموضوع")
+    a.add_argument("url")
+    a.add_argument("--subject", default="programming")
+    a.add_argument("--name", default=None)
+    a.add_argument("--depth", type=int, default=2)
+    a.set_defaults(func=cmd_learn_add)
+    b = qsub.add_parser("list", help="اعرض كل المصادر")
+    b.set_defaults(func=cmd_learn_sources)
