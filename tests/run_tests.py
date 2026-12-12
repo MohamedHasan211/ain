@@ -721,8 +721,15 @@ def test_delete_exit_code_tells_the_truth():
     try:
         code, out = run(["do", "delete", h], h)
         check(code != 0, "a refused delete still exited 0")
+        check("not deleting ain's data folder" in out,
+              "the refusal was not the specific clean one: %s" % out[-300:])
+        check("unexpected error" not in out.lower(),
+              "the refusal path crashed instead of refusing: %s" % out[-300:])
         code, out = run(["do", "delete", os.path.join(h, "nothing-here")], h)
         check(code != 0, "deleting something that is not there exited 0")
+        check("not there" in out, "the missing path was not named: %s" % out[-300:])
+        check("unexpected error" not in out.lower(),
+              "the missing-path path crashed instead of reporting: %s" % out[-300:])
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
