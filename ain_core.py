@@ -14,6 +14,35 @@ from datetime import datetime
 
 VERSION = "1.9.1"
 
+
+def _safe_stdout():
+    """شاشة ويندوز بكود بيدج مش UTF-8 (cp1252) بترمي UnicodeEncodeError على العربي.
+
+    ده كان بيوقّع الأداة نفسها وهي بتطبع رسالة عربي. بنحوّل الإخراج لـUTF-8
+    بدل ما نقع، وبنستبدل اللي مايتطبعش بدل ما نرمي استثناء.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+_safe_stdout()
+
+
+def _write(text):
+    """طبع آمن: لو الترميز مايقبلش الحرف، بنستبدله بدل ما الأداة تقع."""
+    try:
+        sys.stdout.write(text + "\n")
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "ascii"
+        sys.stdout.write((text + "\n").encode(enc, "replace").decode(enc, "replace"))
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+
 HOME = os.environ.get("AIN_HOME") or os.path.join(os.path.expanduser("~"), ".ain")
 CONFIG_PATH = os.path.join(HOME, "config.json")
 INDEX_PATH = os.path.join(HOME, "index.json")
@@ -273,15 +302,12 @@ def say(line=""):
                 _MISSES["count"] += 1
                 if len(_MISSES["samples"]) < 5:
                     _MISSES["samples"].append(line.strip()[:60])
-                print("[ar] " + line)
-                sys.stdout.flush()
+                _write("[ar] " + line)
                 return
-            print(english)
-            sys.stdout.flush()
+            _write(english)
             return
         return
-    print(line)
-    sys.stdout.flush()
+    _write(line)
 
 
 def say2(ar, en):
