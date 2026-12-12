@@ -1,0 +1,910 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""عين: الذاكرة. بيقرا صفحات وملفات، بيحفظ نصها في فولدر البيانات، وبيبحث فيه.
+
+قراءة بس: ما بيعدلش ولا بيمسح أي حاجة بره فولدر بياناته.
+"""
+
+import hashlib
+import html.parser
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+import zlib
+
+from ain_core import (
+    HOME, READONLY_NOTE, say, human, files_word, dirs_word, dt, ago, elapsed_word,
+    guard_write, write_json, read_json, norm_ar,
+)
+
+MEM_DIR = os.path.join(HOME, "memory")
+PAGES_DIR = os.path.join(MEM_DIR, "pages")
+INDEX_PATH = os.path.join(MEM_DIR, "index.jsonl")
+QUEUE_PATH = os.path.join(MEM_DIR, "queue.json")
+
+UA = "ain/1.1 (personal reading tool; +https://github.com/MohamedHasan211/ain)"
+DEFAULT_PAGES = 50
+DEFAULT_DEPTH = 2
+DEFAULT_DELAY = 1.0
+MAX_BYTES = 5 * 1024 * 1024
+TIMEOUT = 20
+HEADER_LINES = 4
+
+TEXT_EXT = {".txt", ".md", ".markdown", ".rst", ".log", ".csv", ".tsv", ".json", ".text",
+            ".org", ".yaml", ".yml", ".ini", ".cfg", ".conf", ".py", ".js", ".html", ".htm",
+            ".css", ".xml"}
+SUB_EXT = {".srt", ".vtt", ".ass", ".ssa", ".sub"}
+DOC_EXT = {".docx", ".pdf"}
+SUPPORTED_EXT = TEXT_EXT | SUB_EXT | DOC_EXT
+
+
+def chars_word(n):
+    if n < 1024:
+        return "%d حرف" % n
+    return human(n) + " حرف"
+
+
+def pages_word(n):
+    if n == 1:
+        return "صفحة واحدة"
+    if n == 2:
+        return "صفحتين"
+    if n <= 10:
+        return "%d صفحات" % n
+    return "%d صفحة" % n
+
+
+def docs_word(n):
+    if n == 1:
+        return "مستند واحد"
+    if n == 2:
+        return "مستندين"
+    if n <= 10:
+        return "%d مستندات" % n
+    return "%d مستند" % n
+
+
+def banned_word(n):
+    if n == 1:
+        return "صفحة واحدة ممنوعة"
+    if n == 2:
+        return "صفحتين ممنوعتين"
+    if n <= 10:
+        return "%d صفحات ممنوعة" % n
+    return "%d صفحة ممنوعة" % n
+
+
+def failed_word(n):
+    if n == 1:
+        return "صفحة واحدة فشلت"
+    if n == 2:
+        return "صفحتين فشلتا"
+    if n <= 10:
+        return "%d صفحات فشلت" % n
+    return "%d صفحة فشلت" % n
+
+
+def secs_word(value):
+    if value >= 1:
+        return "%.1f ثانية" % value
+    return "%d مللي ثانية" % int(round(value * 1000))
+
+
+# ------------------------------------------------------------------ storage
+def doc_id(source):
+    return hashlib.sha1(source.encode("utf-8")).hexdigest()[:16]
+
+
+def doc_path(ident):
+    return os.path.join(PAGES_DIR, ident + ".txt")
+
+
+def save_doc(kind, source, title, text, extra=None):
+    os.makedirs(PAGES_DIR, exist_ok=True)
+    ident = doc_id(source)
+    path = doc_path(ident)
+    header = "URL: %s\nTITLE: %s\nFETCHED: %s\n---\n" % (
+        source if kind == "page" else "FILE: " + source,
+        (title or "").replace("\n", " ").strip()[:300],
+        time.strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    body = header + text
+    guard_write(path)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(body)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    entry = {
+        "id": ident,
+        "kind": kind,
+        "source": source,
+        "title": (title or "").replace("\n", " ").strip()[:300],
+        "at": time.time(),
+        "at_text": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "chars": len(text),
+        "lines": text.count("\n") + 1,
+        "file": os.path.relpath(path, HOME),
+    }
+    if extra:
+        entry.update(extra)
+    append_index(entry)
+    return entry
+
+
+def append_index(entry):
+    guard_write(INDEX_PATH)
+    os.makedirs(MEM_DIR, exist_ok=True)
+    with open(INDEX_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def load_index():
+    """يقرا الفهرس. لو المستند اتسجل أكتر من مرة، الأخير هو اللي بيتحسب."""
+    entries = {}
+    if not os.path.exists(INDEX_PATH):
+        return []
+    with open(INDEX_PATH, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            entries[entry.get("id", "")] = entry
+    return list(entries.values())
+
+
+def compact_index():
+    """لو الفهرس اتخن بالسطور المتكررة، يتلم تاني مرة واحدة في آخر الجولة."""
+    try:
+        with open(INDEX_PATH, "r", encoding="utf-8", errors="replace") as f:
+            lines = [line for line in f.read().splitlines() if line.strip()]
+    except OSError:
+        return
+    parsed = []
+    for line in lines:
+        try:
+            parsed.append(json.loads(line))
+        except ValueError:
+            continue
+    uniq = {}
+    for entry in parsed:
+        uniq[entry.get("id", "")] = entry
+    if len(parsed) <= len(uniq) + 20:
+        return
+    guard_write(INDEX_PATH)
+    tmp = INDEX_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for entry in uniq.values():
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, INDEX_PATH)
+
+
+def read_doc_text(entry):
+    path = os.path.join(HOME, entry["file"])
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def memory_stats():
+    docs = load_index()
+    chars = sum(d.get("chars", 0) for d in docs)
+    pages = sum(1 for d in docs if d.get("kind") == "page")
+    files = len(docs) - pages
+    size = 0
+    for name in ("index.jsonl", "queue.json"):
+        try:
+            size += os.path.getsize(os.path.join(MEM_DIR, name))
+        except OSError:
+            pass
+    try:
+        for fn in os.listdir(PAGES_DIR):
+            size += os.path.getsize(os.path.join(PAGES_DIR, fn))
+    except OSError:
+        pass
+    return {"docs": len(docs), "pages": pages, "files": files, "chars": chars, "bytes": size}
+
+
+# ------------------------------------------------------------------ robots
+class Robots:
+    def __init__(self, text=""):
+        self.groups = []
+        cur = None
+        for raw in (text or "").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if ":" not in line:
+                continue
+            key, val = line.split(":", 1)
+            key = key.strip().lower()
+            val = val.strip()
+            if key == "user-agent":
+                if cur is None or cur["rules"]:
+                    cur = {"agents": [], "rules": [], "delay": None}
+                    self.groups.append(cur)
+                cur["agents"].append(val.lower())
+            elif key in ("allow", "disallow"):
+                if cur is None:
+                    cur = {"agents": ["*"], "rules": [], "delay": None}
+                    self.groups.append(cur)
+                cur["rules"].append((key == "allow", val))
+            elif key == "crawl-delay" and cur is not None:
+                try:
+                    cur["delay"] = float(val)
+                except ValueError:
+                    pass
+
+    def group(self):
+        mine = [g for g in self.groups
+                if any(a == "ain" or a.startswith("ain/") or a.startswith("ain ") for a in g["agents"])]
+        if mine:
+            merged = {"agents": ["ain"], "rules": [], "delay": None}
+            for g in mine:
+                merged["rules"].extend(g["rules"])
+                if g["delay"] is not None:
+                    merged["delay"] = g["delay"]
+            return merged
+        star = [g for g in self.groups if "*" in g["agents"]]
+        return star[0] if star else None
+
+    def delay(self):
+        g = self.group()
+        return g["delay"] if g and g["delay"] is not None else None
+
+    @staticmethod
+    def _matches(pattern, path):
+        if pattern == "":
+            return False
+        body = re.escape(pattern).replace("\\*", ".*")
+        anchor = pattern.endswith("$")
+        if anchor:
+            body = body[:-2] + "$"
+        return re.match("^" + body + ("" if anchor else ".*"), path) is not None
+
+    def allowed(self, path):
+        g = self.group()
+        if g is None:
+            return True, None
+        best = None
+        for allow, pattern in g["rules"]:
+            if not pattern:
+                continue
+            if self._matches(pattern, path):
+                cand = (len(pattern), allow, pattern)
+                if best is None or cand[0] > best[0] or (cand[0] == best[0] and allow and not best[1]):
+                    best = cand
+        if best is None:
+            return True, None
+        allow, pattern = best[1], best[2]
+        return allow, ("Allow: " if allow else "Disallow: ") + pattern
+
+
+def fetch_robots(scheme, netloc):
+    url = "%s://%s/robots.txt" % (scheme, netloc)
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            data = resp.read(512 * 1024)
+            charset = resp.headers.get_content_charset() or "utf-8"
+            return Robots(data.decode(charset, "replace")), "ok", url
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return Robots(""), "missing", url
+        if exc.code in (401, 403):
+            return Robots("User-agent: *\nDisallow: /\n"), "denied", url
+        return Robots(""), "error:%d" % exc.code, url
+    except Exception as exc:
+        return Robots(""), "error:%s" % exc, url
+
+
+# ------------------------------------------------------------------ fetching
+class PageParser(html.parser.HTMLParser):
+    SKIP_TAGS = {"script", "style", "noscript", "template", "svg", "iframe", "canvas"}
+    CHROME_TAGS = {"nav", "header", "footer", "aside"}
+    BLOCK_TAGS = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section",
+                  "article", "header", "footer", "pre", "blockquote", "td", "th", "dt", "dd",
+                  "figcaption", "main", "aside", "nav", "form", "table", "ul", "ol"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self._in_title = False
+        self._skip = 0
+        self._chrome = 0
+        self.parts = []
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self._in_title = True
+        if tag in self.SKIP_TAGS:
+            self._skip += 1
+        if tag in self.CHROME_TAGS:
+            self._chrome += 1
+        if tag in self.BLOCK_TAGS:
+            self.parts.append("\n")
+        if tag == "a" and not self._chrome:
+            for key, val in attrs:
+                if key == "href" and val:
+                    self.links.append(val)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag in self.BLOCK_TAGS:
+            self.parts.append("\n")
+        if tag == "a":
+            for key, val in attrs:
+                if key == "href" and val:
+                    self.links.append(val)
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        if tag in self.SKIP_TAGS and self._skip:
+            self._skip -= 1
+        if tag in self.CHROME_TAGS and self._chrome:
+            self._chrome -= 1
+        if tag in self.BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+            return
+        if self._skip or self._chrome:
+            return
+        self.parts.append(data)
+
+    def text(self):
+        raw = "".join(self.parts)
+        lines = [re.sub(r"[ \t\u00a0]+", " ", line).strip() for line in raw.split("\n")]
+        out = []
+        blank = False
+        for line in lines:
+            if line and not re.search(r"[^\W\d_]", line, re.UNICODE):
+                continue
+            if line:
+                out.append(line)
+                blank = False
+            elif not blank:
+                out.append("")
+                blank = True
+        return "\n".join(out).strip()
+
+
+def normalize_url(url, base=None):
+    url = (url or "").strip()
+    if not url:
+        return ""
+    if base:
+        url = urllib.parse.urljoin(base, url)
+    parsed = urllib.parse.urlsplit(url)
+    if not parsed.scheme:
+        url = "https://" + url
+        parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        return ""
+    netloc = parsed.netloc.lower()
+    if netloc.startswith("www."):
+        netloc = netloc[4:]
+    path = parsed.path or "/"
+    return urllib.parse.urlunsplit((parsed.scheme, netloc, path, parsed.query, ""))
+
+
+def host_of(url):
+    netloc = urllib.parse.urlsplit(url).netloc.lower()
+    return netloc[4:] if netloc.startswith("www.") else netloc
+
+
+def fetch_page(url):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": UA,
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        "Accept-Language": "ar,en;q=0.8",
+    })
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        ctype = resp.headers.get("Content-Type", "")
+        charset = resp.headers.get_content_charset() or "utf-8"
+        data = resp.read(MAX_BYTES + 1)
+        return resp.status, ctype, charset, data
+
+
+def extract_page(data, charset):
+    try:
+        markup = data.decode(charset, "replace")
+    except LookupError:
+        markup = data.decode("utf-8", "replace")
+    parser = PageParser()
+    try:
+        parser.feed(markup)
+        parser.close()
+    except Exception:
+        pass
+    text = parser.text()
+    if not text:
+        text = re.sub(r"<[^>]+>", " ", markup)
+        text = re.sub(r"[ \t\u00a0]+", " ", text)
+        text = re.sub(r"\n\s*\n+", "\n\n", text).strip()
+    title = re.sub(r"\s+", " ", parser.title).strip()
+    return title, text, parser.links
+
+
+# ------------------------------------------------------------------ extractors
+def read_text_file(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    for enc in ("utf-8-sig", "utf-8", "utf-16", "cp1256", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def subtitle_text(raw):
+    out = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.isdigit() or "-->" in line or line.upper().startswith("WEBVTT"):
+            continue
+        line = re.sub(r"<[^>]+>", "", line)
+        line = re.sub(r"\{\\[^}]*\}", "", line)
+        if line:
+            out.append(line)
+    return "\n".join(out)
+
+
+def docx_text(path):
+    with zipfile.ZipFile(path) as zf:
+        names = [n for n in zf.namelist() if re.match(r"word/(document|footnotes|endnotes)\.xml$", n)]
+        parts = []
+        for name in names:
+            xml = zf.read(name).decode("utf-8", "replace")
+            xml = re.sub(r"</w:p>", "\n", xml)
+            xml = re.sub(r"<w:tab[^>]*/>", "\t", xml)
+            xml = re.sub(r"<w:br[^>]*/>", "\n", xml)
+            xml = re.sub(r"<[^>]+>", "", xml)
+            parts.append(xml)
+    text = "\n".join(parts)
+    text = (text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", '"').replace("&apos;", "'"))
+    lines = [re.sub(r"[ \t\u00a0]+", " ", l).strip() for l in text.split("\n")]
+    return "\n".join(l for l in lines if l)
+
+
+def _pdf_builtin(path):
+    data = open(path, "rb").read()
+    chunks = []
+    for match in re.finditer(rb"stream\r?\n?(.*?)endstream", data, re.S):
+        blob = match.group(1)
+        for attempt in (blob, blob.strip(b"\r\n")):
+            try:
+                chunks.append(zlib.decompress(attempt))
+                break
+            except zlib.error:
+                continue
+        else:
+            chunks.append(blob)
+    out = []
+    for chunk in chunks:
+        if b"BT" not in chunk and b"Tj" not in chunk and b"TJ" not in chunk:
+            continue
+        for tm in re.finditer(rb"\((?:\\.|[^()\\])*\)", chunk):
+            piece = tm.group(0)[1:-1]
+            piece = (piece.replace(b"\\(", b"(").replace(b"\\)", b")")
+                          .replace(b"\\\\", b"\\").replace(b"\\n", b"\n").replace(b"\\r", b""))
+            out.append(piece.decode("latin-1", "replace"))
+        out.append("\n")
+    text = "".join(out)
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
+def pdf_text(path):
+    try:
+        import pypdf  # نوعًا ما
+        reader = pypdf.PdfReader(path)
+        pages = []
+        for page in reader.pages:
+            try:
+                pages.append(page.extract_text() or "")
+            except Exception:
+                pages.append("")
+        text = "\n\n".join(pages).strip()
+        if text:
+            return text, "pypdf"
+    except Exception:
+        pass
+    try:
+        import PyPDF2  # النسخة القديمة
+        reader = PyPDF2.PdfFileReader(open(path, "rb"))
+        pages = []
+        for i in range(reader.numPages):
+            try:
+                pages.append(reader.getPage(i).extractText() or "")
+            except Exception:
+                pages.append("")
+        text = "\n\n".join(pages).strip()
+        if text:
+            return text, "PyPDF2"
+    except Exception:
+        pass
+    return _pdf_builtin(path), "المستخرج المدمج"
+
+
+def extract_file(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        text, method = pdf_text(path)
+        return text, method
+    if ext == ".docx":
+        return docx_text(path), "docx"
+    raw = read_text_file(path)
+    if ext in SUB_EXT:
+        return subtitle_text(raw), "subtitle"
+    if ext in (".html", ".htm"):
+        title, text, _ = extract_page(raw.encode("utf-8", "replace"), "utf-8")
+        return text, "html"
+    return raw, "text"
+
+
+# ------------------------------------------------------------------ read
+def load_queue():
+    return read_json(QUEUE_PATH)
+
+
+def save_queue(queue):
+    queue["updated"] = time.time()
+    write_json(QUEUE_PATH, queue)
+
+
+def cmd_read(args):
+    seed = normalize_url(args.url)
+    if not seed:
+        say("الرابط مش مفهوم: %s — لازم يبدأ بـ http أو https." % args.url)
+        return 2
+    host = host_of(seed)
+    parsed = urllib.parse.urlsplit(seed)
+
+    robots, rstatus, robots_url = fetch_robots(parsed.scheme, parsed.netloc)
+    if rstatus == "missing":
+        say("robots.txt: مفيش، فمفيش قواعد تمنع.")
+    elif rstatus == "ok":
+        say("robots.txt: اتقرا من %s." % robots_url)
+    elif rstatus == "denied":
+        say("robots.txt: الموقع رفض يعطيني الملف (%s)، فاعتبرت إن كل حاجة ممنوعة." % robots_url)
+    else:
+        say("مقدرتش أقرا robots.txt (%s). مش هكمّل من غير ما أعرف القواعد." % rstatus)
+        queue["status"] = "stopped"
+        save_queue(queue)
+        return 2
+
+    allowed, rule = robots.allowed(parsed.path or "/")
+    if not allowed:
+        say("")
+        say("الموقع رافض المسار ده في robots.txt، فمش هقراه:")
+        say("  %s" % seed)
+        say("  القاعدة اللي طبقته: %s" % rule)
+        say("مش هلفّ عليها بحجة إني متصفح، ومش هعيد المحاولة.")
+        say("الذاكرة زي ما هي. مفيش حاجة اتقرت، والطابور ماتلمسش.")
+        return 3
+
+    queue = load_queue()
+    if queue and queue.get("host") == host and queue.get("status") == "done" and not args.fresh:
+        say("الموقع ده اتقري قبل كده لآخره: %s محفوظة في الذاكرة." % pages_word(len(queue["done"])))
+        say("مفيش حاجة مستنية في الطابور، فمش هطلب من الموقع حاجة تاني.")
+        say("لو عايز تعيد القراءة من الأول: ain read %s --fresh" % seed)
+        say(READONLY_NOTE)
+        return 0
+    resuming = bool(queue and queue.get("host") == host and queue.get("status") in ("running", "capped")
+                    and not args.fresh)
+    if resuming:
+        say("فيه قراءة ناقصة على نفس الموقع، هكمّل من مكانها.")
+    else:
+        queue = {"seed": seed, "host": host, "status": "running",
+                 "pending": [[seed, 0]], "done": [], "failed": {}, "blocked": [],
+                 "started": time.time(), "pages_total": 0}
+        save_queue(queue)
+
+    done = set(queue["done"])
+    pending = queue["pending"]
+    if seed not in done and all(item[0] != seed for item in pending):
+        pending.insert(0, [seed, 0])
+
+    delay = args.delay if args.delay is not None else DEFAULT_DELAY
+    site_delay = robots.delay()
+    if site_delay is not None:
+        delay = max(delay, min(site_delay, 30.0))
+        say("الموقع طالب فاصل %s ثانية بين الطلبات، فماشي عليه." % site_delay)
+    budget = max(1, args.pages)
+    depth_limit = max(0, args.depth)
+
+    say("")
+    say("هقرا من %s، على نفس الموقع (%s)، بعمق %d، وبسقف %s في الجولة دي."
+        % (seed, host, depth_limit, pages_word(budget)))
+    say("بين كل صفحة والتانية %s، والاسم اللي بقدّم بيه نفسه: ain/1.1." % secs_word(delay))
+    say("")
+
+    fetched = 0
+    skipped_seen = 0
+    started = time.time()
+    try:
+        while pending:
+            if fetched >= budget:
+                queue["status"] = "capped"
+                save_queue(queue)
+                say("")
+                say("وقفت عند السقف: %s في الجولة دي. ده سقف أنا حاططه، مش الموقع."
+                    % pages_word(budget))
+                say("فاضل %s في الطابور. كمّل بـ: ain read %s --pages %d"
+                    % (pages_word(len(pending)), seed, budget * 2))
+                break
+            url, depth = pending[0]
+            if url in done:
+                pending.pop(0)
+                skipped_seen += 1
+                continue
+            path = urllib.parse.urlsplit(url).path or "/"
+            allowed, rule = robots.allowed(path)
+            if not allowed:
+                pending.pop(0)
+                queue["blocked"].append([url, rule])
+                save_queue(queue)
+                say("  ممنوع بـ robots.txt: %s  (%s)" % (url, rule))
+                continue
+            time.sleep(delay)
+            try:
+                status, ctype, charset, data = fetch_page(url)
+            except urllib.error.HTTPError as exc:
+                pending.pop(0)
+                if exc.code == 403:
+                    queue["failed"][url] = "الموقع رد 403 (مش هعيد المحاولة)"
+                    say("  403: %s — مسجل ومش هعيد." % url)
+                else:
+                    queue["failed"][url] = "HTTP %d" % exc.code
+                    say("  %d: %s" % (exc.code, url))
+                save_queue(queue)
+                continue
+            except Exception as exc:
+                pending.pop(0)
+                queue["failed"][url] = str(exc)[:120]
+                say("  فشل: %s (%s)" % (url, str(exc)[:80]))
+                save_queue(queue)
+                continue
+            pending.pop(0)
+            if "html" not in ctype.lower() and "text/" not in ctype.lower():
+                queue["failed"][url] = "مش نص (%s)" % (ctype.split(";")[0] or "نوع مش معروف")
+                say("  اتخطى (مش نص): %s" % url)
+                save_queue(queue)
+                continue
+            title, text, links = extract_page(data, charset)
+            entry = save_doc("page", url, title, text, extra={"host": host})
+            done.add(url)
+            queue["done"].append(url)
+            queue["pages_total"] = queue.get("pages_total", 0) + 1
+            fetched += 1
+            say("  [%d/%d] %s  (%s)" % (fetched, budget, url, human(len(text.encode("utf-8")))))
+            if depth < depth_limit:
+                for href in links:
+                    nxt = normalize_url(href, base=url)
+                    if not nxt or host_of(nxt) != host:
+                        continue
+                    if nxt in done or any(item[0] == nxt for item in pending):
+                        continue
+                    pending.append([nxt, depth + 1])
+            save_queue(queue)
+        else:
+            queue["status"] = "done"
+            save_queue(queue)
+    except KeyboardInterrupt:
+        save_queue(queue)
+        say("")
+        say("وقفت في نص الطريق (Ctrl-C). الحالة محفوظة: %s خلصوا، %s لسه في الطابور."
+            % (pages_word(len(done)), pages_word(len(pending))))
+        say("نفس الأمر هي كمّل من مكانه من غير ما يعيد تحميل اللي خلص.")
+        return 130
+
+    compact_index()
+    took = time.time() - started
+    stats = memory_stats()
+    say("")
+    say("خلصت الجولة في %s: %s اتقروا دلوقت." % (elapsed_word(took), pages_word(fetched)))
+    if fetched:
+        say("  يعني %.2f صفحة في الثانية، والوسط %.2f ثانية للصفحة."
+            % (fetched / took if took else 0, took / fetched))
+    if skipped_seen:
+        say("  %s كانوا متسجلين قبل كده فمش اتعاد تحميلهم." % pages_word(skipped_seen))
+    if queue["blocked"]:
+        say("  %s بـ robots.txt." % banned_word(len(queue["blocked"])))
+    if queue["failed"]:
+        say("  %s (الأسباب محفوظة في %s)." % (failed_word(len(queue["failed"])), QUEUE_PATH))
+    if queue["status"] == "capped":
+        say("  الطابور لسه فيه %s. شغّل نفس الأمر تاني وهيكمل." % pages_word(len(pending)))
+    say("")
+    say("الذاكرة دلوقت: %s، %s." % (docs_word(stats["docs"]), chars_word(stats["chars"])))
+    say(READONLY_NOTE)
+    return 0
+
+
+# ------------------------------------------------------------------ add
+def walk_files(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames
+                       if not d.startswith(".") and d.lower() not in
+                       ("node_modules", "appdata", "windows", "program files", "programdata",
+                        "__pycache__", "$recycle.bin", "system volume information")]
+        for name in filenames:
+            if name.startswith("."):
+                continue
+            yield os.path.join(dirpath, name)
+
+
+def cmd_add(args):
+    docs = load_index()
+    known = {d["source"] for d in docs}
+    targets = []
+    for path in args.paths:
+        full = os.path.abspath(os.path.expanduser(path))
+        if os.path.isdir(full):
+            targets.extend(sorted(walk_files(full)))
+        elif os.path.isfile(full):
+            targets.append(full)
+        else:
+            say("مش لاقي: %s" % full)
+    say("هقرا %s وأحفظ نصهم في الذاكرة. الملفات نفسها مش هتتلمس." % files_word(len(targets)))
+    added = skipped_type = skipped_known = 0
+    failed = []
+    started = time.time()
+    for path in targets:
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in SUPPORTED_EXT:
+            skipped_type += 1
+            continue
+        if path in known:
+            skipped_known += 1
+            continue
+        try:
+            text, method = extract_file(path)
+        except Exception as exc:
+            failed.append((path, str(exc)[:100]))
+            continue
+        text = (text or "").strip()
+        if not text:
+            failed.append((path, "مفيش نص مقروء جواه"))
+            continue
+        save_doc("file", path, os.path.basename(path), text, extra={"ext": ext, "method": method})
+        known.add(path)
+        added += 1
+        if added <= 50:
+            say("  %s  (%s)" % (os.path.basename(path), human(len(text.encode("utf-8")))))
+    compact_index()
+    took = time.time() - started
+    say("")
+    say("خلصت في %s: %s اتضافوا." % (elapsed_word(took), files_word(added)))
+    if skipped_known:
+        say("  %s كانوا في الذاكرة قبل كده." % files_word(skipped_known))
+    if skipped_type:
+        say("  %s نوعهم مش مدعوم (النص، markdown، PDF، DOCX، والترجمات بس)." % files_word(skipped_type))
+    if failed:
+        say("  %s مقدرتش أطلع منهم نص:" % files_word(len(failed)))
+        for path, reason in failed[:10]:
+            say("    - %s  (%s)" % (path, reason))
+        if len(failed) > 10:
+            say("    و%s غيرهم." % files_word(len(failed) - 10))
+    stats = memory_stats()
+    say("")
+    say("الذاكرة دلوقت: %s (%d صفحات، %d ملفات)، %s."
+        % (docs_word(stats["docs"]), stats["pages"], stats["files"], chars_word(stats["chars"])))
+    say(READONLY_NOTE)
+    return 0
+
+
+# ------------------------------------------------------------------ ask
+def cmd_ask(args):
+    shown = [w for w in args.words if w.strip()]
+    words = [norm_ar(w) for w in shown]
+    words = [w for w in words if w]
+    if not words:
+        say("اكتب كلمة على الأقل: ain ask عقد الإيجار")
+        return 2
+    docs = load_index()
+    if not docs:
+        say("الذاكرة فاضية. اقرا صفحة أو ضيف ملف الأول: ain read <url> / ain add <path>")
+        return 2
+    say("ده بحث في النص اللي عندي، مش إجابة. مفيش موديل هنا بيقرا ويرد.")
+    say("بدوّر على: %s في %s." % (" + ".join(shown), docs_word(len(docs))))
+    say("")
+    hits = []
+    scanned_chars = 0
+    missing = 0
+    for entry in docs:
+        text = read_doc_text(entry)
+        if text is None:
+            missing += 1
+            continue
+        scanned_chars += len(text)
+        lines = text.split("\n")
+        body = lines[HEADER_LINES:]
+        norms = [norm_ar(line) for line in body]
+        matched = []
+        for idx, norm in enumerate(norms):
+            if all(w in norm for w in words):
+                matched.append(idx)
+        if not matched:
+            continue
+        groups = []
+        for idx in matched:
+            if groups and idx - groups[-1][-1] <= 2:
+                groups[-1].append(idx)
+            else:
+                groups.append([idx])
+        for group in groups:
+            start = max(0, group[0] - 1)
+            end = min(len(body), group[-1] + 2)
+            passage = "\n".join(line for line in body[start:end] if line.strip())
+            score = len(group) * 10 + sum(norm_ar(passage).count(w) for w in words)
+            hits.append({"entry": entry, "line": start + 1, "passage": passage[:700], "score": score})
+    hits.sort(key=lambda h: -h["score"])
+    say("لقيت %d مقطع في %s. النص اللي اتقرا: %s."
+        % (len(hits), docs_word(len(docs)), chars_word(scanned_chars)))
+    if missing:
+        say("  (%s مستند مفقود من الفولدر، اتخطى.)" % files_word(missing))
+    if not hits:
+        say("")
+        say("مفيش أي مقطع فيه كل الكلمات دي مع بعض. جرّب كلمة أقل أو كلمة تانية.")
+        say(READONLY_NOTE)
+        return 0
+    for hit in hits[: args.limit]:
+        entry = hit["entry"]
+        say("")
+        if entry["kind"] == "page":
+            say("  %s" % entry["source"])
+            if entry.get("title"):
+                say("  العنوان: %s" % entry["title"])
+        else:
+            say("  %s" % entry["source"])
+            if entry.get("title"):
+                say("  الملف: %s" % entry["title"])
+        say("  السطر %d من نص المستند، اتجمع %s" % (hit["line"], ago(entry["at"])))
+        for line in hit["passage"].split("\n"):
+            say("    | %s" % line[:300])
+    if len(hits) > args.limit:
+        say("")
+        say("  و%d مقطع غيرهم (استخدم --limit)." % (len(hits) - args.limit))
+    say("")
+    say(READONLY_NOTE)
+    return 0
+
+
+# ------------------------------------------------------------------ cli
+def add_subcommands(sub):
+    p = sub.add_parser("read", help="يقرا موقع ويحفظ نص صفحاته في الذاكرة")
+    p.add_argument("url")
+    p.add_argument("--pages", type=int, default=DEFAULT_PAGES, help="سقف صفحات الجولة (افتراضي 50)")
+    p.add_argument("--depth", type=int, default=DEFAULT_DEPTH, help="لحد أي عمق يمشي (افتراضي 2)")
+    p.add_argument("--delay", type=float, default=None, help="فاصل بين الطلبات بالثواني (افتراضي 1)")
+    p.add_argument("--fresh", action="store_true", help="يبدأ من الأول بدل ما يكمّل")
+    p.set_defaults(func=cmd_read)
+
+    p = sub.add_parser("add", help="يضيف ملفات أو فولدرات للذاكرة")
+    p.add_argument("paths", nargs="+")
+    p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("ask", help="يبحث في النص اللي اتحفظ ويرجع المقاطع")
+    p.add_argument("words", nargs="+")
+    p.add_argument("--limit", type=int, default=5)
+    p.set_defaults(func=cmd_ask)
