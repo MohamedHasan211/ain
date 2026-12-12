@@ -474,6 +474,14 @@ def test_delete_refuses_a_system_folder():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_names_used_by_the_error_handler_are_imported():
+    """معالج الأخطاء نفسه مايقعش: say2 لازم يكون مستورد في ain.py."""
+    src = open(os.path.join(ROOT, "ain.py"), encoding="utf-8").read()
+    head = src.split("def ", 1)[0]
+    check("say2" in head, "ain.py uses say2 in the error handler without importing it")
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
