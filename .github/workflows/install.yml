@@ -1,0 +1,41 @@
+name: install
+
+# تشغيل الإنستولر الحقيقي على ويندوز، في مكنة مؤقتة.
+# ده أقرب حاجة لجهاز محمد من غير ما نلمس جهازه: نفس السكربت، نفس PowerShell 5.1.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'install.ps1'
+      - '.github/workflows/install.yml'
+
+jobs:
+  install:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: run the installer the way he does
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 2>&1 | Tee-Object -FilePath install.log
+          $code = $LASTEXITCODE
+          Write-Host "installer exit: $code"
+          if ($code -ne 0) { throw "installer exited $code" }
+      - name: the installed copy answers
+        shell: powershell
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'ain'
+          $py = (Get-Command python).Source
+          & $py (Join-Path $dir 'ain.py') --version
+          & $py (Join-Path $dir 'ain.py') doctor
+          & $py (Join-Path $dir 'ain.py') status
+      - name: show the installer log
+        if: always()
+        shell: powershell
+        run: |
+          if (Test-Path install.log) { Get-Content install.log | Select-Object -Last 80 }
