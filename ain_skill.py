@@ -17,7 +17,7 @@ import time
 from datetime import datetime
 
 from ain_core import (
-    open_out,HOME, say, human, read_json, write_json, guard_write,
+    open_out,HOME, say, say2, human, read_json, write_json, guard_write,
                       secs_word, fact)
 
 MAX_ATTEMPTS = 3
@@ -137,6 +137,49 @@ for name, size in rows:
     print("%9.1f ميجا  %s" % (size / 1048576.0, name))
 print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows),
                                   "top": [[n, s] for n, s in rows[:3]]}, ensure_ascii=False))
+''',
+    },
+    {
+        "name": "count_threshold",
+        "words": ["larger than", "bigger than", "اكبر من", "أكبر من", "اكبر من كام", "size",
+                  "mb", "ميجا"],
+        "needs_arg": "فولدر",
+        "code": '''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""عدد الملفات اللي حجمها أكبر من حد معيّن (بالميجا) جوه فولدر."""
+import json, os, sys
+
+root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~")
+try:
+    threshold = float(sys.argv[2]) if len(sys.argv) > 2 else 1.0
+except ValueError:
+    threshold = 1.0
+limit_bytes = threshold * 1024 * 1024
+
+if not os.path.isdir(root):
+    print("AIN_RESULT " + json.dumps({"ok": False, "error": "not a folder: %s" % root},
+                                     ensure_ascii=False))
+    sys.exit(1)
+
+count = 0
+total = 0
+biggest = 0
+for here, dirs, files in os.walk(root):
+    for name in files:
+        full = os.path.join(here, name)
+        try:
+            size = os.path.getsize(full)
+        except OSError:
+            continue
+        total += 1
+        if size >= limit_bytes:
+            count += 1
+            biggest = max(biggest, size)
+print("%d ملف أكبر من %.1f ميجا (من %d ملف)." % (count, threshold, total))
+print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "count": count,
+                                  "files": total, "threshold_mb": threshold,
+                                  "biggest_mb": round(biggest / 1048576.0, 1)},
+                                 ensure_ascii=False))
 ''',
     },
     {
@@ -311,22 +354,31 @@ def fixture(kind, words, build, key):
 
 
 def _fx_count_threshold(tmp):
+    """نسختين بأرقام مختلفة: سكربت بيرجّع رقم ثابت بيفشل في التانية."""
     import os
-    folder = os.path.join(tmp, "countfix")
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "over.bin"), "wb") as fh:
-        fh.write(b"x" * (11 * 1024 * 1024))     # 11 MB - over a 10 MB threshold
-    with open(os.path.join(folder, "under.bin"), "wb") as fh:
-        fh.write(b"y" * 100)                    # 100 bytes - under
-    return [folder], {"count": 1}
+    made = []
+    for tag, over, under, want in (("a", 1, 1, 1), ("b", 2, 2, 2)):
+        folder = os.path.join(tmp, "countfix_" + tag)
+        os.makedirs(folder, exist_ok=True)
+        for i in range(over):
+            with open(os.path.join(folder, "over%d.bin" % i), "wb") as fh:
+                fh.write(b"x" * (11 * 1024 * 1024))
+        for i in range(under):
+            with open(os.path.join(folder, "under%d.bin" % i), "wb") as fh:
+                fh.write(b"y" * 100)
+        made.append(([folder], {"count": want}))
+    return made
 
 
 def _fx_sum_list(tmp):
     import os
-    path = os.path.join(tmp, "numbers.txt")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("1\n2\n3\n4\n5\n")
-    return [path], {"sum": 15}
+    made = []
+    for tag, numbers, want in (("a", [1, 2, 3, 4, 5], 15), ("b", [7, 8, 9], 24)):
+        path = os.path.join(tmp, "numbers_%s.txt" % tag)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(str(n) for n in numbers) + "\n")
+        made.append(([path], {"sum": want}))
+    return made
 
 
 fixture("count_threshold", ["larger than", "bigger than", "اكبر من", "أكبر من", "size", "mb", "ميجا"],
@@ -351,24 +403,26 @@ def check_fixture(script, shape):
     """
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
-        args, expected = shape["build"](tmp)
-        run = run_script(script, args, timeout=120)
-        result = run.get("result") or {}
-        if not result.get("ok"):
-            return False, "the script failed on my own test folder: %s" % (
-                result.get("error") or run.get("err", "")[-120:] or "no result")
-        got = {}
-        for key, want in expected.items():
-            value = result.get(key)
-            if value is None:
-                for alt in ("count", "total", "sum", "n", "files", "result"):
-                    if alt in result:
-                        value = result[alt]
-                        break
-            got[key] = value
-            if value != want:
-                return False, "wrong number: %s=%r, expected %r" % (key, value, want)
-        return True, "checked against my own fixture: %s" % expected
+        made = shape["build"](tmp)
+        variants = made if (made and isinstance(made[0], tuple)) else [made]
+        seen = []
+        for args, expected in variants:
+            run = run_script(script, args, timeout=120)
+            result = run.get("result") or {}
+            if not result.get("ok"):
+                return False, "the script failed on my own test folder: %s" % (
+                    result.get("error") or run.get("err", "")[-120:] or "no result")
+            for key, want in expected.items():
+                value = result.get(key)
+                if value is None:
+                    for alt in ("count", "total", "sum", "n", "files", "result"):
+                        if alt in result:
+                            value = result[alt]
+                            break
+                if value != want:
+                    return False, "wrong number: %s=%r, expected %r" % (key, value, want)
+                seen.append("%s=%s" % (key, value))
+        return True, "checked on %d of my own folders: %s" % (len(variants), ", ".join(seen))
 
 
 def verify(run):
@@ -640,7 +694,12 @@ def cmd_skills(args):
         return 0
     if action == "remove":
         name = args.name
-        folder = skill_dir(name)
+        root = os.path.abspath(skills_root())
+        folder = os.path.abspath(skill_dir(name))
+        # الاسم لازم يفضل جوه فولدر المهارات: ".." أو مسار كامل يطلع بره مايتقبلش.
+        if os.path.dirname(folder) != root or os.path.basename(folder) in ("", ".", ".."):
+            say("اسم غلط: «%s». المهارات جوّه %s بس، ومفيش اسم بيطلع بره الفولدر ده." % (name, skills_root()))
+            return 2
         if not os.path.isdir(folder):
             say("مفيش مهارة اسمها «%s»." % name)
             return 2
