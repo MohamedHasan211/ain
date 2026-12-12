@@ -24,7 +24,7 @@ try {
 if (-not $files -or $files.Count -lt 8) {
     Write-Host "  قايمة الملفات من GitHub مش راجعة، بمشي بقايمة محفوظة." -ForegroundColor Yellow
     $files = @(
-        'ain.py', 'ain_core.py', 'ain_mem.py', 'ain_fetch.py', 'ain_brain.py', 'ain_pack.py',
+        'ain.py', 'ain_core.py', 'ain_io.py', 'ain_mem.py', 'ain_fetch.py', 'ain_brain.py', 'ain_pack.py',
         'ain_learn.py', 'ain_do.py', 'ain_walk.py', 'ain_vec.py', 'ain_auto.py', 'ain_live.py',
         'ain_goal.py', 'ain_health.py', 'ain_apps.py', 'ain_ui.py', 'ain_resolve.py',
         'ain_skill.py', 'ain.cmd'
