@@ -300,4 +300,4 @@ fn main() {
     }
     let _ = handle.write_all(b"\n");
     let _ = handle.flush();
-                                  }
+}
