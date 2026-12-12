@@ -264,9 +264,12 @@ def say(line=""):
             except Exception:
                 english = None
             if english is None:
+                # مفيش ترجمة: السطر بيتطبع زي ما هو مع علامة، مش بيختفي.
                 _MISSES["count"] += 1
                 if len(_MISSES["samples"]) < 5:
                     _MISSES["samples"].append(line.strip()[:60])
+                print("[ar] " + line)
+                sys.stdout.flush()
                 return
             print(english)
             sys.stdout.flush()
