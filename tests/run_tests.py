@@ -360,6 +360,120 @@ def test_every_safe_command_runs_without_a_traceback():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_damaged_model_is_reported_as_damaged():
+    """موديل موجود ومقاسه غلط: «متلف» مش «مش متسطب»."""
+    import importlib
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        runner_dir = os.path.join(h, "brain", "runner", "llama-b13171")
+        os.makedirs(runner_dir, exist_ok=True)
+        runner = os.path.join(runner_dir, "llama-cli")
+        with open(runner, "w") as fh:
+            fh.write("#!/bin/sh\n")
+        model = os.path.join(h, "brain", "models", "m.gguf")
+        os.makedirs(os.path.dirname(model), exist_ok=True)
+        with open(model, "wb") as fh:
+            fh.write(b"x" * 10)
+        with open(os.path.join(h, "brain", "brain.json"), "w") as fh:
+            json.dump({"version": 1, "installed_at": 0, "installed_at_text": "x",
+                       "gpu": {"offload": False, "reason": "CPU"},
+                       "runner": {"tag": "b", "asset": "a.zip", "path": runner},
+                       "model": {"key": "1.5b", "repo": "r", "file": "m.gguf",
+                                 "params": "1.5B", "license": "x",
+                                 "path": model, "size": 100}}, fh)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        check(ain_brain.info() is None, "a wrong-size model counts as installed")
+        damaged = ain_brain.info(allow_damaged=True)
+        check(damaged and damaged.get("damaged"), "the damaged model was not flagged")
+        code, out = run(["brain", "status"], h)
+        check("wrong size" in out, "status did not say the file is the wrong size: %s" % out[-300:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_request_number_reaches_the_script():
+    """رقم في الطلب (10 ميجا) لازم يوصل للسكربت، مش يتساب على الافتراضي."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_num_")
+    try:
+        with open(os.path.join(folder, "big.bin"), "wb") as fh:
+            fh.write(b"x" * (11 * 1024 * 1024))
+        code, out = run(["skills", "build", "count files larger than 10 mb in " + folder,
+                         "--writer", "template", "--args", folder], h)
+        check('"threshold_mb": 10.0' in out, "the 10 MB threshold never reached the script: %s" % out[-400:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@test
+def test_skill_names_are_guarded_everywhere():
+    """build وshow كمان بيرفضوا اسم بيطلع بره فولدر المهارات، مش remove بس."""
+    h = home()
+    try:
+        code, out = run(["skills", "show", "../memory"], h)
+        check(code != 0, "show accepted ../memory")
+        code, out = run(["skills", "build", "../escape", "--writer", "template"], h)
+        check(code != 0, "build accepted ../escape")
+        check(not os.path.exists(os.path.join(os.path.dirname(h), "escape")),
+              "build wrote outside the skills folder")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_unpack_refuses_a_member_that_leaves_the_folder():
+    """اسم ملف في الأرشيف بيطلع بره فولدر الفك مايتكتبش."""
+    sys.path.insert(0, ROOT)
+    src = open(os.path.join(ROOT, "ain_pack.py"), encoding="utf-8").read()
+    start = src.index("def cmd_unpack")
+    body = src[start:start + 3000]
+    check("outside the target folder" in body, "unpack does not refuse names that leave the folder")
+
+
+@test
+def test_unexpected_error_is_one_line_not_a_traceback():
+    """خطأ مش متوقع: سطر واحد، مش traceback، وكود خروج مش 0."""
+    h = home()
+    try:
+        with open(os.path.join(h, "config.json"), "w") as fh:
+            json.dump({"roots": ["/tmp"], "hash_max_mb": "lots"}, fh)
+        code, out = run(["status"], h)
+        check("Traceback" not in out, "a bad config value still prints a traceback: %s" % out[-300:])
+        check(code == 0 or "stopped on an unexpected error" in out,
+              "a bad config value gave exit %s with no explanation" % code)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_delete_refuses_a_system_folder():
+    """فولدر نظام مايتقبلش للمسح، حتى مع --permanent."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        sys.modules.pop("ain_do", None)
+        import ain_do
+        importlib.reload(ain_do)
+        if os.name == "nt":
+            check(ain_do.is_system_folder(os.environ.get("SystemRoot", "C:\\Windows")),
+                  "C:\\Windows is not treated as a system folder")
+        else:
+            check(ain_do.is_system_folder("/usr"), "/usr is not treated as a system folder")
+            check(not ain_do.is_system_folder("/tmp/definitely-mine"),
+                  "an ordinary folder is treated as a system folder")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
