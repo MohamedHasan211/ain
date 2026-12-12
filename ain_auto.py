@@ -496,7 +496,8 @@ def cmd_auto_setup(args):
     if getattr(args, "times", None):
         conf["times"] = [t.strip() for t in args.times.split(",") if t.strip()]
     if getattr(args, "budget", None):
-        conf["pages_budget"] = int(args.budget)
+        # الجولة بتقرا seconds_budget، فالكتابة في pages_budget لوحدها كانت بتضيع.
+        conf["seconds_budget"] = int(args.budget)
     save_conf(conf)
     if os.name != "nt":
         say("عين: الإعدادات اتحفظت (المواعيد: %s، سقف التعلّم: %s صفحة)."
