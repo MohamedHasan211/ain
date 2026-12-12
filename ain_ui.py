@@ -191,7 +191,7 @@ class WindowsBackend:
                 args += ["-" + key.capitalize(), str(val)]
         args += ["-Pid", str(kw.get("pid", 0))]
         try:
-            res = subprocess.run(args, capture_output=True, text=True, timeout=120)
+            res = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         except Exception as exc:
             return {"error": str(exc)[:200]}
         out = (res.stdout or "").strip().splitlines()
