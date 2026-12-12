@@ -55,19 +55,19 @@ try {
 }
 
 if (-not $files -or $files.Count -lt 8) {
-    Write-Host "  قايمة الملفات من GitHub مش راجعة، بمشي بقايمة محفوظة." -ForegroundColor Yellow
-    $files = @(
-        'ain.py', 'ain_core.py', 'ain_io.py', 'ain_mem.py', 'ain_fetch.py', 'ain_brain.py', 'ain_pack.py',
-        'ain_learn.py', 'ain_do.py', 'ain_walk.py', 'ain_vec.py', 'ain_auto.py', 'ain_live.py',
-        'ain_goal.py', 'ain_health.py', 'ain_apps.py', 'ain_ui.py', 'ain_resolve.py',
-        'ain_skill.py', 'ain_win.py', 'ain_help_en.py', 'ain_msg_en.py', 'ain.cmd'
-    )
+    # F27: القايمة المحفوظة كانت نسخة تانية من الحقيقة وبتقدم، فبتنسى ملفات جديدة.
+    # بدلها: بنقول إننا مش قادرين وبنوقف، بدل ما نثبّت نسخة ناقصة.
+    Say-Pair "Could not read the file list from GitHub, so nothing was installed. Check the connection and run the line again." "مقدرتش أقرا قايمة الملفات من GitHub، فمفيش حاجة اتسطبت. اتأكد من الاتصال وشغّل السطر تاني." Red
+    exit 1
 }
 
 Say-Pair "ain: downloading files into $dir (commit $stampLabel)" "عين: بنزّل الملفات في $dir (كوميت $stampLabel)"
 foreach ($f in $files) {
     try {
-        Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $dir $f) -UseBasicParsing -TimeoutSec 60
+        # F29: بننزّل على .tmp وبعدين بننقل: انقطاع في النص مايسيبش ملف .py ناقص.
+        $tmpFile = (Join-Path $dir $f) + '.tmp'
+        Invoke-WebRequest -Uri "$base/$f" -OutFile $tmpFile -UseBasicParsing -TimeoutSec 60
+        Move-Item -Force -Path $tmpFile -Destination (Join-Path $dir $f)
         Say-Pair "  got: $f" "  نزل: $f"
     } catch {
         Say-Pair "  download failed: $f - $($_.Exception.Message)" "  فشل تنزيل: $f — $($_.Exception.Message)" Red
@@ -101,7 +101,8 @@ Say-Pair "  python: $version ($py)" "  بايثون: $version ($py)"
 # ------------------------------------------------------------------ PATH
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if (-not $userPath) { $userPath = '' }
-if ($userPath -notlike "*$dir*") {
+$segments = @($userPath -split ';' | Where-Object { $_ })
+if (-not ($segments | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') })) {
     $newPath = ($userPath.TrimEnd(';') + ';' + $dir).TrimStart(';')
     [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
     Say-Pair "  added to PATH: $dir" "  اتضاف للـ PATH: $dir"
@@ -118,8 +119,16 @@ $failed = @()
 
 function Check-Ain {
     param([string]$Label, [string[]]$Args)
-    $out = & $py $entry @Args 2>&1
-    $code = $LASTEXITCODE
+    # F25: تحت ErrorActionPreference='Stop' أي سطر على stderr من العملية الابنة
+    # بيتحوّل لخطأ قاتل، فالتثبيت كان بيفشل على تحذير. هنا بنخفّضها حوالين النداء.
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $py $entry @Args 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $old
+    }
     if ($code -ne 0) {
         $script:failed += "$Label (كود $code)"
         Say-Pair "  FAILED: $Label" "  فشل: $Label" Red
@@ -198,7 +207,11 @@ try {
 Write-Host ""
 Say-Pair "ain is installed, and the installed copy was checked and runs. Open a NEW window (important, so PATH is re-read) and type:" "عين اتثبت، والنسخة المتسطّبة اتفحصت وبتشتغل. افتح نافذة جديدة (مهم، عشان الـ PATH يتقرا من جديد) واكتب:"
 Write-Host "  ain index" -ForegroundColor Cyan
-Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (الفولدر اللي عايزه يراقبه)' -ForegroundColor Cyan
+if ($AIN_UI_LANG -eq 'ar') {
+    Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (الفولدر اللي عايزه يراقبه)' -ForegroundColor Cyan
+} else {
+    Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (the folder to watch)' -ForegroundColor Cyan
+}
 Say-Pair "  ain auto today     (what it did on its own today)" "  ain auto today     (اللي عمله النهاردة لوحده)" Cyan
 Say-Pair "  ain live setup     (downloads whisper so it can hear speech)" "  ain live setup     (ينزّل whisper عشان يسمع الكلام)" Cyan
 Say-Pair "  ain live day 16:00 (what it was doing at 4pm)" "  ain live day 16:00 (كنت بعمل ايه الساعة ٤)" Cyan
