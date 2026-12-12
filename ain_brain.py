@@ -65,6 +65,12 @@ MODELS = {
         "params": "1.5B", "license": "Apache-2.0",
         "tested": "اتجرب هنا: بيرفض أمين، وبيجاوب بمصدر في الإنجليزي، وبيرفض في العربي أكتر من اللازم.",
     },
+    "coder": {
+        "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+        "file": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+        "params": "1.5B", "license": "Apache-2.0",
+        "tested": "موديل مكتوب للكود: ده اللي كاتب الكود بيستخدمه، والموديل العام بيفضل للإجابة.",
+    },
     "7b": {
         "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
         "file": "qwen2.5-7b-instruct-q3_k_m.gguf",
@@ -519,10 +525,16 @@ def cmd_setup(args):
         "installed_at_text": time.strftime("%Y-%m-%d %H:%M:%S"),
         "runner": {"tag": release.get("tag_name"), "asset": asset["name"],
                    "path": rel_runner, "size": runner_size},
-        "model": {"key": key, "repo": spec["repo"], "file": spec["file"], "params": spec["params"],
-                  "license": spec["license"], "path": rel_model, "size": size},
+        "model": ({"key": key, "repo": spec["repo"], "file": spec["file"],
+                   "params": spec["params"], "license": spec["license"],
+                   "path": rel_model, "size": size} if key != "coder" else _answer_model_record()),
     })
-    if old_model and old_model != rel_model:
+    # موديل الكود بيفضل جنب الموديل العام: ده بيجاوب، وده بيكتب الكود.
+    if key == "coder" and old_model and old_model != rel_model:
+        say("  الموديل العام فضل مكانه (%s): بيجاوب على الأسئلة، وموديل الكود بيكتب."
+            % os.path.basename(old_model))
+    elif old_model and old_model != rel_model and \
+            os.path.basename(old_model) not in [m["file"] for m in MODELS.values()]:
         old_path = os.path.join(HOME, old_model)
         if os.path.exists(old_path):
             try:
@@ -650,17 +662,47 @@ def run_model(binary, model_path, question, passages, max_tokens=160, ctx=1536):
     return {"text": answer, "secs": took, "tok_s": tok_s, "rss_mb": rss_mb}
 
 
-def generate(prompt, max_tokens=700, ctx=2048, system=None):
+def _answer_model_record():
+    """الموديل اللي بيجاوب: العام لو منزّل، وإلا الكود."""
+    old = (read_json(brain_json_path()) or {}).get("model") or {}
+    general = MODELS["1.5b"]["file"]
+    if old.get("file") == general:
+        return old
+    path = os.path.join(brain_dir(), "models", general)
+    if os.path.isfile(path):
+        spec = MODELS["1.5b"]
+        return {"key": "1.5b", "repo": spec["repo"], "file": spec["file"],
+                "params": spec["params"], "license": spec["license"],
+                "path": os.path.relpath(path, HOME), "size": os.path.getsize(path)}
+    return old
+
+
+def model_path_for(key):
+    """مسار موديل معيّن جوه فولدر الموديلات، أو None لو مش منزّل."""
+    spec = MODELS.get(key)
+    if not spec:
+        return None
+    path = os.path.join(brain_dir(), "models", spec["file"])
+    return path if os.path.isfile(path) else None
+
+
+def generate(prompt, max_tokens=700, ctx=2048, system=None, model="coder"):
     """توليد نص حر من الموديل — من غير قاعدة «جاوب من المقاطع بس».
 
-    بيستخدم نفس مسار run_model اللي بيتكلم مع llama.cpp ويتعامل مع مخرجاته،
-    بس من غير مقاطع ومن غير system prompt الإجابة.
+    الكود بيتكتب بموديل الكود (coder)، ولو مش منزّل بيرجع للموديل العام ويقول كده.
     """
     data = info()
     if not data:
         return {"error": "model files are missing - run: ain brain setup"}
-    got = run_model(data["runner_path"], data["model_path"], prompt, None,
+    chosen = model
+    path = model_path_for(model)
+    if not path:
+        chosen = "general"
+        path = data["model_path"]
+    got = run_model(data["runner_path"], path, prompt, None,
                     max_tokens=max_tokens, ctx=ctx)
+    if isinstance(got, dict):
+        got["model"] = chosen
     return got
 
 
