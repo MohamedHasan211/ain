@@ -810,12 +810,18 @@ def cmd_doctor(args):
       "  modules: %d loaded, %d failed (of %d files)" % (ok_count, len(bad), len(files) - 1))
     for name, err in bad:
         say("  FAIL: %s - %s" % (name, err))
+    optional = []
     try:
         import tkinter  # noqa: F401
         t("  النافذة: tkinter موجود.", "  window: tkinter present.")
     except Exception as exc:
-        bad.append(("tkinter (ain win)", "%s: %s" % (type(exc).__name__, exc)))
-        say("  FAIL: tkinter (ain win) - %s: %s" % (type(exc).__name__, exc))
+        # النافذة اختيارية: الأوامر كلها بتشتغل من غيرها. بتتسجل «اختياري مش موجود»،
+        # مش فشل، وإلا نسخة سليمة تبان مكسورة على جهاز مفيهوش tkinter.
+        optional.append(("tkinter (ain win)", "%s: %s" % (type(exc).__name__, exc)))
+        t("  النافذة: مش موجودة (%s). الاختياري ده بس: ain win مش هيشتغل، والباقي تمام."
+          % type(exc).__name__,
+          "  window: not available (%s). Optional only: ain win will not run, everything else is fine."
+          % type(exc).__name__)
     parser_ok = True
     try:
         build_parser()
@@ -829,6 +835,12 @@ def cmd_doctor(args):
           "This copy is incomplete and nothing will run. Re-run the install line; if it repeats, send these lines.")
         return 2
     t("  الأوامر بتتبني تمام.", "  commands build fine.")
+    if optional:
+        for name, err in optional:
+            say("  optional, missing: %s - %s" % (name, err))
+        t("الأساسيات كلها سليمة. النافذة بس هي اللي مش موجودة (اختيارية).",
+          "The core is fine. Only the window is missing, and it is optional.")
+        return 0
     t("كل حاجة سليمة.", "Everything is fine.")
     return 0
 
