@@ -1,0 +1,55 @@
+# عين (ain) - تثبيت بسطر واحد.
+#   irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 | iex
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
+
+$base = 'https://raw.githubusercontent.com/MohamedHasan211/ain/main'
+$dir  = Join-Path $env:LOCALAPPDATA 'ain'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+Write-Host "عين: بنزّل الملفات في $dir"
+foreach ($f in @('ain.py', 'ain.cmd')) {
+    Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $dir $f) -UseBasicParsing
+    Write-Host "  نزل: $f"
+}
+
+# بايثون موجود؟
+$py = $null
+foreach ($cand in @('py', 'python', 'python3')) {
+    $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+    if ($cmd) { $py = $cmd.Source; break }
+}
+if (-not $py) {
+    Write-Host "مفيش بايثون على الجهاز. نزّله من python.org وعَلّم على Add python to PATH، وبعدها شغّل السطر تاني." -ForegroundColor Yellow
+    exit 1
+}
+$version = & $py -c "import sys; print('%d.%d' % sys.version_info[:2])"
+Write-Host "  بايثون: $version ($py)"
+
+# ضيف الفولدر للـ PATH بتاع المستخدم
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (-not $userPath) { $userPath = '' }
+if ($userPath -notlike "*$dir*") {
+    $newPath = ($userPath.TrimEnd(';') + ';' + $dir).TrimStart(';')
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    Write-Host "  اتضاف للـ PATH: $dir"
+} else {
+    Write-Host "  موجود في الـ PATH أصلاً: $dir"
+}
+$env:Path = $env:Path + ';' + $dir
+
+# تحقق حقيقي: شغّل الأمر من نسخة cmd جديدة
+Write-Host ""
+Write-Host "بنتأكد إن الأمر شغال:"
+& cmd /c "ain --version"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "الأمر مش شغال في الجلسة دي. اقفل النافذة وافتح واحدة جديدة، وبعدها اكتب: ain status" -ForegroundColor Yellow
+    exit 1
+}
+
+Write-Host ""
+Write-Host "عين اتثبت. افتح نافذة جديدة (مهم، عشان الـ PATH يتقرا من جديد) واكتب:"
+Write-Host "  ain index" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "بياناته كلها في: $env:USERPROFILE\.ain  (امسح الفولدر ده وبس، وخلاص)"
+Write-Host "وهو بيقرا بس: مابيمسحش ومابينقلش ومابيعدلش أي ملف."
