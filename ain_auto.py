@@ -20,6 +20,7 @@ import urllib.request
 from datetime import datetime
 
 from ain_core import (
+    open_out,
     VERSION,
     HOME,
     READONLY_NOTE,
@@ -75,7 +76,7 @@ def log(record):
     record.setdefault("t", time.time())
     record.setdefault("at", dt(record["t"]))
     guard_write(LOG_PATH)
-    with open(LOG_PATH, "a", encoding="utf-8") as f:
+    with open_out(LOG_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())
@@ -505,7 +506,7 @@ def cmd_auto_setup(args):
     xml = task_xml(conf)
     path = os.path.join(auto_dir(), "task.xml")
     guard_write(path)
-    with open(path, "w", encoding="utf-16") as f:
+    with open_out(path, "w", encoding="utf-16") as f:
         f.write(xml)
     say("عين: تسجيل الجولة التلقائية")
     say("  المواعيد: %s كل يوم" % "، ".join(conf["times"]))
