@@ -56,11 +56,15 @@ def fetch_http(url, timeout=TIMEOUT, max_bytes=None):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         ctype = resp.headers.get("Content-Type", "")
         charset = resp.headers.get_content_charset() or "utf-8"
-        cap = (max_bytes or 4 * 1024 * 1024) + 1
-        data = resp.read(cap)
+        limit = max_bytes or 4 * 1024 * 1024
+        data = resp.read(limit + 1)
+        # F85: الصفحة الكبيرة كانت بتتقص في صمت. بنقول إنها اتقصّت.
+        truncated = len(data) > limit
+        if truncated:
+            data = data[:limit]
         return {"method": "http", "status": resp.status, "ctype": ctype,
                 "charset": charset, "data": data, "seconds": time.time() - t0,
-                "url": resp.geturl()}
+                "url": resp.geturl(), "truncated": truncated, "limit": limit}
 
 
 # ------------------------------------------------------------------ إيجاد كروم
