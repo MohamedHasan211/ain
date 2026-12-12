@@ -637,6 +637,16 @@ def test_generated_code_that_deletes_is_not_run():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_installer_hardening_stays_in_place():
+    """F25/F27/F28/F29: الإنستولر مايفشلش على تحذير، ومايستعملش قايمة تانية، وينزّل على .tmp."""
+    src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8").read()
+    check("$ErrorActionPreference = 'Continue'" in src, "child stderr can still kill the installer")
+    check("بمشي بقايمة محفوظة" not in src, "the stale fallback file list is back")
+    check("OutFile $tmpFile" in src, "downloads no longer go through a .tmp file")
+    check("-split ';'" in src, "PATH membership is still a wildcard match")
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
