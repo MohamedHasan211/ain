@@ -1,0 +1,18 @@
+[package]
+name = "ain_walk"
+version = "1.0.0"
+edition = "2021"
+description = "ain: fast file walker with the same output as ain index"
+license = "MIT"
+
+[dependencies]
+blake2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
