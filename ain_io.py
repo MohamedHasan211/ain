@@ -82,7 +82,14 @@ def flush(cmd, code, facts=None, save=False, can_arabic=None):
         return None
     long_output = len(lines) > LONG_LINES
     path = write_lines(cmd, lines) if (lines and (out_mode() != "console" or save or long_output)) else None
+    try:
+        from ain_core import out_misses
+        misses = out_misses().get("count", 0)
+    except Exception:
+        misses = 0
     head = "ain %s: exit %s, %d lines" % (cmd or "", code, len(lines))
+    if misses:
+        head += ", %d lines not yet in English" % misses
     if path:
         head += " -> %s" % path
     print(head)
