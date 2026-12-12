@@ -231,11 +231,11 @@ def write_brain(need, passages, error=None, attempt=1):
     import ain_brain
     if not ain_brain.is_installed():
         raise RuntimeError("الموديل المحلي مش متسطّب (ain brain setup)")
-    binary, model_path = ain_brain.find_runner(), ain_brain.brain_json_path()
-    info = read_json(model_path) or {}
-    model_file = info.get("model_path")
+    data = ain_brain.info()
+    binary = (data or {}).get("runner_path")
+    model_file = (data or {}).get("model_path")
     if not binary or not model_file or not os.path.isfile(model_file):
-        raise RuntimeError("ملفات الموديل ناقصة، شغّل: ain brain setup")
+        raise RuntimeError("model files are missing - run: ain brain setup")
     prompt = (
         "اكتب سكربت بايثون واحد بس، من غير أي كلام قبله أو بعده، يحل الحاجة دي:\n%s\n\n"
         "قواعد: بايثون 3 قياسي بس (مكتبات ستاندرد)، يقرا مدخلاته من sys.argv، "
@@ -244,9 +244,14 @@ def write_brain(need, passages, error=None, attempt=1):
         % (need, RESULT_TAG))
     if error:
         prompt += "\n\nالمحاولة اللي فاتت فشلت بالخطأ ده، صلّحه بالظبط:\n%s" % error[:800]
-    text = ain_brain.run_model(binary, model_file, prompt, passages[:3],
-                               max_tokens=900, ctx=2048)
-    return extract_code(text)
+    got = ain_brain.generate(prompt, max_tokens=900, ctx=2048,
+                             system="You write short, correct Python 3 scripts. "
+                                    "Output only the script, no explanation.")
+    if isinstance(got, dict):
+        if got.get("error"):
+            raise RuntimeError(str(got["error"])[:200])
+        got = got.get("text") or ""
+    return extract_code(got)
 
 
 def extract_code(text):
