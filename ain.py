@@ -868,6 +868,14 @@ def build_parser():
 
 def main(argv=None):
     setup_stdout()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # الاتنين دول بيشتغلوا قبل ما الأوامر تتبني، عشان النسخة المكسورة تقدر
+    # تقول إنها مكسورة بدل ما ترمي ModuleNotFoundError من غير تفسير.
+    if argv and argv[0] == "doctor":
+        return cmd_doctor(None)
+    if argv and argv[0] in ("--version", "-v"):
+        say("ain %s" % VERSION)
+        return 0
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
