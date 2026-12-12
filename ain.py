@@ -618,7 +618,7 @@ def cmd_roots(args):
 def build_parser():
     p = argparse.ArgumentParser(
         prog="ain",
-        description="عين — بيقرا اللابتوب ويسجّل اللي فيه. قراءة بس، مفيش مسح ولا نقل.",
+        description="عين — بيقرا اللابتوب ويسجّله، ويقرا اللي إنت بتديهوله، وبيرتّب فولدر لما تطلب. مفيش مسح خالص.",
     )
     p.add_argument("--version", action="version", version="ain " + VERSION)
     sub = p.add_subparsers(dest="cmd")
@@ -659,6 +659,8 @@ def build_parser():
     ain_pack.add_subcommands(sub)
     import ain_learn
     ain_learn.add_subcommands(sub)
+    import ain_do
+    ain_do.add_subcommands(sub)
     pc = sub.add_parser("config", help="أماكن البيانات: list / set")
     pc.add_argument("action", nargs="?", default="list", choices=["list", "set"])
     pc.add_argument("key", nargs="?", default=None)
