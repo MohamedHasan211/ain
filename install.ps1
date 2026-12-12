@@ -3,6 +3,16 @@
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
+# ------------------------------------------------------------------ language
+# الإنستولر بيتكلم إنجليزي زي باقي الأداة. عربي بس لو AIN_LANG=ar.
+$AIN_UI_LANG = $env:AIN_LANG
+function Say-Pair {
+    param([string]$En, [string]$Ar, [string]$Color = '')
+    $text = $En
+    if ($AIN_UI_LANG -eq 'ar') { $text = $Ar }
+    if ($Color) { Write-Host $text -ForegroundColor $Color } else { Write-Host $text }
+}
+
 $base = 'https://raw.githubusercontent.com/MohamedHasan211/ain/main'
 $dir  = Join-Path $env:LOCALAPPDATA 'ain'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -27,19 +37,19 @@ if (-not $files -or $files.Count -lt 8) {
         'ain.py', 'ain_core.py', 'ain_io.py', 'ain_mem.py', 'ain_fetch.py', 'ain_brain.py', 'ain_pack.py',
         'ain_learn.py', 'ain_do.py', 'ain_walk.py', 'ain_vec.py', 'ain_auto.py', 'ain_live.py',
         'ain_goal.py', 'ain_health.py', 'ain_apps.py', 'ain_ui.py', 'ain_resolve.py',
-        'ain_skill.py', 'ain_win.py', 'ain_help_en.py', 'ain.cmd'
+        'ain_skill.py', 'ain_win.py', 'ain_help_en.py', 'ain_msg_en.py', 'ain.cmd'
     )
 }
 
-Write-Host "عين: بنزّل الملفات في $dir"
+Say-Pair "ain: downloading files into $dir" "عين: بنزّل الملفات في $dir"
 foreach ($f in $files) {
     try {
         Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $dir $f) -UseBasicParsing -TimeoutSec 60
-        Write-Host "  نزل: $f"
+        Say-Pair "  got: $f" "  نزل: $f"
     } catch {
-        Write-Host "  فشل تنزيل: $f — $($_.Exception.Message)" -ForegroundColor Red
+        Say-Pair "  download failed: $f - $($_.Exception.Message)" "  فشل تنزيل: $f — $($_.Exception.Message)" Red
         Write-Host ""
-        Write-Host "التثبيت وقف: مفيش ملف ناقص بيسيب أداة شغالة. جرّب السطر تاني." -ForegroundColor Red
+        Say-Pair "Install stopped: a missing file would leave a broken tool. Run the line again." "التثبيت وقف: مفيش ملف ناقص بيسيب أداة شغالة. جرّب السطر تاني." Red
         exit 1
     }
 }
@@ -47,9 +57,9 @@ foreach ($f in $files) {
 # الووكر بالرست (اختياري). لو مش موجود، ain بيمشي بمسار البايثون عادي.
 try {
     Invoke-WebRequest -Uri 'https://github.com/MohamedHasan211/ain/releases/download/walker-latest/ain_walk.exe' -OutFile (Join-Path $dir 'ain_walk.exe') -UseBasicParsing -TimeoutSec 60
-    Write-Host "  نزل: ain_walk.exe (اختياري — ain index --walker، وقارن بـ ain bench)"
+    Say-Pair "  got: ain_walk.exe (optional - ain index --walker, compare with ain bench)" "  نزل: ain_walk.exe (اختياري — ain index --walker، وقارن بـ ain bench)"
 } catch {
-    Write-Host "  ain_walk.exe مش متاح دلوقت. مش مشكلة: ain بيمشي بمسار البايثون." -ForegroundColor Yellow
+    Say-Pair "  ain_walk.exe is not available right now. Not a problem: ain uses the Python walker." "  ain_walk.exe مش متاح دلوقت. مش مشكلة: ain بيمشي بمسار البايثون." Yellow
 }
 
 # ------------------------------------------------------------------ بايثون
@@ -59,11 +69,11 @@ foreach ($cand in @('py', 'python', 'python3')) {
     if ($cmd) { $py = $cmd.Source; break }
 }
 if (-not $py) {
-    Write-Host "مفيش بايثون على الجهاز. نزّله من python.org وعَلّم على Add python to PATH، وبعدها شغّل السطر تاني." -ForegroundColor Yellow
+    Say-Pair "No Python on this machine. Install it from python.org, tick Add python to PATH, then run this line again." "مفيش بايثون على الجهاز. نزّله من python.org وعَلّم على Add python to PATH، وبعدها شغّل السطر تاني." Yellow
     exit 1
 }
 $version = & $py -c "import sys; print('%d.%d' % sys.version_info[:2])"
-Write-Host "  بايثون: $version ($py)"
+Say-Pair "  python: $version ($py)" "  بايثون: $version ($py)"
 
 # ------------------------------------------------------------------ PATH
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -71,9 +81,9 @@ if (-not $userPath) { $userPath = '' }
 if ($userPath -notlike "*$dir*") {
     $newPath = ($userPath.TrimEnd(';') + ';' + $dir).TrimStart(';')
     [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-    Write-Host "  اتضاف للـ PATH: $dir"
+    Say-Pair "  added to PATH: $dir" "  اتضاف للـ PATH: $dir"
 } else {
-    Write-Host "  موجود في الـ PATH أصلاً: $dir"
+    Say-Pair "  already on PATH: $dir" "  موجود في الـ PATH أصلاً: $dir"
 }
 $env:Path = $env:Path + ';' + $dir
 
@@ -89,16 +99,16 @@ function Check-Ain {
     $code = $LASTEXITCODE
     if ($code -ne 0) {
         $script:failed += "$Label (كود $code)"
-        Write-Host "  فشل: $Label" -ForegroundColor Red
+        Say-Pair "  FAILED: $Label" "  فشل: $Label" Red
         foreach ($line in @($out | Select-Object -Last 6)) { Write-Host "    $line" -ForegroundColor DarkGray }
         return $false
     }
-    Write-Host "  تمام: $Label"
+    Say-Pair "  ok: $Label" "  تمام: $Label"
     return $true
 }
 
 Write-Host ""
-Write-Host "بنتأكد إن النسخة المتسطّبة بتشتغل فعلًا:"
+Say-Pair "Checking that the installed copy actually runs:" "بنتأكد إن النسخة المتسطّبة بتشتغل فعلًا:"
 Check-Ain 'ain doctor (كل الوحدات)' @('doctor') | Out-Null
 Check-Ain 'ain --version' @('--version') | Out-Null
 Check-Ain 'ain health' @('health') | Out-Null
@@ -111,35 +121,35 @@ Check-Ain 'ain live stop --help' @('live', 'stop', '--help') | Out-Null
 
 if ($failed.Count -gt 0) {
     Write-Host ""
-    Write-Host "التثبيت مش مكتمل. الحاجات دي مش بتشتغل على النسخة المتسطّبة:" -ForegroundColor Red
+    Say-Pair "Install is NOT complete. These do not run on the installed copy:" "التثبيت مش مكتمل. الحاجات دي مش بتشتغل على النسخة المتسطّبة:" Red
     foreach ($f in $failed) { Write-Host "  - $f" -ForegroundColor Red }
-    Write-Host "مفيش حاجة اتسجلت تشتغل لوحدها. شغّل السطر تاني، ولو كرر ابعت السطور اللي فوق." -ForegroundColor Red
+    Say-Pair "Nothing was registered to run on its own. Run the line again; if it repeats, send the lines above." "مفيش حاجة اتسجلت تشتغل لوحدها. شغّل السطر تاني، ولو كرر ابعت السطور اللي فوق." Red
     exit 1
 }
 
 # ------------------------------------------------------------------ تشغيل من نسخة cmd جديدة
 Write-Host ""
-Write-Host "بنتأكد إن أمر ain نفسه شغال من جلسة جديدة:"
+Say-Pair "Checking that the ain command works from a fresh shell:" "بنتأكد إن أمر ain نفسه شغال من جلسة جديدة:"
 & cmd /c "ain --version"
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "الأمر مش شغال في الجلسة دي. اقفل النافذة وافتح واحدة جديدة، وبعدها اكتب: ain status" -ForegroundColor Yellow
+    Say-Pair "The command does not run in this session. Close the window, open a new one, then type: ain status" "الأمر مش شغال في الجلسة دي. اقفل النافذة وافتح واحدة جديدة، وبعدها اكتب: ain status" Yellow
     exit 1
 }
 
 # الجولة التلقائية: مهمة ويندوز مجدولة ٣ مرات في اليوم، من غير أي باسورد محفوظ.
 Write-Host ""
-Write-Host "بنسجّل الجولة التلقائية (بتشتغل لوحدها ٣ مرات في اليوم):"
+Say-Pair "Registering the automatic round (runs on its own three times a day):" "بنسجّل الجولة التلقائية (بتشتغل لوحدها ٣ مرات في اليوم):"
 & cmd /c "ain auto setup"
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "  التسجيل مش مكتمل. تقدر تجربه بعدين بـ: ain auto setup" -ForegroundColor Yellow
+    Say-Pair "  Not registered. You can do it later with: ain auto setup" "  التسجيل مش مكتمل. تقدر تجربه بعدين بـ: ain auto setup" Yellow
 }
 
 # العملية اللي بتفضل شغالة: تتسجل في Run بتاع المستخدم (من غير صلاحيات ولا باسورد).
 Write-Host ""
-Write-Host "بنسجّل عين إنه يقوم مع الويندوز ويشتغل طول ما الجهاز مفتوح:"
+Say-Pair "Registering ain to start with Windows and stay on while the machine is on:" "بنسجّل عين إنه يقوم مع الويندوز ويشتغل طول ما الجهاز مفتوح:"
 & cmd /c "ain live install"
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "  مش مكتمل. تقدر تجربه بعدين بـ: ain live install" -ForegroundColor Yellow
+    Say-Pair "  Not done. You can do it later with: ain live install" "  مش مكتمل. تقدر تجربه بعدين بـ: ain live install" Yellow
 }
 
 # ------------------------------------------------------------------ shortcut
@@ -155,20 +165,20 @@ try {
     $sc.WindowStyle = 1
     $sc.Description = 'ain - type what you want'
     $sc.Save()
-    Write-Host "  اختصار على الديسكتوب: $lnk  (بيفتح نافذة ain)"
+    Say-Pair "  desktop shortcut: $lnk  (opens the ain window)" "  اختصار على الديسكتوب: $lnk  (بيفتح نافذة ain)"
 } catch {
-    Write-Host "  الاختصار مش اتعمل. تقدر تفتح النافذة بـ: ain win" -ForegroundColor Yellow
+    Say-Pair "  Shortcut not created. You can open the window with: ain win" "  الاختصار مش اتعمل. تقدر تفتح النافذة بـ: ain win" Yellow
 }
 
 Write-Host ""
-Write-Host "عين اتثبت، والنسخة المتسطّبة اتفحصت وبتشتغل. افتح نافذة جديدة (مهم، عشان الـ PATH يتقرا من جديد) واكتب:"
+Say-Pair "ain is installed, and the installed copy was checked and runs. Open a NEW window (important, so PATH is re-read) and type:" "عين اتثبت، والنسخة المتسطّبة اتفحصت وبتشتغل. افتح نافذة جديدة (مهم، عشان الـ PATH يتقرا من جديد) واكتب:"
 Write-Host "  ain index" -ForegroundColor Cyan
 Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (الفولدر اللي عايزه يراقبه)' -ForegroundColor Cyan
-Write-Host "  ain auto today     (اللي عمله النهاردة لوحده)" -ForegroundColor Cyan
-Write-Host "  ain live setup     (ينزّل whisper عشان يسمع الكلام)" -ForegroundColor Cyan
-Write-Host "  ain live day 16:00 (كنت بعمل ايه الساعة ٤)" -ForegroundColor Cyan
-Write-Host "  ain live stop      (يقفله — أمر واحد)"
-Write-Host "  ain auto remove    (لو عايز توقف الجولة التلقائية)"
+Say-Pair "  ain auto today     (what it did on its own today)" "  ain auto today     (اللي عمله النهاردة لوحده)" Cyan
+Say-Pair "  ain live setup     (downloads whisper so it can hear speech)" "  ain live setup     (ينزّل whisper عشان يسمع الكلام)" Cyan
+Say-Pair "  ain live day 16:00 (what it was doing at 4pm)" "  ain live day 16:00 (كنت بعمل ايه الساعة ٤)" Cyan
+Say-Pair "  ain live stop      (stop it - one command)" "  ain live stop      (يقفله — أمر واحد)"
+Say-Pair "  ain auto remove    (if you want to stop the automatic round)" "  ain auto remove    (لو عايز توقف الجولة التلقائية)"
 Write-Host ""
-Write-Host "بياناته كلها في: $env:USERPROFILE\.ain  (امسح الفولدر ده وبس، وخلاص)"
+Say-Pair "All its data is in: $env:USERPROFILE\.ain  (delete that folder and it is gone)" "بياناته كلها في: $env:USERPROFILE\.ain  (امسح الفولدر ده وبس، وخلاص)"
 Write-Host "وهو مابيمسحش أي ملف، ومابيعدلش محتوى أي ملف. الترتيب (ain do organize) بيوقف قبل ما يحرّك أي حاجة إلا لو زوّدت --yes، وكل حركة ليها لوج بترجّعها."
