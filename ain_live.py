@@ -189,14 +189,69 @@ def acquire_lock():
     if handle is None:
         return None
     _HELD["handle"] = handle
+    record = {"pid": os.getpid(), "ain": os.path.abspath(sys.argv[0]),
+              "home": os.path.abspath(HOME), "started": time.time()}
     try:
         handle.seek(0)
         handle.truncate()
-        handle.write(str(os.getpid()))
+        handle.write(json.dumps(record).encode("utf-8"))
         handle.flush()
     except Exception:
         pass
     return handle
+
+
+def read_lock_record():
+    """اللي مكتوب في ملف القفل: pid، أمر عين اللي شغال، فولدر البيانات، وقت البدء."""
+    try:
+        with open(_lock_handle(), "rb") as fh:
+            raw = fh.read().strip()
+        if not raw:
+            return None
+        try:
+            record = json.loads(raw.decode("utf-8", "replace"))
+        except Exception:
+            # نسخة قديمة كانت بتكتب الـpid لوحده
+            return {"pid": int(raw.decode("ascii", "ignore") or 0)}
+        return record if isinstance(record, dict) else None
+    except Exception:
+        return None
+
+
+def _pid_alive(pid):
+    try:
+        if os.name == "nt":
+            res = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace")
+            return str(pid) in (res.stdout or "")
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def lock_owner():
+    """(الـpid, سبب). السبب فاضي لو مالك القفل اتأكد إنه عين، وإلا بيقول ليه لأ."""
+    record = read_lock_record()
+    if not record:
+        return None, "no lock record"
+    pid = record.get("pid")
+    if not pid:
+        return None, "the lock record has no pid"
+    if not _pid_alive(pid):
+        return None, "the recorded process is not running (stale lock)"
+    if os.name != "nt":
+        try:
+            with open("/proc/%d/cmdline" % pid, "rb") as fh:
+                cmdline = fh.read().decode("utf-8", "replace")
+        except Exception:
+            return None, "could not read the recorded process"
+        entry = record.get("ain") or ""
+        if "ain" not in cmdline:
+            return None, "the recorded process is not ain"
+        if entry and os.path.basename(entry) not in cmdline and entry not in cmdline:
+            return None, "the recorded process is a different ain copy"
+    return pid, ""
 
 
 # ------------------------------------------------------------------ window (cheap)
@@ -543,15 +598,19 @@ def cmd_live_stop(args):
     if not is_running():
         say("عين مش شغال أصلاً.")
         return 0
-    pid = None
-    try:
-        with open(PID_PATH, "r", encoding="utf-8") as f:
-            pid = int(f.read().strip())
-    except Exception:
-        pass
-    if pid and not pid_looks_like_ain(pid):
-        say2("  في pid متسجل (%s) بس مش قادر أتأكد إنه عين، فمش هوقّفه." % pid,
-             "  a pid is recorded (%s) but I cannot confirm it is ain, so I will not kill it." % pid)
+    pid, why = lock_owner()
+    if not pid:
+        if "stale" in why:
+            # ملف قفل قديم: بنشيله ونقول كده، مش بنقتل أي حاجة.
+            try:
+                os.remove(_lock_handle())
+            except OSError:
+                pass
+            say2("  القفل كان قديم (%s)، وشيلته. مفيش عملية اتقتلت." % why,
+                 "  the lock was stale (%s) and I removed it. No process was killed." % why)
+            return 0
+        say2("  مش قادر أتأكد إن اللي ماسك القفل ده عين (%s)، فمش هوقّف أي حاجة." % why,
+             "  I cannot confirm that the lock holder is ain (%s), so I will not stop anything." % why)
         say2("  شوف بنفسك: ain live status، أو اقفل العملية من Task Manager.",
              "  check it yourself: ain live status, or close the process from Task Manager.")
         return 2
