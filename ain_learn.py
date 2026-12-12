@@ -124,6 +124,7 @@ def cmd_learn(args):
             fake = type("A", (), {})()
             fake.url = source["url"]
             fake.pages = args.pages
+            fake.seconds = getattr(args, "seconds", 0)
             fake.depth = source.get("depth", 2)
             fake.delay = delay
             fake.fresh = False
@@ -203,7 +204,9 @@ def add_subcommands(sub):
     p.add_argument("action", nargs="?", default=None, choices=[None, "status"],
                    help="status يعرض الحالة")
     p.add_argument("--all", action="store_true", help="كل المواضيع بالترتيب")
-    p.add_argument("--pages", type=int, default=40, help="سقف صفحات لكل مصدر في الجولة")
+    p.add_argument("--pages", type=int, default=0,
+                   help="سقف صفحات لكل مصدر (0 = تنظيم تلقائي حسب رد الموقع)")
     p.add_argument("--delay", type=float, default=None, help="فاصل بين الطلبات")
+    p.add_argument("--seconds", type=int, default=0, help="أقصى وقت للمصدر الواحد")
     p.add_argument("--only", default=None, help="مصادر بعينها بالنطاق: docs.python.org,doc.rust-lang.org")
     p.set_defaults(func=cmd_learn)
