@@ -55,11 +55,24 @@ def goal_dir():
     return GOAL_DIR
 
 
+BUILTIN_GOAL = {"text": "احمي اللابتوب: المساحة والحرارة والبطارية",
+                "priority": 1, "status": "open", "builtin": "health", "steps": 0}
+
+
 def load_all():
     data = read_json(GOALS_PATH, {}) or {}
     data.setdefault("goals", [])
     data.setdefault("paused", False)
     data.setdefault("next_id", 1)
+    if not data["goals"] and not data.get("seeded"):
+        goal = dict(BUILTIN_GOAL)
+        goal["id"] = data["next_id"]
+        goal["created"] = time.time()
+        goal["created_at"] = dt(time.time())
+        data["goals"].append(goal)
+        data["next_id"] += 1
+        data["seeded"] = True
+        save_all(data)
     return data
 
 
@@ -166,7 +179,12 @@ def state():
 
 
 def goal_kind(goal):
+    if goal.get("builtin") == "health":
+        return "health"
     low = norm_ar(goal.get("text", ""))
+    for word in ("صحة", "لابتوب", "بطاريه", "بطارية", "حراره", "حرارة", "مساحه", "مساحة"):
+        if word in low:
+            return "health"
     for word in WATCH_WORDS:
         if word in low:
             return "watch"
@@ -177,6 +195,16 @@ def goal_kind(goal):
 def decide(st, goal):
     """بيرجّع (الخطوة، السبب). السبب بيتكتب في اللوج، عشان تعرف ليه اختار كده."""
     kind = goal_kind(goal)
+    if kind == "health":
+        import ain_health
+        if ain_health.due():
+            return ("health", "وقت قياس جديد لصحة الجهاز (آخر قياس بقاله أكتر من نص ساعة)")
+        rows = ain_health.history()
+        if rows:
+            problems = ain_health.judge(rows[-1], rows[-2] if len(rows) > 1 else None)
+            if problems:
+                return ("health", problems[0]["line"])
+        return ("idle_watch", "الجهاز متقاس من قريب ومفيش مشكلة فيه")
     if st.get("index_age_hours") is None:
         return ("index", "مفيش فهرس لسه، وأي حكم على الملفات محتاج فهرس")
     if st.get("new_files"):
@@ -196,6 +224,7 @@ def decide(st, goal):
 def _step_ar(step):
     return {"index": "أفهرس الملفات", "report": "أعمل تقرير عن الفولدر",
             "learn": "أكمّل التعلّم", "vec_index": "أبني المتجهات",
+            "health": "أقيس صحة الجهاز",
             "idle_watch": "أستنى", "done": "خلصت"}.get(step, step)
 
 
@@ -232,6 +261,10 @@ def act(step, st):
         subject = max(st["subject_pending"], key=lambda k: st["subject_pending"][k])
         code, line = run_cmd(["learn", subject, "--seconds", "90"], timeout=900)
         return {"did": "ain learn %s" % subject, "code": code, "result": line}
+    if step == "health":
+        code, line = run_cmd(["health", "--fix", "--quiet"], timeout=180)
+        return {"did": "ain health --fix", "code": code,
+                "result": line or "مفيش مشكلة دلوقت"}
     if step == "vec_index":
         code, line = run_cmd(["vec", "index"], timeout=1800)
         return {"did": "ain vec index", "code": code, "result": line}
