@@ -13,7 +13,18 @@ function Say-Pair {
     if ($Color) { Write-Host $text -ForegroundColor $Color } else { Write-Host $text }
 }
 
-$base = 'https://raw.githubusercontent.com/MohamedHasan211/ain/main'
+# ------------------------------------------------------------------ cache
+# raw.githubusercontent.com بيخزّن النسخة ٥ دقايق (max-age=300). من غير كده،
+# إعادة التثبيت بعد تعديل بترجّع النسخة القديمة وهي بتقول إنها نجحت.
+# فبنسأل عن رقم آخر كوميت، وبنحطه في كل رابط — فاللي بيتنزّل هو آخر حاجة اتدفعت.
+$stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+try {
+    $head = Invoke-RestMethod -Uri 'https://api.github.com/repos/MohamedHasan211/ain/commits/main' `
+                              -Headers @{ 'User-Agent' = 'ain-installer' } -UseBasicParsing -TimeoutSec 30
+    if ($head.sha) { $stamp = $head.sha.Substring(0, 12) }
+} catch { }
+
+$base = "https://raw.githubusercontent.com/MohamedHasan211/ain/main"
 $dir  = Join-Path $env:LOCALAPPDATA 'ain'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
@@ -22,7 +33,7 @@ New-Item -ItemType Directory -Force -Path $dir | Out-Null
 # السبب: القايمة المكتوبة بإيد بتنسى ملف جديد، والأداة بتبقى مكسورة من أول لحظة.
 $files = @()
 try {
-    $listing = Invoke-RestMethod -Uri 'https://api.github.com/repos/MohamedHasan211/ain/contents?ref=main' `
+    $listing = Invoke-RestMethod -Uri "https://api.github.com/repos/MohamedHasan211/ain/contents?ref=main&v=$stamp" `
                                  -Headers @{ 'User-Agent' = 'ain-installer' } -UseBasicParsing -TimeoutSec 30
     $files = @($listing | Where-Object {
         $_.type -eq 'file' -and ($_.name -like '*.py' -or $_.name -eq 'ain.cmd')
@@ -41,10 +52,10 @@ if (-not $files -or $files.Count -lt 8) {
     )
 }
 
-Say-Pair "ain: downloading files into $dir" "عين: بنزّل الملفات في $dir"
+Say-Pair "ain: downloading files into $dir (version $stamp)" "عين: بنزّل الملفات في $dir ($stamp)"
 foreach ($f in $files) {
     try {
-        Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $dir $f) -UseBasicParsing -TimeoutSec 60
+        Invoke-WebRequest -Uri "$base/$f?v=$stamp" -OutFile (Join-Path $dir $f) -UseBasicParsing -TimeoutSec 60
         Say-Pair "  got: $f" "  نزل: $f"
     } catch {
         Say-Pair "  download failed: $f - $($_.Exception.Message)" "  فشل تنزيل: $f — $($_.Exception.Message)" Red
@@ -111,6 +122,8 @@ Write-Host ""
 Say-Pair "Checking that the installed copy actually runs:" "بنتأكد إن النسخة المتسطّبة بتشتغل فعلًا:"
 Check-Ain 'ain doctor (كل الوحدات)' @('doctor') | Out-Null
 Check-Ain 'ain --version' @('--version') | Out-Null
+$installed = (& $py $entry --version 2>&1) -join ' '
+Say-Pair "  installed: $installed   (repo commit $stamp)" "  اللي اتسطّب: $installed   (كوميت $stamp)"
 Check-Ain 'ain health' @('health') | Out-Null
 Check-Ain 'ain goal list' @('goal', 'list') | Out-Null
 Check-Ain 'ain skills list' @('skills', 'list') | Out-Null
