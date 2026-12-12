@@ -223,7 +223,7 @@ def cmd_index(args):
         say("مفيش أي مسار مظبوط في %s" % CONFIG_PATH)
         say("شغّل: ain roots add \"D:\\\"   أو: ain index \"D:\\\"")
         return 2
-    hash_max = int(cfg.get("hash_max_mb", HASH_DEFAULT_MB)) * 1024 * 1024
+    hash_max = int_safe(cfg.get("hash_max_mb"), HASH_DEFAULT_MB) * 1024 * 1024
 
     say("عين بيفهرس دلوقت. قراءة بس.")
     say("  المسارات: %s" % "، ".join(roots))
@@ -237,8 +237,8 @@ def cmd_index(args):
 
     new_cache = {}
     for path, info in result["files"].items():
-        if info["h"]:
-            new_cache[path] = [info["s"], info["m"], info["h"]]
+        if info.get("h"):
+            new_cache[path] = [info.get("s"), info.get("m"), info.get("h")]
 
     if old_index:
         write_json(PREV_PATH, old_index)
@@ -594,7 +594,13 @@ def cmd_status(args):
         except OSError:
             pass
     say("  حجم بيانات الأداة نفسها: %s" % human(size))
-    say("  حد البصمة: %s" % human(int(cfg.get("hash_max_mb", HASH_DEFAULT_MB)) * 1024 * 1024))
+    say("  حد البصمة: %s" % human(int_safe(cfg.get("hash_max_mb"), HASH_DEFAULT_MB) * 1024 * 1024))
+    try:
+        import ain_io
+        can_ar, why_ar = ain_io.console_can_show_arabic()
+        say("  console can show Arabic: %s (%s)" % ("yes" if can_ar else "no", why_ar))
+    except Exception:
+        pass
     try:
         import ain_walk
         line = ain_walk.status_line()
@@ -661,7 +667,7 @@ def cmd_roots(args):
 
 # ---------------------------------------------------------------- bench
 def cache_from(result):
-    return {path: [info["s"], info["m"], info["h"]]
+    return {path: [info.get("s"), info.get("m"), info.get("h")]
             for path, info in result["files"].items() if info.get("h")}
 
 
@@ -677,7 +683,7 @@ def cmd_bench(args):
         return 2
     import ain_walk
     binary = ain_walk.find_binary()
-    hash_max = int(cfg.get("hash_max_mb", HASH_DEFAULT_MB)) * 1024 * 1024
+    hash_max = int_safe(cfg.get("hash_max_mb"), HASH_DEFAULT_MB) * 1024 * 1024
     say("عين: مقارنة المسارين على نفس الشجرة")
     say("  المسارات: %s" % "، ".join(roots))
     say("  حد البصمة: %s" % human(hash_max))
@@ -900,6 +906,14 @@ def build_parser():
     return p
 
 
+def int_safe(value, default):
+    """إعدادات الملف ممكن تكون اتعدّلت بإيد: قيمة غلط مايوقفش الأداة."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def main(argv=None):
     setup_stdout()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -944,6 +958,12 @@ def main(argv=None):
         say("")
         say("اتوقفت. مفيش حاجة اتغيرت بره فولدر البيانات.")
         code = 130
+    except Exception as exc:
+        # أي خطأ مش متوقع: سطر واحد بالإنجليزي، وكود خروج 1. قبل كده كان بيطلع
+        # traceback، والـfinally كان بيطبع "exit 0" قبله.
+        say2("مشيت على خطأ مش متوقع: %s: %s" % (type(exc).__name__, str(exc)[:200]),
+             "stopped on an unexpected error: %s: %s" % (type(exc).__name__, str(exc)[:200]))
+        code = 1
     except BrokenPipeError:
         try:
             sys.stdout.close()
