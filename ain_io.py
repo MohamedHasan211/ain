@@ -17,7 +17,7 @@ import os
 import sys
 from datetime import datetime
 
-from ain_core import HOME, say, out_lines, out_mode, out_cmd, guard_write
+from ain_core import HOME, say, out_lines, out_mode, out_cmd, guard_write, open_out
 
 LONG_LINES = 30          # أكتر من كده مينفعش يتصب في كونسول
 GOOD_TERMINALS = ("WT_SESSION", "TERM_PROGRAM", "ALACRITTY_WINDOW_ID",
@@ -70,7 +70,7 @@ def write_lines(cmd, lines):
     path = os.path.join(out_dir(), "%s-%s.txt" % (
         (cmd or "ain").replace(" ", "_"), datetime.now().strftime("%Y%m%d-%H%M%S")))
     guard_write(path)
-    with open(path, "w", encoding="utf-8-sig", newline="\r\n") as fh:
+    with open_out(path, "w", encoding="utf-8-sig", newline="\r\n") as fh:
         fh.write("\n".join(lines) + "\n")
     return path
 
