@@ -176,6 +176,13 @@ function t(lang, key, vars) {
   return s;
 }
 
+/* اسم الموديل بلغة الشاشة: القايمة فيها label عربي وlabel_en إنجليزي،
+   والصفوف كانت بتفضل عربية في وضع الإنجليزي. */
+function labelFor(lang, m) {
+  if (!m) return '';
+  return (lang === 'en' && m.label_en) ? m.label_en : (m.label || '');
+}
+
 function missingKeys() {
   const out = [];
   Object.keys(STRINGS.ar).forEach(function (k) { if (STRINGS.en[k] === undefined) out.push('en:' + k); });
@@ -183,4 +190,4 @@ function missingKeys() {
   return out;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { STRINGS: STRINGS, t: t, missingKeys: missingKeys };
+if (typeof module !== 'undefined' && module.exports) module.exports = { STRINGS: STRINGS, t: t, missingKeys: missingKeys, labelFor: labelFor };
