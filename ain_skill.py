@@ -535,6 +535,32 @@ def _guarded_fdopen(fd, mode="r", *a, **k):
 os.fdopen = _guarded_fdopen
 
 
+def _fd_path(fd):
+    """مسار الواصف لو نقدر نقراه (لينكس)، وإلا None."""
+    try:
+        return os.readlink("/proc/self/fd/%d" % fd)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _guard_fd(what, real):
+    def _wrapped(fd, *a, **k):
+        path = _fd_path(fd)
+        if path is None or not _inside(path):
+            raise PermissionError(
+                "عين: مش بغيّر حاجة برّه فولدر شغلها من غير مسار أعرفه / "
+                "ain: a skill may not %s without a path it can check: %s" % (what, fd))
+        return real(fd, *a, **k)
+    return _wrapped
+
+
+# نفس قاعدة utime/chown، بس على واصف مفتوح للقراية: المسار مش في الإيد.
+for _name in ("fchmod", "fchown", "futimes", "futimens"):
+    _real = getattr(os, _name, None)
+    if _real is not None:
+        setattr(os, _name, _guard_fd("change metadata with os." + _name, _real))
+
+
 def _refuse(what):
     def _blocked(*a, **k):
         raise PermissionError(
