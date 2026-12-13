@@ -38,7 +38,8 @@ HELP_EN = {
     "افتح نافذة: اكتب الطلب وشوف الشغل بيحصل": "open a window: type a request and watch the work happen",
     "أماكن البيانات: list / set": "data locations: list / set",
     # --- common flags
-    "لغة الإخراج: ar عربي، en سطور إنجليزي بالأرقام، auto حسب الكونسول": "output language: en (default), ar for Arabic, auto",
+    "لغة الإخراج: ar عربي، en سطور إنجليزي بالأرقام، auto زي الافتراضي (إنجليزي)":
+        "output language: en (default), ar for Arabic, auto (the same as the default)",
     "اكتب مخرجات الأمر في ملف واطبع مساره": "write the command output to a file and print its path",
     "مسارات للفهرسة (افتراضيًا اللي في config.json)": "roots to index (defaults to config.json)",
     "يعرض اللي اسمه فيه الكلمات دي بس": "only entries whose name contains these words",
