@@ -3103,6 +3103,219 @@ def test_config_set_memory_refuses_while_live_is_running():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_pdf_text_refuses_a_big_file_before_it_reaches_pypdf():
+    """pdf_text نفسه بيرفض قبل pypdf: سقف في المسار الحقيقي، مش في الفرع الاحتياطي."""
+    import types
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_pdf_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_mem"):
+            sys.modules.pop(mod, None)
+        import ain_mem
+
+        class Page:
+            def extract_text(self):
+                return "hello from a fake pypdf"
+
+        class Reader:
+            def __init__(self, path):
+                self.pages = [Page()]
+
+        fake = types.ModuleType("pypdf")
+        fake.PdfReader = Reader
+        real_pypdf = sys.modules.get("pypdf")
+        sys.modules["pypdf"] = fake
+        old_cap = ain_mem.MAX_FILE_BYTES
+        ain_mem.MAX_FILE_BYTES = 1024
+        path = os.path.join(work, "big.pdf")
+        with open(path, "wb") as fh:
+            fh.write(b"%PDF-1.4\n" + b"x" * 4096)
+        try:
+            try:
+                text, method = ain_mem.pdf_text(path)
+            except ain_mem.FileTooBig:
+                pass
+            else:
+                raise AssertionError(
+                    "pdf_text read a file over the cap through %s (%d chars)"
+                    % (method, len(text or "")))
+        finally:
+            ain_mem.MAX_FILE_BYTES = old_cap
+            if real_pypdf is None:
+                sys.modules.pop("pypdf", None)
+            else:
+                sys.modules["pypdf"] = real_pypdf
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_legacy_pages_budget_is_shown_as_the_seconds_the_round_uses():
+    """إعداد فيه pages_budget بس: السطر المطبوع بيقول نفس الرقم اللي الجولة بتصرفه."""
+    h = home()
+    try:
+        conf_dir = os.path.join(h, "auto")
+        os.makedirs(conf_dir, exist_ok=True)
+        with open(os.path.join(conf_dir, "config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"times": ["08:30"], "pages_budget": 50}, fh)
+        code, out = run(["--lang", "en", "auto", "status"], h)
+        check(code == 0, "auto status exited %d: %s" % (code, out[-300:]))
+        line = ""
+        for row in out.splitlines():
+            if "learning cap" in row:
+                line = row
+                break
+        check(line, "no learning cap line in the output: %s" % out[-400:])
+        check("50" in line,
+              "the status line reports a different budget than the round uses: %s" % line)
+        check("300" not in line,
+              "the status line still shows the default instead of the saved budget: %s" % line)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_move_refuses_to_delete_the_source_while_live_holds_it():
+    """آخر حاجز: _move_tree نفسها ما تشيلش المصدر وعين ماسك القفل."""
+    if os.name == "nt":
+        return  # القفل على ويندوز msvcrt؛ الحالة دي بتتغطى على لينكس
+    import importlib
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_tree_")
+    helper = None
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain", "ain_mem", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        import ain_brain
+        lock_path = ain_live._lock_handle()
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        holder = ("import fcntl, sys, time\n"
+                  "fh = open(sys.argv[1], 'w')\n"
+                  "fcntl.flock(fh, fcntl.LOCK_EX)\n"
+                  "print('locked', flush=True)\n"
+                  "time.sleep(120)\n")
+        helper = subprocess.Popen([sys.executable, "-c", holder, lock_path],
+                                  stdout=subprocess.PIPE, text=True)
+        helper.stdout.readline()
+        src = os.path.join(work, "oldmem")
+        dst = os.path.join(work, "newmem")
+        os.makedirs(os.path.join(src, "pages"), exist_ok=True)
+        os.makedirs(dst, exist_ok=True)
+        page = os.path.join(src, "pages", "one.txt")
+        with open(page, "w", encoding="utf-8") as fh:
+            fh.write("نص")
+        ok, message = ain_brain._move_tree(src, dst)
+        check(ok is False, "the move went ahead while live held the lock: %r" % (message,))
+        check(os.path.exists(page),
+              "the source tree was deleted while live held the lock")
+    finally:
+        if helper is not None and helper.poll() is None:
+            helper.kill()
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_size_before_a_download_survives_a_server_that_refuses_head():
+    """سيرفر بيرفض HEAD: الحجم بيتقري من طلب مدى بايت واحد قبل التنزيل."""
+    import http.server
+    import threading
+    total = 4321
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(405)
+            self.end_headers()
+
+        def do_GET(self):
+            if self.headers.get("Range"):
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes 0-0/%d" % total)
+                self.send_header("Content-Length", "1")
+                self.end_headers()
+                self.wfile.write(b"x")
+                return
+            body = b"x" * total
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    h = home()
+    try:
+        url = "http://127.0.0.1:%d/big.bin" % server.server_address[1]
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        check(ain_brain.head_size(url) == 0,
+              "the test server answered HEAD, so the fallback is not what is tested")
+        got = ain_brain.remote_size(url)
+        check(got == total,
+              "the size before the download came back %d, not %d" % (got, total))
+    finally:
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_tar_listing_streams_instead_of_seeking():
+    """قايمة tar.gz بتتقري بالبث (r|gz)، والحجم لسه صح."""
+    import tarfile
+    import types
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_tar_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        payload = os.path.join(work, "payload")
+        os.makedirs(payload, exist_ok=True)
+        sizes = 0
+        for name, size in (("a.txt", 11), ("b.txt", 23)):
+            with open(os.path.join(payload, name), "wb") as fh:
+                fh.write(b"y" * size)
+            sizes += size
+        archive = os.path.join(work, "runner.tar.gz")
+        with tarfile.open(archive, "w:gz") as tf:
+            tf.add(payload, arcname=".")
+        real_open = ain_brain.tarfile.open
+        modes = []
+
+        def spy(name=None, mode="r", *args, **kwargs):
+            modes.append(mode)
+            return real_open(name, mode, *args, **kwargs)
+
+        ain_brain.tarfile = types.SimpleNamespace(open=spy)
+        try:
+            got = ain_brain.archive_uncompressed_size(archive)
+        finally:
+            ain_brain.tarfile = tarfile
+        check(got == sizes, "the listing reported %d bytes, not %d" % (got, sizes))
+        check(modes and "|" in modes[0],
+              "the tar is opened with %r, which seeks instead of streaming" % (modes,))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
