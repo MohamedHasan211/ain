@@ -53,6 +53,29 @@ def word_in(word, text):
     return re.search(pattern, text) is not None
 
 
+TOP_SCOPE_WORDS = ("top level", "top-level", "top only", "top-level only", "only here",
+                   "not subfolders", "no subfolders", "without subfolders", "shallow",
+                   "surface level", "المستوى الأول", "غير متداخل",
+                   "من غير الفولدرات الفرعية", "بدون فولدرات فرعية",
+                   "مش الفولدرات الفرعية", "فوق بس")
+ALL_SCOPE_WORDS = ("recursive", "recursively", "including subfolders", "include subfolders",
+                   "all subfolders", "everything under", "every subfolder", "deep",
+                   "بالتداخل", "مع الفولدرات الفرعية", "جوه الفولدرات الفرعية",
+                   "كل حاجة جوه", "بشكل متداخل")
+
+
+def scope_of(need):
+    """نطاق السؤال من كلام المستخدم: "top" للمستوى الأول، "all" للكل، None مش واضح."""
+    low = (need or "").lower()
+    for word in TOP_SCOPE_WORDS:
+        if word_in(word, low):
+            return "top"
+    for word in ALL_SCOPE_WORDS:
+        if word_in(word, low):
+            return "all"
+    return None
+
+
 def safe_skill_name(name):
     """الاسم لازم يفضل جوه فولدر المهارات: ".." أو مسار كامل مايتقبلش.
 
@@ -177,14 +200,14 @@ def _args_root(args):
     return str(args[0]) if args else os.path.expanduser("~")
 
 
-def truth_biggest_folders(args):
+def truth_biggest_folders(args, scope=None):
     root = _args_root(args)
     if not os.path.isdir(root):
-        return []
+        return {}
     try:
         names = sorted(os.listdir(root))
     except OSError:
-        return []
+        return {}
     limit = 5
     if len(args) > 1:
         try:
@@ -192,49 +215,51 @@ def truth_biggest_folders(args):
         except ValueError:
             limit = 5
     subs = [n for n in names if os.path.isdir(os.path.join(root, n))]
-    return [{"folders": min(len(subs), limit)}]
+    return {"folders": min(len(subs), limit)}
 
 
-def truth_count_threshold(args):
+def truth_count_threshold(args, scope=None):
     root = _args_root(args)
     try:
         threshold = float(str(args[1])) if len(args) > 1 else 1.0
     except ValueError:
         threshold = 1.0
     limit = threshold * 1024 * 1024
-    out = []
-    for top_only in (False, True):
-        count = 0
-        for full in _walk_files(root, top_only):
-            try:
-                if os.path.getsize(full) >= limit:
-                    count += 1
-            except OSError:
-                pass
-        out.append({"count": count})
-    return out
+    count = 0
+    for full in _walk_files(root, top_only=(scope == "top")):
+        try:
+            if os.path.getsize(full) >= limit:
+                count += 1
+        except OSError:
+            pass
+    return {"count": count}
 
 
-def truth_count_by_ext(args):
+def truth_count_by_ext(args, scope=None):
     root = _args_root(args)
-    return [{"files": len(_walk_files(root, top_only))} for top_only in (False, True)]
+    return {"files": len(_walk_files(root, top_only=(scope == "top")))}
 
 
-def truth_text_stats(args):
+def truth_text_stats(args, scope=None):
     path = str(args[0]) if args else ""
     if not path or not os.path.isfile(path):
-        return []
-    out = []
-    for cap in (4000000, 200000):
-        try:
-            with open(path, "rb") as fh:
-                raw = fh.read(cap)
-        except OSError:
-            return []
-        data = raw.decode("utf-8", "replace")
-        out.append({"lines": data.count("\n") + 1, "words": len(data.split()),
-                    "chars": len(data)})
-    return out
+        return {}
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return {}
+    # أكبر من الحد اللي السكربت بيقراه: الرقم هيكون عن جزء من الملف، ومش
+    # هنسميه متحقق.
+    if size > 4000000:
+        return {}
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return {}
+    data = raw.decode("utf-8", "replace")
+    return {"lines": data.count("\n") + 1, "words": len(data.split()),
+            "chars": len(data)}
 
 
 RECIPES = [
@@ -249,6 +274,7 @@ RECIPES = [
 """أكبر الفولدرات جوه فولدر إنت بتسميه، وبكام ميجا كل واحد."""
 import json, os, sys
 _EN = (os.environ.get("AIN_SKILL_LANG") or "").lower().startswith("en")
+_TOP = (os.environ.get("AIN_SKILL_SCOPE") or "").lower() == "top"
 
 
 def _say(ar, en):
@@ -306,6 +332,7 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows)
     },
     {
         "name": "count_threshold",
+        "scope_aware": True,
         "truth": truth_count_threshold,
         "words": ["larger than", "bigger than", "اكبر من", "أكبر من", "اكبر من كام", "size",
                   "mb", "ميجا"],
@@ -315,6 +342,7 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows)
 """عدد الملفات اللي حجمها أكبر من حد معيّن (بالميجا) جوه فولدر."""
 import json, os, sys
 _EN = (os.environ.get("AIN_SKILL_LANG") or "").lower().startswith("en")
+_TOP = (os.environ.get("AIN_SKILL_SCOPE") or "").lower() == "top"
 
 
 def _say(ar, en):
@@ -335,7 +363,15 @@ if not os.path.isdir(root):
 count = 0
 total = 0
 biggest = 0
-for here, dirs, files in os.walk(root):
+if _TOP:
+    try:
+        walk = [(root, [], [n for n in os.listdir(root)
+                            if os.path.isfile(os.path.join(root, n))])]
+    except OSError:
+        walk = []
+else:
+    walk = os.walk(root)
+for here, dirs, files in walk:
     for name in files:
         full = os.path.join(here, name)
         try:
@@ -357,6 +393,7 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "count": count,
     },
     {
         "name": "count_by_ext",
+        "scope_aware": True,
         "truth": truth_count_by_ext,
         "words": ["انواع الملفات", "أنواع الملفات", "نوع الملفات", "امتداد", "امتدادات",
                   "extension", "ext", "عدد الملفات", "count files", "كام ملف"],
@@ -366,6 +403,7 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "count": count,
 """عدد الملفات وحجمها لكل امتداد جوه فولدر."""
 import collections, json, os, sys
 _EN = (os.environ.get("AIN_SKILL_LANG") or "").lower().startswith("en")
+_TOP = (os.environ.get("AIN_SKILL_SCOPE") or "").lower() == "top"
 
 
 def _say(ar, en):
@@ -382,7 +420,7 @@ if not os.path.isdir(root):
     print("AIN_RESULT " + json.dumps({"ok": False, "error": "مش فولدر: %s" % root},
                                      ensure_ascii=False))
     sys.exit(1)
-walk = [(root, [], sorted(os.listdir(root)))] if safe else os.walk(root)
+walk = [(root, [], sorted(os.listdir(root)))] if (safe or _TOP) else os.walk(root)
 for here, dirs, files in walk:
     for name in files:
         ext = os.path.splitext(name)[1].lower() or "(بدون امتداد)"
@@ -413,6 +451,7 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "files": total,
 """عدد السطور والكلمات والحروف في ملف نصي."""
 import json, os, sys
 _EN = (os.environ.get("AIN_SKILL_LANG") or "").lower().startswith("en")
+_TOP = (os.environ.get("AIN_SKILL_SCOPE") or "").lower() == "top"
 
 
 def _say(ar, en):
@@ -424,16 +463,29 @@ if not path or not os.path.isfile(path):
     print("AIN_RESULT " + json.dumps({"ok": False, "error": "مفيش ملف في المسار: %s" % path},
                                      ensure_ascii=False))
     sys.exit(1)
+try:
+    size = os.path.getsize(path)
+except OSError:
+    size = 0
+cap = 200000 if safe else 4000000
 with open(path, "rb") as fh:
-    raw = fh.read(200000 if safe else 4000000)
+    raw = fh.read(cap)
+partial = size > len(raw)
 data = raw.decode("utf-8", "replace")
 lines = data.count("\\n") + 1
 words = len(data.split())
 _say("سطور: %d، كلمات: %d، حروف: %d" % (lines, words, len(data)),
      "lines: %d, words: %d, chars: %d" % (lines, words, len(data)))
+if partial:
+    _say("(الملف أكبر من %d بايت، فالأرقام دي عن أول %d بايت بس — مش عن الملف كله)"
+         % (cap, len(raw)),
+         "(the file is bigger than %d bytes, so these numbers cover the first %d bytes only, "
+         "not the whole file)" % (cap, len(raw)))
 print("SELF-TEST: words=%d" % words)
 print("AIN_RESULT " + json.dumps({"ok": True, "path": path, "lines": lines,
-                                  "words": words, "chars": len(data)}, ensure_ascii=False))
+                                  "words": words, "chars": len(data),
+                                  "partial": partial, "read_bytes": len(raw),
+                                  "file_bytes": size}, ensure_ascii=False))
 ''',
     },
 ]
@@ -666,7 +718,17 @@ os.fdopen = _guarded_fdopen
 
 
 def _fd_path(fd):
-    """مسار الواصف لو نقدر نقراه (لينكس)، وإلا None."""
+    """مسار الواصف: اللي فتحناه بنفسنا معروف، والباقي من /proc لو موجود.
+
+    ويندوز ماعندهوش /proc، فالمهارة اللي بتفتح ملف بنفسها (tempfile مثلًا)
+    بتفضل شغالة هناك، والواصفات اللي جاية من برّه بايثون بترفض.
+    """
+    try:
+        known = _FD_PATHS.get(int(fd))
+    except (TypeError, ValueError):
+        known = None
+    if known:
+        return known
     try:
         return os.readlink("/proc/self/fd/%d" % fd)
     except (OSError, TypeError, ValueError):
@@ -729,10 +791,18 @@ _real_os_open = os.open
 _WRITE_BITS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
+_FD_PATHS = {}
+
+
 def _guarded_os_open(path, flags, *a, **k):
     if flags & _WRITE_BITS:
         _check(path, "w")
-    return _real_os_open(path, flags, *a, **k)
+    fd = _real_os_open(path, flags, *a, **k)
+    try:
+        _FD_PATHS[int(fd)] = os.fsdecode(os.fspath(path))
+    except (TypeError, ValueError):
+        pass
+    return fd
 
 
 os.open = _guarded_os_open
@@ -918,7 +988,7 @@ def check_fixture(script, shape):
         return True, "checked on %d of my own folders: %s" % (len(variants), ", ".join(seen))
 
 
-def check_on_your_input(recipe, args, run):
+def check_on_your_input(recipe, args, run, scope=None):
     """قارن أرقام السكربت بحساب الأداة نفسه على نفس المُدخل.
 
     بيرجع ("match" | "mismatch" | "unknown"، التفاصيل).
@@ -927,16 +997,15 @@ def check_on_your_input(recipe, args, run):
     if truth is None:
         return "unknown", ""
     try:
-        wants = truth(list(args or []))
+        want = truth(list(args or []), scope)
     except Exception:
         return "unknown", ""
     result = run.get("result") or {}
-    if not wants or not result:
+    if not want or not result:
         return "unknown", ""
-    for want in wants:
-        if all(k in result and same_value(result[k], v) for k, v in want.items()):
-            return "match", ", ".join("%s=%s" % (k, v) for k, v in want.items())
-    return "mismatch", ", ".join("%s=%s" % (k, v) for k, v in wants[0].items())
+    if all(k in result and same_value(result[k], v) for k, v in want.items()):
+        return "match", ", ".join("%s=%s" % (k, v) for k, v in want.items())
+    return "mismatch", ", ".join("%s=%s" % (k, v) for k, v in want.items())
 
 
 def verify(run, require_self_test=False):
@@ -1063,6 +1132,9 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
 
     shape = pick_fixture(need)
     recipe = pick_recipe(need)
+    # نطاق السؤال: المستوى الأول ولا كل حاجة تحت الفولدر. كلام المستخدم هو اللي
+    # بيحدد، ومفيش قبول للاتنين.
+    scope = scope_of(need)
     if writer == "auto":
         writer = "template" if recipe else "brain"
     record["writer"] = writer
@@ -1167,7 +1239,8 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
             prev_error = "written by the model; not run automatically"
             record["status"] = "written"
             break
-        run = run_script(script, run_args, timeout=timeout)
+        run = run_script(script, run_args, timeout=timeout,
+                         extra_env={"AIN_SKILL_SCOPE": scope or "all"})
         last_run = run
         passed, why = verify(run, require_self_test=True)
         verification = None
@@ -1177,11 +1250,16 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
             # بيرد على اللي اتطلب.
             destructive = any(a in actions for a in ("shutil.rmtree", "os.remove", "os.unlink",
                                                      "os.rmdir", "os.system", "subprocess"))
-            state, detail = check_on_your_input(recipe, run_args, run)
+            values = run.get("result") or {}
+            state, detail = check_on_your_input(recipe, run_args, run, scope)
             if destructive:
                 verification = "unverified"
                 record["verification_detail"] = ("it deletes or runs commands, so the number "
                                                  "is not called verified")
+            elif values.get("partial"):
+                verification = "partial"
+                record["verification_detail"] = (
+                    "read %s of %s bytes" % (values.get("read_bytes"), values.get("file_bytes")))
             elif state == "match":
                 verification = "verified"
                 record["verification_detail"] = detail
@@ -1231,6 +1309,11 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
             break
         prev_error = why + ("\n" + (run.get("err") or "") if run.get("err") else "")
 
+    if ok and (recipe or {}).get("scope_aware") and scope is None:
+        # الطلب ماقالش إذا كان شامل الفولدرات الفرعية، فالقراءة اللي استخدمناها
+        # بتتقال بدل ما تتخفي.
+        record["scope_note"] = ("nothing in your request says whether subfolders count, so "
+                                "I counted everything under the folder")
     record["status"] = "ok" if ok else "gave_up"
     # الحكم اللي اتوصلنا له في آخر محاولة هو اللي بيتسجل: «اتحقق على عيّنة»
     # حاجة، و«سطر SELF-TEST متفق مع نتيجته» حاجة تانية، ومش نفس الحكم.
@@ -1381,6 +1464,12 @@ def cmd_skills(args):
                 say("VERIFIED: %s" % shown)
                 say2("  الرقم ده طابق حساب عملته أنا بنفسي على نفس المُدخل اللي إنت إدّيته: %s" % detail,
                      "  that number matched my own computation on the same input you gave: %s" % detail)
+            elif verdict == "partial":
+                say("PARTIAL: %s" % shown)
+                say2("  الملف أكبر من الحد اللي بقراه، فالأرقام دي عن جزء منه بس (%s). "
+                     "مش رقم عن الملف كله، ومش متحقق." % detail,
+                     "  the file is bigger than the cap I read, so these numbers cover only part "
+                     "of it (%s). Not a number about the whole file, and not verified." % detail)
             elif verdict == "self_check_only":
                 say("SELF-CHECK ONLY: %s" % shown)
                 say2("  ده معناه إن السكربت متفق مع نفسه (%s) — مش معناه إنه بيرد على اللي إنت طلبته. "
@@ -1393,6 +1482,10 @@ def cmd_skills(args):
                 say("UNVERIFIED: %s" % shown)
                 say2("  اشتغل وطلع نتيجة، ومفيش حاجة بتأكد الرقم.",
                      "  it ran and printed a result, and nothing checks the number.")
+            if record.get("scope_note"):
+                say2("  مفيش حاجة في طلبك بتقول إذا كان شامل الفولدرات الفرعية، فحسبت كل حاجة جوه الفولدر.",
+                     "  nothing in your request says whether subfolders count, so I counted "
+                     "everything under the folder.")
             if cut:
                 say2("  (اللي فوق أول ٣٠٠ حرف من القيم؛ النتيجة الكاملة محفوظة في skill.json)",
                      "  (above is the first 300 characters of the values; the full result is saved in skill.json)")
