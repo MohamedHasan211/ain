@@ -2,7 +2,7 @@
 # لازم يتحفظ UTF-8 بعلامة BOM: PowerShell 5.1 بيقرا الملف من غير BOM كـANSI،
 # وبايتات العربي بتتحوّل لعلامات تنصيص، فالسكربت كله بيفشل في القراءة.
 #   irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 | iex
-param([string]$Commit = '')
+param([string]$Commit = '', [switch]$Register)
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -181,7 +181,7 @@ function Check-Ain {
         $ErrorActionPreference = $old
     }
     if ($code -ne 0) {
-        $script:failed += "$Label (كود $code)"
+        $script:failed += "$Label (exit $code)"
         Say-Pair "  FAILED: $Label" "  فشل: $Label" Red
         foreach ($line in @($out | Select-Object -Last 6)) { Write-Host "    $line" -ForegroundColor DarkGray }
         return $false
@@ -192,7 +192,7 @@ function Check-Ain {
 
 Write-Host ""
 Say-Pair "Checking that the installed copy actually runs:" "بنتأكد إن النسخة المتسطّبة بتشتغل فعلًا:"
-Check-Ain 'ain doctor (كل الوحدات)' @('doctor') | Out-Null
+Check-Ain 'ain doctor (all modules)' @('doctor') | Out-Null
 Check-Ain 'ain --version' @('--version') | Out-Null
 $installed = (& $py $entry --version 2>&1) -join ' '
 Say-Pair "  installed: $installed   (repo commit $stampLabel)" "  اللي اتسطّب: $installed   (كوميت $stampLabel)"
@@ -224,20 +224,28 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# الجولة التلقائية: مهمة ويندوز مجدولة ٣ مرات في اليوم، من غير أي باسورد محفوظ.
+# الجولة التلقائية والعملية اللي بتفضل شغالة: دول بيسجّلوا حاجات بتشتغل لوحدها
+# على الجهاز — مهمة مجدولة، ومفتاح في Run — فمش بنعملهم من غير ما تقول.
+# F30: قبل كده كانوا بيتسجلوا على طول. دلوقتي بيقولك الأمرين، والتنفيذ بـ-Register.
 Write-Host ""
-Say-Pair "Registering the automatic round (runs on its own three times a day):" "بنسجّل الجولة التلقائية (بتشتغل لوحدها ٣ مرات في اليوم):"
-& cmd /c "ain auto setup"
-if ($LASTEXITCODE -ne 0) {
-    Say-Pair "  Not registered. You can do it later with: ain auto setup" "  التسجيل مش مكتمل. تقدر تجربه بعدين بـ: ain auto setup" Yellow
-}
-
-# العملية اللي بتفضل شغالة: تتسجل في Run بتاع المستخدم (من غير صلاحيات ولا باسورد).
-Write-Host ""
-Say-Pair "Registering ain to start with Windows and stay on while the machine is on:" "بنسجّل عين إنه يقوم مع الويندوز ويشتغل طول ما الجهاز مفتوح:"
-& cmd /c "ain live install"
-if ($LASTEXITCODE -ne 0) {
-    Say-Pair "  Not done. You can do it later with: ain live install" "  مش مكتمل. تقدر تجربه بعدين بـ: ain live install" Yellow
+if ($Register) {
+    Say-Pair "Registering the automatic round (runs on its own three times a day):" "بنسجّل الجولة التلقائية (بتشتغل لوحدها ٣ مرات في اليوم):"
+    & cmd /c "ain auto setup"
+    if ($LASTEXITCODE -ne 0) {
+        Say-Pair "  Not registered. You can do it later with: ain auto setup" "  التسجيل مش مكتمل. تقدر تجربه بعدين بـ: ain auto setup" Yellow
+    }
+    Write-Host ""
+    Say-Pair "Registering ain to start with Windows and stay on while the machine is on:" "بنسجّل عين إنه يقوم مع الويندوز ويشتغل طول ما الجهاز مفتوح:"
+    & cmd /c "ain live install"
+    if ($LASTEXITCODE -ne 0) {
+        Say-Pair "  Not done. You can do it later with: ain live install" "  مش مكتمل. تقدر تجربه بعدين بـ: ain live install" Yellow
+    }
+} else {
+    Say-Pair "Nothing was registered to run on its own: no scheduled task, and nothing added to your Run key." "مفيش حاجة اتسجلت تشتغل لوحدها: مفيش مهمة مجدولة، ومفيش حاجة اتضافت لـ Run."
+    Say-Pair "  If you want the automatic round, type: ain auto setup" "  لو عايز الجولة التلقائية اكتب: ain auto setup"
+    Say-Pair "  Without it: nothing is learned or watched on its own." "  من غيره: مفيش تعلّم ولا مراقبة بتحصل لوحدها."
+    Say-Pair "  If you want the live log, type: ain live install" "  لو عايز اللوج الحيّ اكتب: ain live install"
+    Say-Pair "  Without it: nothing is recorded while you work." "  من غيره: مفيش حاجة بتتسجل وإنت شغال."
 }
 
 # ------------------------------------------------------------------ shortcut
@@ -273,4 +281,4 @@ Say-Pair "  ain live stop      (stop it - one command)" "  ain live stop      (�
 Say-Pair "  ain auto remove    (if you want to stop the automatic round)" "  ain auto remove    (لو عايز توقف الجولة التلقائية)"
 Write-Host ""
 Say-Pair "All its data is in: $env:USERPROFILE\.ain  (delete that folder and it is gone)" "بياناته كلها في: $env:USERPROFILE\.ain  (امسح الفولدر ده وبس، وخلاص)"
-Write-Host "وهو مابيمسحش أي ملف، ومابيعدلش محتوى أي ملف. الترتيب (ain do organize) بيوقف قبل ما يحرّك أي حاجة إلا لو زوّدت --yes، وكل حركة ليها لوج بترجّعها."
+Say-Pair "It does not delete any file and does not change any file's content. Organize stops before moving anything unless you add --yes, and every move has a log that undoes it." "وهو مابيمسحش أي ملف، ومابيعدلش محتوى أي ملف. الترتيب (ain do organize) بيوقف قبل ما يحرّك أي حاجة إلا لو زوّدت --yes، وكل حركة ليها لوج بترجّعها."
