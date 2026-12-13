@@ -2711,6 +2711,49 @@ def test_the_window_asks_before_it_deletes():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_a_reader_that_raises_does_not_stop_the_recording():
+    """قارئ بيرمي: الحلقة بتكمل، والسبب بيتكتب في اللوج، مش بتوقف في السكوت."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import time as _time
+    import types
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+
+        class Boom:
+            def read(self):
+                raise RuntimeError("simulated reader crash")
+
+            def stop(self):
+                pass
+
+        state = {"st": {"window_secs": 0, "uia_secs": 0, "audio_chunk_secs": 0,
+                        "audio": False, "log_cap_mb": 1},
+                 "args": types.SimpleNamespace(seconds=0), "uia": Boom(), "uia_ok": True,
+                 "audio": None, "audio_ok": False, "last_window": None, "last_uia": 0.0,
+                 "last_audio": 0.0, "last_seen": 0.0, "started": _time.time(),
+                 "restarts": 0, "failures": 0}
+        alive, err = ain_live.tick_safely(state)
+        check(alive is True, "a reader that raised stopped the loop")
+        check("simulated reader crash" in err,
+              "the error was swallowed without a reason: %r" % err)
+        log = ain_live.log_path()
+        text = open(log, encoding="utf-8").read() if os.path.isfile(log) else ""
+        check("tick_failed" in text, "the failure was not written to the log: %r" % text[-200:])
+        check("simulated reader crash" in text, "the log does not keep the reason")
+        # والقراية بعد كده بتحاول تبدأ تاني بدل ما تسيب النص مقفول
+        source = open(os.path.join(ROOT, "ain_live.py"), encoding="utf-8").read()
+        check("reader_restart" in source, "a dead reader is never restarted")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
