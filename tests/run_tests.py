@@ -3560,11 +3560,31 @@ def test_the_download_does_not_start_without_yes():
                 args = types.SimpleNamespace(model="1.5b", yes=yes, dir=None, no_coder=True)
                 return ain_brain.cmd_setup(args)
 
-            code_no = run_setup(False)
+            import contextlib
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code_no = run_setup(False)
+            said = buffer.getvalue()
             check(code_no == 2,
                   "brain setup without --yes exited %r, not 2" % (code_no,))
             check(not calls,
                   "the download started without --yes: %r" % (calls,))
+            # الرقم اللي في سطر التوقف لازم يكون نفس رقم خطة التنزيل، مش حجم الدرايف
+            plan_size = ""
+            for row in said.splitlines():
+                if "اللي هنزّله" in row:
+                    plan_size = row.split("اللي هنزّله:", 1)[1].strip().split("  ")[0].strip()
+                    break
+            check(plan_size, "the plan line does not state a size: %s" % said[-400:])
+            drive = ain_brain.human(2 * 10 ** 12)
+            check(said.count(plan_size) >= 2,
+                  "the gate does not repeat the plan size %r (seen %d times): %s"
+                  % (plan_size, said.count(plan_size), said[-500:]))
+            check(said.count(drive) == 1,
+                  "the drive total %r is printed %d times; it belongs only in the free-space line: %s"
+                  % (drive, said.count(drive), said[-500:]))
+            check("مفيش ولا ملف اتنزّل" in said or "No file has been downloaded" in said,
+                  "the gate does not say plainly that nothing was downloaded: %s" % said[-400:])
 
             run_setup(True)
             check(len(calls) == 1,
