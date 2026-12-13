@@ -5845,6 +5845,117 @@ def test_the_folder_exclusion_lines_are_english_in_every_count():
               "this line is still Arabic in English mode: %r -> %r" % (line, out))
 
 
+def _run_doctor(h, lang="en", argv=()):
+    """بيشغّل الفحص في عملية منفصلة زي ما ain.py هيعمله، وبيرجع (الكود، المخرجات)."""
+    code = (
+        "import sys, os\n"
+        "sys.path.insert(0, os.environ['AIN_ROOT'])\n"
+        "import ain_core\n"
+        "ain_core.out_config(mode='file', lang='%s', cmd='ain doctor')\n"
+        "import ain_doctor\n"
+        "sys.exit(ain_doctor.run(%r))\n" % (lang, list(argv)))
+    harness = os.path.join(h, "doctor_run.py")
+    with open(harness, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    env = dict(os.environ, AIN_HOME=h, AIN_ROOT=ROOT)
+    env.pop("AIN_LANG", None)
+    res = subprocess.run([sys.executable, harness], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", env=env, timeout=180)
+    return res.returncode, (res.stdout or "") + (res.stderr or "")
+
+
+@test
+def test_the_doctor_gives_every_subsystem_a_verdict_and_a_reason():
+    """كل سطر في ain doctor بيقول شغال أو مش شغال أو مقدرتش أختبره هنا، والسبب معاه."""
+    h = home()
+    try:
+        code, out = _run_doctor(h, "en")
+        verdicts = ("works", "does not work", "could not test here")
+        lines = [l for l in out.splitlines() if l.startswith("  ") and ": " in l]
+        check(len(lines) >= 10, "the doctor printed too few checks: %r" % out[:600])
+        for line in lines:
+            if line.strip().startswith(("every line", "summary", "nothing was changed")):
+                continue
+            check(any(v in line for v in verdicts),
+                  "this line has no verdict: %r" % line)
+            check(" - " in line.split(":", 1)[1],
+                  "this line has no reason after its verdict: %r" % line)
+        check("summary:" in out, "there is no summary line: %r" % out[:600])
+        check("[ar]" not in out, "the English doctor leaks Arabic: %r" % out[:600])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_doctor_says_a_broken_subsystem_is_broken_not_green():
+    """فولدر ذاكرة مش بيتكتب فيه: السطر بيقول "مش شغال"، مش بيعدي بهدوء."""
+    h = home()
+    try:
+        # "memory" كملف مش فولدر: أي كتابة جواه لازم تفشل
+        with open(os.path.join(h, "memory"), "w", encoding="utf-8") as fh:
+            fh.write("not a folder")
+        code, out = _run_doctor(h, "en")
+        memory_line = [l for l in out.splitlines() if l.strip().startswith("memory folder:")]
+        check(memory_line, "the doctor printed no memory line: %r" % out[:600])
+        check("does not work" in memory_line[0],
+              "a memory folder that cannot be written says something else: %r" % memory_line[0])
+        check("cannot write" in memory_line[0],
+              "the broken line does not say why: %r" % memory_line[0])
+        check(code >= 1, "the exit code is 0 with a broken subsystem: %r" % code)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_doctor_leaves_nothing_behind_and_its_exit_code_counts_failures():
+    """الفحص ما بيسيبش ملف ولا قفل، وكود الخروج = عدد اللي مش شغال."""
+    h = home()
+    try:
+        code, out = _run_doctor(h, "en")
+        summary = [l for l in out.splitlines() if "summary:" in l]
+        check(summary, "there is no summary line: %r" % out[:600])
+        m = re.search(r"does not work (\d+)", summary[0])
+        check(m, "the summary does not count what does not work: %r" % summary[0])
+        check(int(m.group(1)) == code,
+              "the exit code %r is not the number of broken subsystems %r" % (code, m.group(1)))
+        # مفيش ملف فحص سايب وراه، والقفل مش ماسكه
+        for root, _dirs, files in os.walk(h):
+            leftovers = [f for f in files if f.startswith(".doctor-")]
+            check(not leftovers, "the doctor left a file behind: %r" % leftovers)
+        sys.path.insert(0, ROOT)
+        import ain_core
+        ain_core.out_config(mode="console", lang="ar", cmd="test")
+        os.environ["AIN_HOME"] = h
+        import importlib
+        import ain_live
+        importlib.reload(ain_live)
+        check(not ain_live.is_running(), "the doctor left the lock held")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_the_doctor_speaks_the_language_ain_was_asked_for():
+    """ain doctor بيتبني قبل البارسر، فإعداد اللغة لازم يحصل جواه.
+
+    كان بيطبع عربي في وضع الإنجليزي: say2 في وضع الكونسول بيطبع العربي دايمًا،
+    وdoctor بيشتغل في وضع الكونسول.
+    """
+    h = home()
+    try:
+        arabic = re.compile("[\u0600-\u06ff]")
+        code, out = run(["doctor"], h)
+        bad = [l for l in out.splitlines() if arabic.search(l)]
+        check(not bad, "ain doctor printed Arabic in English mode: %r" % bad[:3])
+        check("does not work" in out or "could not test here" in out,
+              "the doctor printed no English verdicts: %r" % out[:400])
+        check("summary:" in out, "the English doctor printed no summary: %r" % out[:400])
+        code_ar, out_ar = run(["doctor", "--lang", "ar"], h)
+        check(any(arabic.search(l) for l in out_ar.splitlines()),
+              "ain doctor --lang ar printed no Arabic: %r" % out_ar[:400])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 @test
 def test_the_help_says_what_delete_can_do():
     """HIGH-3: المساعدة ما تقولش "مفيش مسح خالص" وفيه --permanent بيمسح نهائي.
