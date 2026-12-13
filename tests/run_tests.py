@@ -3923,6 +3923,156 @@ def test_walker_gets_the_same_roots_as_the_python_walker():
         ain_walk.subprocess.run = saved_run
 
 
+@test
+def test_render_report_does_not_name_an_older_file():
+    """F83: الملف اللي بيتقال إنه ناتج الشغلة دي لازم يكون اتكتب في الشغلة دي."""
+    sys.path.insert(0, ROOT)
+    import ain_resolve
+    h = home()
+    try:
+        base = "clip"
+        old = os.path.join(h, base + "_old.mp4")
+        with open(old, "wb") as fh:
+            fh.write(b"x" * 32)
+        past = time.time() - 1000
+        os.utime(old, (past, past))
+        before = ain_resolve.output_snapshot(h, base)
+        check(before.get(os.path.basename(old)) is not None,
+              "the snapshot before the render missed the old file")
+        check(ain_resolve.produced_file(h, base, before) is None,
+              "an old render was reported as this run's output")
+        with open(old, "wb") as fh:
+            fh.write(b"y" * 64)
+        got = ain_resolve.produced_file(h, base, before)
+        check(got and os.path.basename(got) == os.path.basename(old),
+              "a file that changed during the run was not reported: %r" % (got,))
+        before2 = ain_resolve.output_snapshot(h, base)
+        fresh = os.path.join(h, base + "_new.mp4")
+        with open(fresh, "wb") as fh:
+            fh.write(b"z" * 16)
+        got = ain_resolve.produced_file(h, base, before2)
+        check(got and os.path.basename(got) == os.path.basename(fresh),
+              "a file written by this run was not reported: %r" % (got,))
+        with open(os.path.join(h, "other.mp4"), "wb") as fh:
+            fh.write(b"q")
+        check(ain_resolve.produced_file(h, "nomatch", before2) is None,
+              "a file that does not start with the render name was reported")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_unpack_caps_the_expanded_size():
+    """F82: أرشيف بيكبر أكتر من الحد بيترفض، والأرشيف الخربان بيتقال إنه خربان."""
+    sys.path.insert(0, ROOT)
+    import ain_pack
+    packed = zlib.compress(b"x" * 4096)
+    check(len(ain_pack.decompress_capped(packed, 8192)) == 4096,
+          "a small archive was refused")
+    try:
+        ain_pack.decompress_capped(packed, 1024)
+    except ain_pack.TooBig:
+        pass
+    else:
+        raise AssertionError("a 4 KB archive was accepted under a 1 KB limit")
+    try:
+        ain_pack.decompress_capped(b"not a zlib stream", 1 << 30)
+    except ain_pack.Corrupt:
+        pass
+    except ain_pack.TooBig:
+        raise AssertionError("a corrupt archive was reported as a size refusal")
+    else:
+        raise AssertionError("a corrupt archive was accepted")
+    check(ain_pack.gb_word(1024 ** 3) == "1.0 GB",
+          "the English size line does not use English units: %r" % (ain_pack.gb_word(1024 ** 3),))
+
+
+@test
+def test_unpack_refuses_a_bomb_through_the_command():
+    """F82: الحد شغّال في أمر unpack نفسه، مش في الدالة لوحدها."""
+    sys.path.insert(0, ROOT)
+    import ain_pack
+    h = home()
+    saved = ain_pack.MAX_UNPACKED_BYTES
+    try:
+        words = ["hello", "world"]
+        codes = dict((w, i + 1) for i, w in enumerate(words))
+        text = "hello world " * 200
+        raw_text = text.encode("utf-8")
+        blob = ain_pack.encode(text, codes)
+        header = {"version": 1, "dict_entries": len(words),
+                  "files": [{"name": "a.txt", "size": len(raw_text),
+                             "sha256": ain_pack.sha256_bytes(raw_text), "enc": len(blob)}]}
+        header_bytes = json.dumps(header, ensure_ascii=False).encode("utf-8")
+        raw = ain_pack.varint(len(header_bytes)) + header_bytes + blob
+        archive = os.path.join(h, "bomb.ainpack")
+        with open(archive, "wb") as f:
+            f.write(zlib.compress(raw))
+        with open(archive + ".dict.json", "w", encoding="utf-8") as f:
+            f.write(json.dumps({"version": 1, "words": words}))
+        out_dir = os.path.join(h, "out")
+        ain_pack.MAX_UNPACKED_BYTES = 64
+        args = type("Args", (), {"archive": archive, "dict": None, "to": out_dir})()
+        code = ain_pack.cmd_unpack(args)
+        check(code == 2, "unpack of an archive over the limit exited %r, not 2" % (code,))
+        check(not os.path.isdir(out_dir) or not os.listdir(out_dir),
+              "unpack wrote files although the archive is over the limit")
+
+        bad = os.path.join(h, "bad.ainpack")
+        with open(bad, "wb") as f:
+            f.write(b"not a zlib stream at all")
+        with open(bad + ".dict.json", "w", encoding="utf-8") as f:
+            f.write(json.dumps({"version": 1, "words": words}))
+        args = type("Args", (), {"archive": bad, "dict": None, "to": os.path.join(h, "out2")})()
+        code = ain_pack.cmd_unpack(args)
+        check(code == 2, "unpack of a corrupt archive exited %r, not 2" % (code,))
+    finally:
+        ain_pack.MAX_UNPACKED_BYTES = saved
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_unpack_reads_the_member_after_a_refused_one():
+    """F82: العضو المرفوض مايخلّيش اللي بعده يتقرا غلط."""
+    sys.path.insert(0, ROOT)
+    import ain_pack
+    h = home()
+    try:
+        words = ["hello", "world"]
+        codes = dict((w, i + 1) for i, w in enumerate(words))
+        good = "hello world"
+        good_raw = good.encode("utf-8")
+        good_blob = ain_pack.encode(good, codes)
+        evil_blob = ain_pack.encode("hello world", codes)
+        files = [
+            {"name": "../evil.txt", "size": len(good_raw),
+             "sha256": ain_pack.sha256_bytes(good_raw), "enc": len(evil_blob)},
+            {"name": "ok.txt", "size": len(good_raw),
+             "sha256": ain_pack.sha256_bytes(good_raw), "enc": len(good_blob)},
+        ]
+        header = {"version": 1, "dict_entries": len(words), "files": files}
+        header_bytes = json.dumps(header, ensure_ascii=False).encode("utf-8")
+        raw = ain_pack.varint(len(header_bytes)) + header_bytes + evil_blob + good_blob
+        archive = os.path.join(h, "t.ainpack")
+        with open(archive, "wb") as f:
+            f.write(zlib.compress(raw))
+        with open(archive + ".dict.json", "w", encoding="utf-8") as f:
+            f.write(json.dumps({"version": 1, "words": words}))
+        out_dir = os.path.join(h, "out")
+        code, out = run(["unpack", archive, "--to", out_dir], h)
+        ok_file = os.path.join(out_dir, "ok.txt")
+        check(os.path.isfile(ok_file),
+              "the member after the refused one was not written: %s" % out[-400:])
+        with open(ok_file, encoding="utf-8") as f:
+            got = f.read()
+        check(got == good, "the member after the refused one came out wrong: %r" % (got,))
+        check(not os.path.exists(os.path.join(h, "evil.txt")),
+              "a member escaped the target folder")
+        check(code == 2, "an archive with a refused member exited %r, not 2" % (code,))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
