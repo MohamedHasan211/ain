@@ -6738,6 +6738,30 @@ def test_a_clean_close_says_nothing_and_a_forced_one_says_so():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_the_health_state_line_is_english_in_every_shape():
+    """سطر حالة الجهاز بيتجمّع من أجزاء: قرص، معالج، حرارة، بطارية.
+
+    على ويندوز السطر بيطلع "القرص C:\ فاضي ...، المعالج 27%" ومفيش قاعدة كانت
+    بتغطيه، فطلع بـ[ar] والاختبار اللي بيسأل عن سطر المعالج فشل. الاختبار ده
+    بيسأل الطبقة عن كل تركيب ممكن بدل السطر اللي جه على رانر معيّن.
+    """
+    sys.path.insert(0, ROOT)
+    import ain_msg_en
+    shapes = [
+        "  القرص / فاضي 484.5 GB",
+        "  القرص C:\\ فاضي 29.6 GB، المعالج 27%",
+        "  القرص C:\\ فاضي 29.6 GB، المعالج 27%، الحرارة 45°",
+        "  القرص C:\\ فاضي 29.6 GB، البطارية 80% (على البطارية)",
+    ]
+    for line in shapes:
+        out = ain_msg_en.translate(line)
+        check(out, "no English for the health line: %r" % line)
+        check(not ain_msg_en.ARABIC.search(out),
+              "the health line is still Arabic: %r -> %r" % (line, out))
+        check("disk" in out, "the health line lost the disk: %r" % out)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
