@@ -5749,6 +5749,34 @@ def test_his_arabic_file_names_come_back_exactly():
         shutil.rmtree(tree, ignore_errors=True)
 
 
+@test
+def test_the_folder_exclusion_lines_are_english_in_every_count():
+    """F01: سطر استثناء الفولدرات لازم يبقى إنجليزي في كل صيغة عدد.
+
+    الصيغة اللي فلتت كانت المثنى: "استثنيت فولدرين بالاسم"، لأن القواعد كانت
+    مغطية "فولدر واحد" و"7 فولدرات" بس. الاختبار بيسأل طبقة الكلمات نفسها
+    بكل صيغة dirs_word وfiles_word بتطلعها، فصيغة جديدة بتفشل هنا.
+    """
+    sys.path.insert(0, ROOT)
+    import ain_msg_en
+    tail = " (ويندوز، البرامج، AppData، node_modules، وأي فولدر مخفي)."
+    lines = ["  استثنيت فولدر واحد بالاسم" + tail,
+             "  استثنيت فولدرين بالاسم" + tail,
+             "  استثنيت 7 فولدرات بالاسم" + tail,
+             "  استثنيت 12 فولدر بالاسم" + tail,
+             "  واستثنيت ملف واحد مخفي.",
+             "  واستثنيت ملفين مخفي.",
+             "  واستثنيت 5 ملفات مخفي.",
+             "  واستثنيت 20 ملف مخفي.",
+             "  فولدرين مقدرتش أقراها. مش اتخطيتها في السر:",
+             "  5 فولدرات مقدرتش أقراها. مش اتخطيتها في السر:"]
+    for line in lines:
+        out = ain_msg_en.translate(line)
+        check(out, "no English rule for this line: %r" % line)
+        check(not ain_msg_en.ARABIC.search(out),
+              "this line is still Arabic in English mode: %r -> %r" % (line, out))
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
