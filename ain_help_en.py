@@ -138,7 +138,8 @@ HELP_EN = {
     "يلاقي ملف بالاسم ويفتحه بالبرنامج الافتراضي": "find a file by name and open it with the default program",
     "يقفل برنامج أو نافذة بالاسم، أو بالـ pid": "close a program or window by name, or by pid",
     "يدوّر عن ملف بالاسم وفي نص الذاكرة": "search a file by name and in memory text",
-    "يمسح ملفات أو فولدرات — سلة المحذوفات افتراضيًا": "delete files or folders - Recycle Bin by default",
+    "يمسح ملفات أو فولدرات — سلة المحذوفات افتراضيًا، و--permanent مفيش ترجيع بعده":
+        "delete files or folders - Recycle Bin by default, and --permanent has no undo after it",
     "مسح نهائي بدل سلة المحذوفات": "permanent delete instead of the Recycle Bin",
     "يرجّع ملفات حركة ترتيب مكانها من اللوج": "put back the files a sort moved, from the log",
     "نفّذ الترجيع": "actually run the restore",
@@ -171,9 +172,20 @@ HELP_EN = {
 }
 
 
+HELP_EN.update({
+    "نفّذ المسح (من غيره بيوقف بعد الخطة)": "run the delete (without this it stops after the plan)",
+})
+
+
 DESCRIPTIONS = {
-    "عين — بيقرا اللابتوب ويسجّله، ويقرا اللي إنت بتديهوله، وبيرتّب فولدر لما تطلب. مفيش مسح خالص.":
-        "ain - reads your laptop and records it, reads what you give it, and sorts a folder when asked. It never deletes anything.",
+    "عين — بيقرا اللابتوب ويسجّله، ويقرا اللي إنت بتديهوله، وبيرتّب فولدر لما تطلب. "
+    "وما بيمسحش حاجة من نفسه: `ain do delete` بيعرض الخطة الأول، وبيمسح بـ--yes بس. "
+    "افتراضيًا الملفات بتروح سلة المحذوفات و`ain do undo` بيرجّعها؛ "
+    "ولو زوّدت --permanent مع --yes، المسح نهائي ومفيش ترجيع.":
+        "ain - reads your laptop and records it, reads what you give it, and sorts a folder when asked. "
+        "It never deletes anything on its own: `ain do delete` shows the plan first and deletes only "
+        "with --yes. By default the files go to the Recycle Bin and `ain do undo` puts them back; "
+        "add --permanent as well and the delete is permanent, with no undo.",
 }
 
 
