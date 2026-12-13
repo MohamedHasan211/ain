@@ -1,0 +1,17 @@
+{
+  "name": "ain",
+  "productName": "عين",
+  "version": "0.1.0",
+  "description": "عين — طبقة الحس على اللابتوب، في نافذة. كل حاجة محلية.",
+  "main": "main.js",
+  "author": "Mohamed Hassan",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/run.js"
+  },
+  "devDependencies": {
+    "electron": "^45.0.0"
+  }
+}
