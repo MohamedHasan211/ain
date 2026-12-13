@@ -21,6 +21,7 @@ import urllib.request
 import zipfile
 
 from ain_core import (
+    say_data,
     say2,
     open_out,
     HOME, READONLY_NOTE, say, human, files_word, docs_word, chars_word, dt, ago,
@@ -1753,7 +1754,10 @@ def cmd_catalog(args):
         except Exception:
             pass
         need_ram = int(size * 1.7) if size else 0
-        say("  %-4s %s (%s)" % (key, spec["file"], spec["params"]))
+        # سطر الموديل جواه كلام مكتوب عن الموديل نفسه (بيانات)، واللي في
+        # spec["tested"] كلام كامل بالعربي: بيتطبعوا زي ما هما وما بيتحسبوش
+        # ترجمة ناقصة.
+        say_data("  %-4s %s (%s)" % (key, spec["file"], spec["params"]))
         say("       الترخيص: %s" % spec["license"])
         say("       التنزيل: %s" % (human(size) if size else "مش معروف دلوقت"))
         if need_ram:
@@ -1763,7 +1767,7 @@ def cmd_catalog(args):
             say("       على الجهاز ده: مش هيلاقي رام كفاية.")
         elif total_ram and need_ram and need_ram > avail_ram:
             say("       على الجهاز ده: الفاضي دلوقت أقل من كده.")
-        say("       %s" % spec.get("tested", ""))
+        say_data("       %s" % spec.get("tested", ""))
         say("")
     say("تركيب: ain brain setup --model 7b")
     say("الموديل القديم بيتشال بعد ما الجديد يتأكد إنه شغال، مش قبله.")
