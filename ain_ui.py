@@ -22,6 +22,7 @@ from ain_core import (
     VERSION,
     HOME,
     say,
+    fact,
     files_word,
     dt,
     ago,
@@ -262,6 +263,8 @@ def cmd_ui_windows(args):
         say("  للتجربة من غير ويندوز: AIN_UI_FAKE=ملف.json ain ui windows")
         return 2
     wins = be.windows()
+    # سطر أرقام بيتقرا من أي أداة: فحص ويندوز بيسأل عنه بدل ما يقرا الكلام.
+    fact("windows", len(wins))
     say("عين: نوافذ مفتوحة (%s)" % kind)
     if not wins:
         say("  مفيش نوافذ.")
