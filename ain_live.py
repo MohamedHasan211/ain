@@ -14,6 +14,7 @@
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -238,6 +239,29 @@ def _pid_alive(pid):
         return False
 
 
+def _cmdline_args(cmdline):
+    """أجزاء سطر الأمر ككلمات، عشان نقارن مسار كامل مش جزء من كلمة."""
+    return [a for a in re.split(r"[\0\s]+", cmdline or "") if a]
+
+
+def _is_the_recorded_ain(cmdline, entry):
+    """هل العملية دي هي نفس ain اللي في السجل بالظبط؟
+
+    قبل كده كان الفحص «كلمة ain موجودة في سطر الأمر»، وأي عملية اسمها فيه
+    «ain» أو مسارها فيه «main» كانت بتعدي الفحص وتتقتل. دلوقتي المسار الكامل
+    المسجّل لازم يكون واحد من كلمات سطر الأمر بالظبط.
+    """
+    if not entry:
+        return False
+    want = {entry, os.path.abspath(entry), os.path.normcase(os.path.abspath(entry))}
+    args = _cmdline_args(cmdline)
+    for arg in args:
+        cand = {arg, os.path.abspath(arg), os.path.normcase(os.path.abspath(arg))}
+        if cand & want:
+            return True
+    return False
+
+
 def lock_owner():
     """(الـpid, سبب). السبب فاضي لو مالك القفل اتأكد إنه عين، وإلا بيقول ليه لأ."""
     record = read_lock_record()
@@ -259,10 +283,8 @@ def lock_owner():
         except Exception:
             return None, "could not read the recorded process"
     entry = record.get("ain") or ""
-    if "ain" not in cmdline:
-        return None, "the recorded process is not ain"
-    if entry and os.path.basename(entry) not in cmdline and entry not in cmdline:
-        return None, "the recorded process is a different ain copy"
+    if not _is_the_recorded_ain(cmdline, entry):
+        return None, "the recorded process is not the ain copy in the record"
     return pid, ""
 
 
