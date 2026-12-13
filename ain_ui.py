@@ -38,7 +38,13 @@ NOTE_UI = ("عين بيتحكم في البرامج عن طريق واجهة و�
            "وبيتحقق من كل حركة بعدها. ما بيدّعيش إنه عمل حاجة وهو مش متأكد.")
 
 UIA_DUMP = r"""
-param([string]$Mode, [string]$Title, [int]$Pid, [string]$Name, [string]$Value, [string]$Action)
+param([string]$Mode, [int]$Pid)
+# F80: الاسم والقيمة والأكشن بييجوا من البيئة مش من سطر الأوامر،
+# فالنص اللي المستخدم كتبه ما بيتفسّرش كأمر.
+$Title = $env:AIN_UI_TITLE
+$Name = $env:AIN_UI_NAME
+$Value = $env:AIN_UI_VALUE
+$Action = $env:AIN_UI_ACTION
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -184,14 +190,16 @@ class WindowsBackend:
 
     def _run(self, mode, **kw):
         args = ["powershell", "-NoProfile", "-NonInteractive", "-Command", UIA_DUMP,
-                "-Mode", mode]
-        for key in ("title", "name", "value", "action"):
-            val = kw.get(key)
-            if val:
-                args += ["-" + key.capitalize(), str(val)]
-        args += ["-Pid", str(kw.get("pid", 0))]
+                "-Mode", mode, "-Pid", str(int(kw.get("pid") or 0))]
+        # F80: النص اللي المستخدم كتبه بيمشي في البيئة، مش في سطر الأوامر.
+        env = dict(os.environ)
+        env["AIN_UI_TITLE"] = str(kw.get("title") or "")
+        env["AIN_UI_NAME"] = str(kw.get("name") or "")
+        env["AIN_UI_VALUE"] = str(kw.get("value") or "")
+        env["AIN_UI_ACTION"] = str(kw.get("action") or "")
         try:
-            res = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            res = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=120, env=env)
         except Exception as exc:
             return {"error": str(exc)[:200]}
         out = (res.stdout or "").strip().splitlines()
@@ -223,6 +231,16 @@ def backend():
 
 
 def log_action(record):
+    """بيسجّل الحركة، بس من غير القيمة اللي اتكتبت في الخانة.
+
+    F80: القيمة كانت بتتكتب زي ما هي، والخانة ممكن تكون باسورد، فالباسورد
+    كان بيتخزن على القرص نص صريح. دلوقتي بنسجّل الطول بس.
+    """
+    record = dict(record)
+    if "value" in record:
+        written = record.pop("value") or ""
+        record["value_len"] = len(str(written))
+        record["value_kept"] = "redacted"
     os.makedirs(UI_DIR, exist_ok=True)
     record.setdefault("at", dt(time.time()))
     guard_write(LOG_PATH)
