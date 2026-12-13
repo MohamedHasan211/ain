@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>عين — ain</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="top">
+    <div class="brand">
+      <div class="mark">ع</div>
+      <div class="brand-text">
+        <div class="bn" id="brand-name">عين</div>
+        <div class="bs" id="brand-sub">الحس على اللابتوب</div>
+      </div>
+    </div>
+
+    <nav class="steps" id="nav">
+      <button class="tbtn is-on" data-screen="ask" type="button" id="nav-ask">اسأل</button>
+      <button class="tbtn" data-screen="settings" type="button" id="nav-settings">الإعدادات</button>
+    </nav>
+
+    <div class="top-actions">
+      <span class="chip" id="status-chip" title="">…</span>
+    </div>
+  </header>
+
+  <main class="main" id="main">
+
+    <section class="screen" id="screen-ask">
+      <div class="ask-wrap">
+        <div class="ask-main">
+          <div class="ask-box">
+            <textarea id="q" rows="3" spellcheck="false"></textarea>
+            <div class="ask-row">
+              <div class="hint" id="ask-hint">الحساب بيتحسب هنا بالظبط، والموديل بيكتب الكلام.</div>
+              <button class="btn btn-primary" id="btn-ask" type="button">اسأل</button>
+            </div>
+          </div>
+
+          <div class="answer" id="answer" hidden>
+            <div class="answer-q" id="answer-q"></div>
+            <div class="answer-a" id="answer-a"></div>
+            <div class="basis" id="basis" hidden>
+              <div class="basis-head" id="basis-head">الأساس</div>
+              <div class="basis-rows" id="basis-rows"></div>
+            </div>
+            <div class="answer-foot" id="answer-foot"></div>
+          </div>
+
+          <div class="empty" id="ask-empty">
+            <div class="empty-title" id="empty-title">اكتب سؤالك</div>
+            <div class="empty-sub" id="empty-sub">حساب، برمجة، لغة — واللي تسأله بيتحفظ في الجنب.</div>
+            <div class="samples" id="samples"></div>
+          </div>
+        </div>
+
+        <aside class="rail">
+          <div class="rail-head">
+            <span id="rail-title">اللي سألته</span>
+            <button class="linkbtn" id="btn-clear" type="button">مسح</button>
+          </div>
+          <div class="rail-list" id="rail-list"></div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="screen" id="screen-settings" hidden>
+      <div class="settings">
+
+        <div class="card">
+          <div class="card-h" id="set-lang-h">اللغة</div>
+          <div class="row">
+            <button class="seg is-on" data-lang="ar" type="button">عربي</button>
+            <button class="seg" data-lang="en" type="button">English</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h" id="set-model-h">الموديل</div>
+          <div class="kv"><span id="k-model">الموديل</span><b id="v-model">—</b></div>
+          <div class="kv"><span id="k-fit">بيدخل على الجهاز؟</span><b id="v-fit">—</b></div>
+          <div class="kv"><span id="k-ram">رام الجهاز</span><b id="v-ram">—</b></div>
+          <div class="kv"><span id="k-disk">مساحة فاضية</span><b id="v-disk">—</b></div>
+          <div class="kv"><span id="k-dir">فولدر الموديلات</span><b id="v-dir" class="path">—</b></div>
+          <div class="row wrap" id="model-actions">
+            <button class="btn" id="btn-download" type="button">نزّل الموديل</button>
+            <button class="btn btn-ghost" id="btn-pick-dir" type="button">غيّر الفولدر</button>
+            <button class="btn btn-ghost" id="btn-stop" type="button">اقفل الموديل</button>
+          </div>
+          <div class="note" id="model-note"></div>
+          <div class="models" id="model-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-h" id="set-engine-h">المحرّك (ain.py)</div>
+          <pre class="engine" id="engine-out">…</pre>
+          <div class="row"><button class="btn btn-ghost" id="btn-engine" type="button">اقرا الحالة</button></div>
+        </div>
+
+        <div class="card">
+          <div class="card-h" id="set-update-h">التحديث</div>
+          <div class="kv"><span id="k-ver">النسخة</span><b id="v-ver">—</b></div>
+          <div class="kv"><span id="k-upd">آخر فحص</span><b id="v-upd">—</b></div>
+          <div class="row"><button class="btn btn-ghost" id="btn-update" type="button">شوف تحديث</button></div>
+        </div>
+
+        <div class="card">
+          <div class="card-h" id="set-data-h">البيانات</div>
+          <div class="kv"><span id="k-data">فولدر البرنامج</span><b id="v-data" class="path">—</b></div>
+          <div class="row"><button class="btn btn-ghost" id="btn-open-data" type="button">افتح الفولدر</button></div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+  <div class="modal" id="modal" hidden>
+    <div class="modal-box">
+      <h3 id="modal-title">لحظة…</h3>
+      <p id="modal-text"></p>
+      <div class="bar"><i id="modal-bar"></i></div>
+      <div class="modal-actions"><button class="btn btn-ghost" id="modal-close" type="button">اقفل</button></div>
+    </div>
+  </div>
+
+</div>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
