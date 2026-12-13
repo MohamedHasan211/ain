@@ -585,6 +585,13 @@ RULES = [
     (r"^  Resolve/الجهاز قال: (.+)$", r"  Resolve/the machine said: \1"),
     (r"^  المخرج اللي كان مطلوب: (.+)$", r"  the output that was asked for: \1"),
     (r"^  مفيش ملف اتكتب من ناحية عين\.$", "  no file was written by ain."),
+    # --- ain find / big: a hit's own lines (the name and path are data, the labels are not)
+    (r"^    الفولدر: (.+)$", r"    folder: \1"),
+    (r"^    الحجم: (.+)   اتعدل: (.+)$", r"    size: \1   modified: \2"),
+    (r"^    اتعدل: (.+)$", r"    modified: \1"),
+    (r"^إجمالي الحجم: (.+)$", r"total size: \1"),
+    (r"^  و(.+) غيرهم \(استخدم --limit عشان تشوف أكتر\)\.$",
+     r"  and \1 more (use --limit to see more)."),
     # --- ain do organize
     (r"^عين: ترتيب فولدر$", "ain: sorting a folder"),
     (r"^  الترتيب: نوع ثم سنة$", "  order: type, then year"),
@@ -750,8 +757,45 @@ def _plurals(text):
     return re.sub(pattern, fix, text)
 
 
+# مسار أو اسم ملف فيه عربي هو بيانات، مش كلام. من غير الحماية دي، اسم فولدر
+# زي "مستندات" جوه مسار بيتحول لـ"documents"، والسطر بيطبع مسار مش موجود على
+# الديسك - وده أسوأ من سطر عربي: المستخدم يدوّر على فولدر مش موجود.
+# الفاصلة والقوس العربي مش جزء من المسار: "،" بتفصل بين مسارين، ولو دخلت في
+# التوكن بتاع المسار ما بتتحولش لـ"," ويفضل السطر عربي من غير سبب.
+_PATH_TOKEN = re.compile(r"[^\s\"'«»\u060c\u061b\u061f]+[/\\][^\s\"'«»\u060c\u061b\u061f]*")
+
+# التوكن اللي شكله مسار أو اسم ملف. حروف بس في الامتداد عشان "0.0 s"
+# مايتحسبش اسم ملف.
+_DATA_TOKEN = re.compile(
+    r"[^\s\"'«»\u060c\u061b\u061f]+[/\\][^\s\"'«»\u060c\u061b\u061f]*"
+    r"|[^\s\"'«»\u060c\u061b\u061f]*\.[A-Za-z]{1,5}\b")
+
+
+def _arabic_inside_a_name(line):
+    """عربي جوه اسم ملف أو مسار؟ ده بيانات محمد، مش كلام لسه مااتترجمش."""
+    for m in _DATA_TOKEN.finditer(line):
+        if ARABIC.search(m.group(0)):
+            return True
+    return False
+
+
+def _protect_paths(text, hold):
+    def stash(m):
+        key = "\x00%d\x00" % len(hold)
+        hold[key] = m.group(0)
+        return key
+    return _PATH_TOKEN.sub(stash, text)
+
+
 def _units(text):
     text = text.lstrip("\ufeff")
+    hold = {}
+    text = _protect_paths(text, hold)
+    # "من 15 دقيقة" معناها "15 min ago": "من" لوحدها ما بتتحولش، فالسطر كان
+    # بيطلع "من 15 min" - نص إنجليزي ونص عربي في نفس السطر.
+    text = text.replace("من أقل من دقيقة", "less than a minute ago")
+    text = re.sub(r"من (\d+) (دقيقة|ساعة|يوم|أيام)", r"\1 \2 ago", text)
+    text = text.replace("من يوم", "a day ago")
     for ar, en in PHRASES:
         text = text.replace(ar, en)
     for ar, en in _ORDERED:
@@ -761,6 +805,8 @@ def _units(text):
     text = _plurals(text)
     text = text.replace("،", ",").replace("؟", "?").replace("؛", ";")
     text = re.sub(r"لأ(?!ن)", "no", text)
+    for key, value in hold.items():
+        text = text.replace(key, value)
     out = []
     for line in text.split("\n"):
         lead = line[: len(line) - len(line.lstrip())]
@@ -787,6 +833,15 @@ def translate(line):
                 return lead + _units(pattern.sub(repl, stripped))
     if not ARABIC.search(line):
         return line
+    if not ARABIC.search(_PATH_TOKEN.sub("", line)):
+        # العربي اللي فاضل كله جوه مسار: السطر ده مسار حقيقي، مش سطر لسه
+        # مااتترجمش. بنسيبه زي ما هو بدل ما نحط عليه "[ar]" وندّعي إنه ناقص.
+        return line
+    if _arabic_inside_a_name(line):
+        # الاسم العربي بتاع محمد جزء من بياناته، و"مستندات.txt" كان بيرجع
+        # "documents.txt" أو "docsات.txt" - اسم ملف مش موجود. نسيبه عربي مع [ar]
+        # بدل ما نترجم جوه الاسم.
+        return None
     if ARABIC.search(_units(line)):
         return None
     return _units(line)
