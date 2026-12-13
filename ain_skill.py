@@ -501,6 +501,40 @@ builtins.open = _guarded_open
 io.open = _guarded_open
 
 
+class _GuardedFileIO(io.FileIO):
+    # io.FileIO بيفتح ملف من غير open، وكان بيتخطى قاعدة «مش بكتب فوق ملف موجود».
+    def __init__(self, file, mode="r", *a, **k):
+        _check(file, mode)
+        super().__init__(file, mode, *a, **k)
+
+
+io.FileIO = _GuardedFileIO
+
+
+# os.fdopen بيكتب على واصف مفتوح، ومفيش مسار أقدر أتحقق منه على ويندوز.
+# على لينكس بنقرا المسار من /proc؛ ولو مقدرناش نثبت إنه جوه الفولدر،
+# بنرفض الفتح للكتابة.
+_real_fdopen = os.fdopen
+
+
+def _guarded_fdopen(fd, mode="r", *a, **k):
+    mode = mode or "r"
+    if any(ch in mode for ch in "wa+"):
+        path = None
+        try:
+            path = os.readlink("/proc/self/fd/%d" % fd)
+        except (OSError, TypeError, ValueError):
+            path = None
+        if path is None or not _inside(path):
+            raise PermissionError(
+                "عين: مش بفتح واصف ملف للكتابة من غير مسار أعرفه / "
+                "ain: will not open a file descriptor for writing without a path it can check")
+    return _real_fdopen(fd, mode, *a, **k)
+
+
+os.fdopen = _guarded_fdopen
+
+
 def _refuse(what):
     def _blocked(*a, **k):
         raise PermissionError(
@@ -547,6 +581,28 @@ def _guarded_os_open(path, flags, *a, **k):
 
 os.open = _guarded_os_open
 
+def _guard_link(what, real):
+    def _wrapped(src, dst, *a, **k):
+        for path in (src, dst):
+            if not _inside(path):
+                raise PermissionError(
+                    "عين: المهارة دي مش بتربط ملف برّه فولدر شغلها / "
+                    "ain: a skill may not %s that touches a path outside its own scratch "
+                    "folder: %s" % (what, path))
+        return real(src, dst, *a, **k)
+    return _wrapped
+
+
+for _name in ("link", "symlink"):
+    _real = getattr(os, _name, None)
+    if _real is not None:
+        setattr(os, _name, _guard_link("create a " + _name, _real))
+
+for _name in ("utime", "chown", "lchown", "chflags"):
+    _real = getattr(os, _name, None)
+    if _real is not None:
+        setattr(os, _name, _guard_path("change metadata with os." + _name, _real))
+
 for _name in ("remove", "unlink", "rmdir", "removedirs", "chmod", "truncate", "mkfifo"):
     _real = getattr(os, _name, None)
     if _real is not None:
@@ -569,6 +625,13 @@ for _name in ("system", "popen", "execv", "execve", "execl", "execle", "execlp",
 try:
     import subprocess
     subprocess.Popen = _refuse("run commands")
+except ImportError:
+    pass
+
+# مدخل خاص في C بيشتغل من غير subprocess.Popen.
+try:
+    import _posixsubprocess
+    _posixsubprocess.fork_exec = _refuse("run commands")
 except ImportError:
     pass
 
