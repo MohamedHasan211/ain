@@ -510,6 +510,61 @@ class AudioTap:
 
 
 # ------------------------------------------------------------------ the loop
+def tick(state):
+    """تكرار واحد في الحلقة. بيرجع False لو الوقت خلص.
+
+    الجسم هنا مش جوه الحلقة، عشان أي خطأ في تكرار يتلفلف في مكان واحد ويبقى
+    للحلقة إنها تسجله وتكمل بدل ما تقف من غير سبب.
+    """
+    st = state["st"]
+    now = time.time()
+    if state["args"].seconds and now - state["started"] >= state["args"].seconds:
+        return False
+    if now - state["last_seen"] >= st["window_secs"]:
+        state["last_seen"] = now
+        info = window_now()
+        if info:
+            if not state["last_window"] or info["title"] != state["last_window"]["title"]:
+                append({"kind": "window", "title": info["title"], "exe": info["exe"]})
+                state["last_window"] = info
+                if state["uia_ok"]:
+                    state["last_uia"] = 0.0  # نافذة جديدة: اقرا نصها فورًا
+    if state["uia_ok"] and now - state["last_uia"] >= st["uia_secs"]:
+        state["last_uia"] = now
+        data = state["uia"].read()
+        if data and data.get("text"):
+            append({"kind": "text", "name": data.get("name", ""),
+                    "type": (data.get("type") or "").split(".")[-1],
+                    "text": data["text"][:800]})
+        elif data and data.get("error"):
+            append({"kind": "note", "what": "uia_error", "why": str(data["error"])[:200]})
+    if state["audio_ok"] and now - state["last_audio"] >= st["audio_chunk_secs"]:
+        state["last_audio"] = now
+        text, err = state["audio"].chunk()
+        if err:
+            append({"kind": "note", "what": "audio_error", "why": err[:200]})
+            state["audio_ok"] = False
+        elif text:
+            append({"kind": "speech", "text": text[:1200], "secs": st["audio_chunk_secs"]})
+    size = os.path.getsize(log_path()) if os.path.isfile(log_path()) else 0
+    if size > st["log_cap_mb"] * 1024 * 1024 and state["audio_ok"]:
+        state["audio_ok"] = False
+        append({"kind": "note", "what": "audio_stopped",
+                "why": "لوج اليوم وصل %s، فوقفت الصوت ومكمل بالباقي" % human(size)})
+    return True
+
+
+def tick_safely(state):
+    """(كمّل؟، رسالة الخطأ أو ""). بيستقبل أي خطأ ويكتبه في اللوج، ومابيرميش."""
+    try:
+        return tick(state), ""
+    except Exception as exc:  # noqa: BLE001 - السبب بيتسجل، والحلقة بتكمل
+        why = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+        append({"kind": "note", "what": "tick_failed", "why": why,
+                "n": int(state.get("failures") or 0) + 1})
+        return True, why
+
+
 def run_loop(args):
     st = load_state()
     lock = acquire_lock()
@@ -534,53 +589,40 @@ def run_loop(args):
         append({"kind": "note", "what": "audio_unavailable", "why": audio.error})
         say("  الصوت مش متاح (%s)." % audio.error)
 
-    last_window = None
-    last_uia = 0.0
-    last_audio = 0.0
-    last_seen = 0.0
-    started = time.time()
+    state = {"st": st, "args": args, "uia": uia, "uia_ok": uia_ok, "audio": audio,
+             "audio_ok": audio_ok, "last_window": None, "last_uia": 0.0,
+             "last_audio": 0.0, "last_seen": 0.0, "started": time.time(),
+             "restarts": 0, "failures": 0}
     try:
         while True:
-            now = time.time()
-            if args.seconds and now - started >= args.seconds:
+            alive, err = tick_safely(state)
+            if err:
+                # الخطأ اتسجل والسبب مكتوب، والحلقة كمّلت: التسجيل مايقفش في السكوت.
+                state["failures"] += 1
+                if state["failures"] in (1, 5, 20):
+                    say2("  حصل خطأ وأنا بقرا: %s. سجلته، وبكمل." % err[:160],
+                         "  something failed while reading: %s. It is logged, and I am carrying on."
+                         % err[:160])
+                if not state["uia_ok"] and state["restarts"] < 3:
+                    state["restarts"] += 1
+                    fresh = UiaReader()
+                    state["uia"] = fresh
+                    state["uia_ok"] = fresh.start()
+                    append({"kind": "note", "what": "reader_restart",
+                            "ok": bool(state["uia_ok"]),
+                            "why": "" if state["uia_ok"] else fresh.error,
+                            "n": state["restarts"]})
+                time.sleep(min(5.0, 0.5 * state["failures"]))
+                continue
+            state["failures"] = 0
+            if not alive:
                 break
-            if now - last_seen >= st["window_secs"]:
-                last_seen = now
-                info = window_now()
-                if info:
-                    if not last_window or info["title"] != last_window["title"]:
-                        append({"kind": "window", "title": info["title"], "exe": info["exe"]})
-                        last_window = info
-                        if uia_ok:
-                            last_uia = 0.0  # نافذة جديدة: اقرا نصها فورًا
-            if uia_ok and now - last_uia >= st["uia_secs"]:
-                last_uia = now
-                data = uia.read()
-                if data and data.get("text"):
-                    append({"kind": "text", "name": data.get("name", ""),
-                            "type": (data.get("type") or "").split(".")[-1],
-                            "text": data["text"][:800]})
-                elif data and data.get("error"):
-                    append({"kind": "note", "what": "uia_error", "why": str(data["error"])[:200]})
-            if audio_ok and now - last_audio >= st["audio_chunk_secs"]:
-                last_audio = now
-                text, err = audio.chunk()
-                if err:
-                    append({"kind": "note", "what": "audio_error", "why": err[:200]})
-                    audio_ok = False
-                elif text:
-                    append({"kind": "speech", "text": text[:1200], "secs": st["audio_chunk_secs"]})
-            size = os.path.getsize(log_path()) if os.path.isfile(log_path()) else 0
-            if size > st["log_cap_mb"] * 1024 * 1024 and audio_ok:
-                audio_ok = False
-                append({"kind": "note", "what": "audio_stopped",
-                        "why": "لوج اليوم وصل %s، فوقفت الصوت ومكمل بالباقي" % human(size)})
             time.sleep(0.5)
     except KeyboardInterrupt:
         pass
     finally:
-        uia.stop()
-        append({"kind": "stop", "seconds": round(time.time() - started, 1)})
+        state["uia"].stop()
+        append({"kind": "stop", "seconds": round(time.time() - state["started"], 1)})
         say("عين وقف.")
         lock.close()
         try:
