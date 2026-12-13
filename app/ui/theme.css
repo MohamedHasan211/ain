@@ -1,0 +1,24 @@
+/* عين — الألوان والقياسات في مكان واحد، زي راكزا: الشاشة بتقرا من هنا ومفيش
+   لون مكتوب في مكان تاني. */
+:root{
+  --bg:#f5f6fa;
+  --panel:#ffffff;
+  --ink:#151922;
+  --ink-2:#4a5262;
+  --ink-3:#7b8394;
+  --line:#e2e5ee;
+  --line-2:#eef0f6;
+  --accent:#1f6f54;
+  --accent-2:#e8f2ee;
+  --accent-ink:#0f4634;
+  --warn:#8a5a00;
+  --warn-bg:#fdf3e0;
+  --bad:#a02b2b;
+  --bad-bg:#fbeceb;
+  --radius:14px;
+  --radius-s:10px;
+  --shadow:0 1px 2px rgba(16,24,40,.05), 0 8px 24px rgba(16,24,40,.05);
+  --font:system-ui,-apple-system,"Segoe UI",Tahoma,"Noto Sans Arabic",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+html[data-theme="dark"]{ }
