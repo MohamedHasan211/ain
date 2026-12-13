@@ -282,7 +282,7 @@ def download(url, dest, expected=0, label="", sha256=None):
     return dest, got, time.time() - started
 
 
-def install_runner(archive_path, runner_dir):
+def install_runner(archive_path, runner_dir, extra_archives=()):
     """بيفك المشغّل في فولدر جانبي، وبيبدّل بس لما يلاقي llama-cli جواه.
 
     بيرجع (مسار المشغّل أو None، رسالة). لو الفك فشل أو مفيش مشغّل، الفولدر
@@ -293,6 +293,8 @@ def install_runner(archive_path, runner_dir):
         shutil.rmtree(staging, ignore_errors=True)
     try:
         extract_archive(archive_path, staging)
+        for extra in extra_archives:
+            extract_archive(extra, staging)
         found = None
         for root, _dirs, files in os.walk(staging):
             for name in files:
@@ -305,9 +307,21 @@ def install_runner(archive_path, runner_dir):
             shutil.rmtree(staging, ignore_errors=True)
             return None, "مفيش llama-cli جوه الأرشيف، والمشغّل القديم فضل مكانه زي ما هو."
         rel = os.path.relpath(found, staging)
-        if os.path.isdir(runner_dir):
-            shutil.rmtree(runner_dir)
-        os.replace(staging, runner_dir)
+        # بنشيل القديم جانبًا الأول، وبعدين بنبدّل. لو التبديل نفسه فشل، القديم
+        # بيرجع مكانه: مفيش لحظة يبقى فيها الجهاز من غير مشغّل شغال.
+        backup = runner_dir + ".old"
+        if os.path.isdir(backup):
+            shutil.rmtree(backup, ignore_errors=True)
+        had_old = os.path.isdir(runner_dir)
+        if had_old:
+            os.replace(runner_dir, backup)
+        try:
+            os.replace(staging, runner_dir)
+        except Exception:
+            if had_old and not os.path.isdir(runner_dir):
+                os.replace(backup, runner_dir)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
         return os.path.join(runner_dir, rel), ""
     except Exception as exc:
         shutil.rmtree(staging, ignore_errors=True)
@@ -358,27 +372,92 @@ def gpu_info():
     return None, 0
 
 
-def pick_asset(assets, want_gpu=False):
+def driver_cuda_version():
+    """إصدار CUDA اللي الـdriver بيشيله، من nvidia-smi. (major، minor) أو None.
+
+    الرقم ده هو سقف اللي يشتغل: حزمة CUDA أحدث منه مش هتشتغل على الجهاز.
+    """
+    try:
+        out = subprocess.run(["nvidia-smi"], capture_output=True, timeout=15)
+        text = (out.stdout or b"").decode("utf-8", "replace")
+        match = re.search(r"CUDA Version:\s*(\d+)\.(\d+)", text)
+        if match:
+            return (int(match.group(1)), int(match.group(2)))
+    except Exception:
+        pass
+    return None
+
+
+def split_assets(assets):
+    """يفصل حزم التنفيذ عن حزم الـruntime (cudart).
+
+    أسماء الـruntime بتخلص بنفس نهاية اسم حزمة التنفيذ بالظبط، فالمطابقة
+    بـendswith كانت بتختار cudart-... (اللي مفيهاش llama-cli) على أجهزة
+    CUDA، والتسطيب كان بيقف عند «مفيش llama-cli جوه الأرشيف».
+    """
+    main, runtime = [], []
+    for asset in assets or []:
+        name = (asset.get("name") or "")
+        (runtime if name.startswith("cudart-") else main).append(asset)
+    return main, runtime
+
+
+def pick_asset(assets, want_gpu=False, driver_cuda=None):
+    """يختار حزمة التنفيذ، ومعاها حزمة الـruntime لو محتاجة.
+
+    بيرجع dict: {"asset": حزمة التنفيذ أو None، "runtime": حزمة cudart أو None،
+    "why": سبب إن الحزمة اللي اتطلبت مش متاحة (فاضي لو اتاختارت)}.
+
+    حزمة CUDA بتتاختار بس لو إصدار الـCUDA بتاعها أقل من أو يساوي إصدار الـdriver.
+    """
     system = platform.system().lower()
     machine = platform.machine().lower()
     arm = machine in ("arm64", "aarch64")
+    arch = "arm64" if arm else "x64"
+    main, runtime = split_assets(assets)
+    why = ""
+    pattern = None
     if system == "windows":
-        want = "bin-win-cpu-arm64.zip" if arm else "bin-win-cpu-x64.zip"
-        gpu_want = "bin-win-cuda-12.4-x64.zip"
+        cpu = "bin-win-cpu-arm64.zip" if arm else "bin-win-cpu-x64.zip"
+        pattern = r"-bin-win-cuda-(\d+)\.(\d+)(?:\.\d+)?-(arm64|x64)\.zip$"
     elif system == "darwin":
-        want = "bin-macos-arm64.tar.gz" if arm else "bin-macos-x64.tar.gz"
-        gpu_want = None
+        cpu = "bin-macos-arm64.tar.gz" if arm else "bin-macos-x64.tar.gz"
     else:
-        want = "bin-ubuntu-arm64.tar.gz" if arm else "bin-ubuntu-x64.tar.gz"
-        gpu_want = "bin-ubuntu-cuda-13.5-x64.tar.gz"
-    if want_gpu and gpu_want:
-        for asset in assets:
-            if asset["name"].endswith(gpu_want):
-                return asset
-    for asset in assets:
-        if asset["name"].endswith(want):
-            return asset
-    return None
+        cpu = "bin-ubuntu-arm64.tar.gz" if arm else "bin-ubuntu-x64.tar.gz"
+        pattern = r"-bin-ubuntu-cuda-(\d+)\.(\d+)(?:\.\d+)?-(arm64|x64)\.tar\.gz$"
+    if want_gpu and pattern:
+        best = None
+        too_new = []
+        for asset in main:
+            match = re.search(pattern, asset["name"])
+            if not match or match.group(3) != arch:
+                continue
+            version = (int(match.group(1)), int(match.group(2)))
+            if driver_cuda and version > driver_cuda:
+                too_new.append(version)
+                continue
+            if best is None or version > best[0]:
+                best = (version, asset)
+        if best:
+            version, asset = best
+            runtime_asset = None
+            for cand in runtime:
+                match = re.search(pattern, cand["name"])
+                if not match or match.group(3) != arch:
+                    continue
+                if (int(match.group(1)), int(match.group(2))) == version:
+                    runtime_asset = cand
+                    break
+            return {"asset": asset, "runtime": runtime_asset, "why": ""}
+        if driver_cuda and too_new:
+            why = ("الـdriver بيشيل CUDA %d.%d، وأقل حزمة CUDA منشورة محتاجة %d.%d"
+                   % (driver_cuda[0], driver_cuda[1], min(too_new)[0], min(too_new)[1]))
+        else:
+            why = "مفيش حزمة CUDA منشورة للنظام ده (%s/%s)" % (platform.system(), platform.machine())
+    for asset in main:
+        if asset["name"].endswith(cpu):
+            return {"asset": asset, "runtime": None, "why": why}
+    return {"asset": None, "runtime": None, "why": why}
 
 
 def find_runner():
@@ -599,7 +678,20 @@ def cmd_setup(args):
              "  What to do: wait a couple of minutes and run the same command again "
              "(GitHub's limit resets on its own); if it repeats, check the connection.")
         return 2
-    asset = pick_asset(release.get("assets", []), want_gpu=use_gpu)
+    driver_cuda = driver_cuda_version()
+    picked = pick_asset(release.get("assets", []), want_gpu=use_gpu, driver_cuda=driver_cuda)
+    asset = picked.get("asset")
+    runtime_asset = picked.get("runtime")
+    if use_gpu and driver_cuda:
+        say2("  الـdriver بيشيل CUDA %d.%d." % (driver_cuda[0], driver_cuda[1]),
+             "  The driver supports CUDA %d.%d." % (driver_cuda[0], driver_cuda[1]))
+    if use_gpu and asset is not None and "cuda" not in asset["name"].lower():
+        # الحزمة اللي هتنزل مش CUDA: لازم أقول ليه، مش أسكت وأشغّل على المعالج.
+        say2("  الحزمة اللي هتنزل مش CUDA: %s." % (picked.get("why") or "مفيش حزمة CUDA مناسبة"),
+             "  The package that will be used is not a CUDA build: %s."
+             % (picked.get("why") or "no suitable CUDA build"))
+        say2("  يعني الرد هيبقى على المعالج، مش على كارت الشاشة. ده مش خطأ في التسطيب.",
+             "  So answers run on the CPU, not the graphics card. That is not an install error.")
     if not asset:
         names = [a.get("name", "") for a in release.get("assets", [])]
         say2("  مفيش نسخة مناسبة لنظامك (%s/%s) في الإصدار %s."
@@ -613,7 +705,13 @@ def cmd_setup(args):
                  "  What the release does have: %s" % ", ".join(names[:8]))
         return 2
     runner_size = asset["size"]
+    runtime_size = (runtime_asset or {}).get("size", 0)
     say("  %s  (%s)" % (asset["name"], human(runner_size)))
+    if runtime_asset:
+        say2("  ومعاها حزمة الـruntime بتاعة نفس إصدار CUDA: %s (%s)"
+             % (runtime_asset["name"], human(runtime_size)),
+             "  plus the runtime package for the same CUDA version: %s (%s)"
+             % (runtime_asset["name"], human(runtime_size)))
 
     # اللي هننزّله كله: المشغّل + موديل الإجابة + موديل الكود (لو مش موجود)
     wanted = [(key, spec)]
@@ -636,7 +734,7 @@ def cmd_setup(args):
         if not msize:
             msize = head_size(murl)
         planned.append({"key": mkey, "spec": mspec, "url": murl, "size": msize})
-    need_total = runner_size + sum(item["size"] for item in planned)
+    need_total = runner_size + runtime_size + sum(item["size"] for item in planned)
     bdir = brain_dir()
     try:
         os.makedirs(bdir, exist_ok=True)
@@ -750,16 +848,37 @@ def cmd_setup(args):
         say("  نفس الأمر هيكمّل من الجزء اللي نزل.")
         return 2
     say("  نزل %s في %s" % (human(size), elapsed_word(took)))
+    runtime_path = None
+    if runtime_asset:
+        runtime_sha = asset_digest(runtime_asset)
+        if not runtime_sha:
+            say2("  حزمة الـruntime مش ناشرة بصمة، فمش هسطّبها: الحجم مش تأكيد.",
+                 "  The runtime package publishes no digest, so I will not install it: size is not verification.")
+            return 2
+        runtime_path = os.path.join(dl_dir, runtime_asset["name"])
+        try:
+            download(runtime_asset["browser_download_url"], runtime_path, runtime_size,
+                     "runtime", sha256=runtime_sha)
+        except KeyboardInterrupt:
+            return 130
+        except Exception as exc:
+            say2("  تنزيل حزمة الـruntime فشل: %s" % exc,
+                 "  The runtime package download failed: %s" % exc)
+            return 2
     say("  بفك الضغط جوه %s" % runner_dir)
-    binary, problem = install_runner(path, runner_dir)
+    binary, problem = install_runner(path, runner_dir,
+                                     extra_archives=[runtime_path] if runtime_path else [])
     if not binary:
         say2("  %s" % problem, "  %s" % problem)
         return 2
     say("  المشغّل: %s" % binary)
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+    for leftover in (path, runtime_path):
+        if not leftover:
+            continue
+        try:
+            os.remove(leftover)
+        except OSError:
+            pass
 
     say("")
     say("2) الموديل:")
