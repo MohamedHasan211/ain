@@ -179,13 +179,13 @@ RULES = [
     (r"^  كل فولدر في المسارات دي اتقرا من غير مشاكل\.$", "  every folder under those roots was read without problems."),
     (r"^  دي أول فهرسة، فمفيش حاجة تتقارن بيها لسه\.$", "  this is the first index, so there is nothing to compare with yet."),
     # --- the shared footer
-    (r"^الأداة دي بتقرا بس:.*$",
-     "This tool only reads: it does not delete, move or change any file outside its own data folder."),
+    (r"^الأمر ده بيقرا بس:.*$",
+     "This command only reads: it does not delete, move or change any file outside its own data folder."),
     (r"^عين بيقيس حاجة الجهاز وبيتصرف في اللي هو عمله بس:.*$",
      "ain measures the machine and only acts on what it created itself: it does not delete your files, "
      "does not close a program that is not its own, and does not touch any account."),
-    (r"^عين بيمشي لوحده على أهدافك بالترتيب.*$",
-     "ain works through your goals in order on its own. It does not delete, does not move anything "
+    (r"^عين بيمشي على أهدافك بالترتيب لما اللوب يشتغل.*$",
+     "ain works through your goals in order when the loop runs. It does not delete, does not move anything "
      "outside a folder you named, does not touch accounts, does not spend money. Stop it with: ain goal stop"),
 
     # --- health
@@ -535,13 +535,19 @@ RULES = [
     (r"^الأداة دي بتحرّك حاجة واحدة بس: بتكتب في فولدر بياناتها\. ما بتمسحش، وما بتنقلش، وما بتلمس أي حساب، وما بتصرفش أي فلوس\.$",
      "this tool changes one thing: it writes inside its own data folder. It does not delete, does not move, does not touch any account, and does not spend money."),
     (r"^عين: الأهداف$", "ain: goals"),
+    (r"^  اللوب: متوقف \(ترجّعه: ain goal start\)$", "  the loop: stopped (restart it: ain goal start)"),
+    (r"^  اللوب: شغال دلوقت \(جولة (.+)\)$", r"  the loop: running now (run \1)"),
+    (r"^  اللوب: مش شغال\. مفيش حاجة بتمشيه لوحده: ain goal run هو اللي بيمشيه\.$",
+     "  the loop: not running. Nothing starts it on its own: `ain goal run` is what runs it."),
     (r"^  اللوب: (.+)$", r"  the loop: \1"),
     (r"^  #(\d+)  أولوية (\d+)  (.+)  — (.+)$", r"  #\1  priority \2  \3  - \4"),
     (r"^  آخر ساعة: مفيش أي خطوة$", "  last hour: no steps"),
     (r"^  تشيل هدف: ain goal remove (\d+)   \|   توقف اللوب: ain goal stop   \|   ترجّعه: ain goal start$",
      r"  remove a goal: ain goal remove \1   |   stop the loop: ain goal stop   |   restart it: ain goal start"),
-    (r"^  البص على النافذة كل (\d+) ثانية، النص كل (\d+) ثانية، الصوت (.+)\.$",
-     r"  watching the window every \1 s, its text every \2 s, audio \3."),
+    (r"^  الإعدادات لما يشتغل: النافذة كل (\d+) ثانية، نصها كل (\d+) ثانية، الصوت مفتوح\.$",
+     r"  settings when it runs: the window every \1 s, its text every \2 s, audio on."),
+    (r"^  الإعدادات لما يشتغل: النافذة كل (\d+) ثانية، نصها كل (\d+) ثانية، الصوت مقفول\.$",
+     r"  settings when it runs: the window every \1 s, its text every \2 s, audio off."),
     # --- ain ui (windows, tree, click, set, log)
     (r"^عين بيتحكم في البرامج عن طريق واجهة ويندوز نفسها \(UI Automation\)، وبيتحقق من كل حركة بعدها\. ما بيدّعيش إنه عمل حاجة وهو مش متأكد\.$",
      "ain drives programs through the Windows interface itself (UI Automation), and checks every action afterwards. It does not claim to have done something it is not sure about."),
