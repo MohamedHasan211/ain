@@ -23,7 +23,7 @@ import ain_fetch
 
 from ain_core import (
     open_out,
-    HOME, READONLY_NOTE, say, human, files_word, dirs_word, docs_word, chars_word,
+    HOME, READONLY_NOTE, say, say2, human, files_word, dirs_word, docs_word, chars_word,
     pages_word, banned_word, failed_word, secs_word, dt, ago, elapsed_word,
     guard_write, write_json, read_json, norm_ar, clip_text,
 )
@@ -1255,7 +1255,9 @@ def cmd_ask(args):
             end = min(len(body), group[-1] + 2)
             passage = "\n".join(line for line in body[start:end] if line.strip())
             score = len(group) * 10 + sum(norm_ar(passage).count(w) for w in words)
-            hits.append({"entry": entry, "line": start + 1, "passage": passage[:700], "score": score})
+            hits.append({"entry": entry, "line": start + 1, "passage": passage[:700],
+                         "passage_cut": len(passage) > 700, "passage_len": len(passage),
+                         "score": score})
     hits.sort(key=lambda h: -h["score"])
     say("لقيت %d مقطع في %s. النص اللي اتقرا: %s."
         % (len(hits), docs_word(len(docs)), chars_word(scanned_chars)))
@@ -1278,6 +1280,11 @@ def cmd_ask(args):
             if entry.get("title"):
                 say("  الملف: %s" % entry["title"])
         say("  السطر %d من نص المستند، اتجمع %s" % (hit["line"], ago(entry["at"])))
+        if hit.get("passage_cut"):
+            say2("      (المقطع أطول من ٧٠٠ حرف: اللي تحت أوله بس، والنص الكامل في: %s)"
+                 % entry["source"],
+                 "      (the passage is longer than 700 characters: below is only its start, the full text is in: %s)"
+                 % entry["source"])
         for line in hit["passage"].split("\n"):
             shown, cut = clip_text(line, 300)
             say("    | %s" % shown)
