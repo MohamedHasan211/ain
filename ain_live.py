@@ -882,6 +882,48 @@ WHISPER_MODELS = {
 }
 
 
+def install_whisper_archive(archive_path, target):
+    """بيفك أرشيف whisper في فولدر جانبي، وبينقل الملفات بس بعد ما يلاقي المشغّل.
+
+    بيرجع (مسار المشغّل أو None، رسالة). لو الفك فشل أو مفيش مشغّل، اللي
+    موجود في الفولدر بيفضل زي ما هو.
+    """
+    import ain_brain
+    staging = os.path.join(target, ".staging")
+    if os.path.isdir(staging):
+        shutil.rmtree(staging, ignore_errors=True)
+    try:
+        ain_brain.extract_archive(archive_path, staging)
+        found = None
+        for root, _dirs, files in os.walk(staging):
+            for name in files:
+                if name in ("whisper-cli.exe", "main.exe", "whisper-cli", "main"):
+                    found = os.path.join(root, name)
+                    break
+            if found:
+                break
+        if not found:
+            shutil.rmtree(staging, ignore_errors=True)
+            return None, "مفيش مشغّل whisper جوه الأرشيف، واللي كان موجود فضل زي ما هو."
+        rel = os.path.relpath(found, staging)
+        for name in os.listdir(staging):
+            src = os.path.join(staging, name)
+            dst = os.path.join(target, name)
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                if os.path.isfile(dst):
+                    os.remove(dst)
+                elif os.path.isdir(dst):
+                    shutil.rmtree(dst, ignore_errors=True)
+                shutil.move(src, dst)
+        shutil.rmtree(staging, ignore_errors=True)
+    except Exception as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        return None, "فك الضغط فشل: %s — واللي كان موجود فضل زي ما هو." % exc
+    return os.path.join(target, rel), ""
+
+
 def whisper_dir():
     import ain_brain
     return os.path.join(ain_brain.brain_dir(), "whisper")
@@ -904,6 +946,7 @@ def cmd_live_setup(args):
     say("  المكان: %s" % target)
     say("")
 
+    runner_sha_used = ""
     binary = whisper_binary()
     if binary:
         say("  المشغّل موجود خلاص: %s" % binary)
@@ -926,33 +969,66 @@ def cmd_live_setup(args):
             return 2
         say("  %s — %s" % (asset["name"], human(asset["size"])))
         archive = os.path.join(target, asset["name"])
-        try:
-            ain_brain.download(asset["browser_download_url"], archive, asset["size"], asset["name"])
-            ain_brain.extract_archive(archive, target)
-        except Exception as exc:
-            say("  التنزيل أو فك الضغط فشل: %s" % exc)
+        asset_sha = ain_brain.asset_digest(asset)
+        if not asset_sha:
+            say2("  الإصدار ده مش ناشر بصمة sha256 للأرشيف، فمش هسطّبه: الحجم مش تأكيد.",
+                 "  That release publishes no sha256 for the archive, so I will not install it: size is not verification.")
+            say2("  اللي شغال على الجهاز زي ما هو.", "  Whatever works on this machine stays as it is.")
             return 2
+        say2("  بصمة الأرشيف منشورة (%s...)، وهتتأكد بعد التنزيل." % asset_sha[:12],
+             "  The archive has a published digest (%s...); it is checked after the download." % asset_sha[:12])
+        try:
+            ain_brain.download(asset["browser_download_url"], archive, asset["size"],
+                               asset["name"], sha256=asset_sha)
+        except Exception as exc:
+            say("  التنزيل فشل: %s" % exc)
+            return 2
+        binary, problem = install_whisper_archive(archive, target)
         try:
             os.remove(archive)
         except OSError:
             pass
-        binary = whisper_binary()
         if not binary:
-            say("  فكيت الضغط بس مش لاقي المشغّل جوه %s. السمع مش هيشتغل." % target)
+            say2("  %s" % problem, "  %s" % problem)
             return 2
+        runner_sha_used = asset_sha
         say("  المشغّل جاهز: %s" % binary)
 
     model_path_target = os.path.join(target, model_file)
+    model_sha = ain_brain.model_sha("ggerganov/whisper.cpp", model_file)
     if os.path.isfile(model_path_target):
-        say("  الموديل موجود خلاص: %s" % human(os.path.getsize(model_path_target)))
-    else:
+        if model_sha:
+            real = ain_brain.sha256_of(model_path_target)
+            if real == model_sha:
+                say2("  الموديل موجود، وبصمته مطابقة للمنشورة: %s" % human(os.path.getsize(model_path_target)),
+                     "  The model is there and its digest matches the published one: %s" % human(os.path.getsize(model_path_target)))
+            else:
+                say2("  الموديل الموجود بصمته مش مطابقة للمنشورة، فهنزّله من جديد.",
+                     "  The model on disk does not match the published digest, so it will be downloaded again.")
+                try:
+                    os.remove(model_path_target)
+                except OSError:
+                    pass
+        else:
+            say2("  الموديل موجود (%s)، ومفيش بصمة منشورة أتأكد منها: مش بقول إنه سليم."
+                 % human(os.path.getsize(model_path_target)),
+                 "  The model is there (%s) and no published digest is available, so I am not calling it verified."
+                 % human(os.path.getsize(model_path_target)))
+    if not os.path.isfile(model_path_target):
+        if not model_sha:
+            say2("  Hugging Face مش ناشر بصمة للموديل ده، فمش هنزّله: الحجم مش تأكيد.",
+                 "  Hugging Face publishes no digest for that model, so I will not download it: size is not verification.")
+            return 2
         try:
             size = ain_brain.head_size(model_url)
         except Exception:
             size = 0
         say("  هنزّل الموديل: %s%s" % (model_file, (" — " + human(size)) if size else ""))
+        say2("  بصمة الموديل منشورة (%s...)، وهتتأكد بعد التنزيل." % model_sha[:12],
+             "  The model has a published digest (%s...); it is checked after the download." % model_sha[:12])
         try:
-            _, got, took = ain_brain.download(model_url, model_path_target, size, model_file)
+            _, got, took = ain_brain.download(model_url, model_path_target, size, model_file,
+                                              sha256=model_sha)
         except KeyboardInterrupt:
             say("  اتقطع. الجزء محفوظ، ونفس الأمر هيكمّل.")
             return 130
@@ -963,6 +1039,9 @@ def cmd_live_setup(args):
 
     st = load_state()
     st["whisper_model"] = model_file
+    st["whisper_model_sha256"] = model_sha
+    if runner_sha_used:
+        st["whisper_runner_sha256"] = runner_sha_used
     st["audio"] = True
     save_state(st)
     say("")
