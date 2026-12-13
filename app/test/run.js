@@ -17,6 +17,7 @@ const storeMod = require(path.join(ROOT, 'store.js'));
 const updater = require(path.join(ROOT, 'updater.js'));
 const i18n = require(path.join(ROOT, 'ui', 'i18n.js'));
 const basisMod = require(path.join(ROOT, 'basis.js'));
+const engineMod = require(path.join(ROOT, 'engine.js'));
 
 const CASES = [];
 function test(name, fn) { CASES.push({ name: name, fn: fn }); }
@@ -332,6 +333,121 @@ test('النافذة ما بتبعتش ولا بتمسح حاجة: مفيش أف
   const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
   assert.ok(main.indexOf("runAin(['status']") >= 0, 'المحرّك بيتنادى بأمر قراءة بس');
   assert.ok(!/runAin\(\['do'/.test(main), 'الشاشة دي بتنده أمر فعل من عيلة do');
+});
+
+/* ---------- المحرّك: مضمّن ولا في شجرة التطوير ---------- */
+test('المحرّك بيتلاقى مضمّن في النسخة، وبعده في شجرة التطوير، ولو مش موجود بيقول', function () {
+  const dir = tmp();
+  const appDir = path.join(dir, 'app');
+  fs.mkdirSync(appDir, { recursive: true });
+
+  /* ١) مفيش حاجة */
+  assert.strictEqual(engineMod.resolveEngine(appDir).where, 'missing');
+  assert.strictEqual(engineMod.resolveEngine(appDir).script, null);
+
+  /* ٢) شجرة التطوير: ain.py جنب app/ */
+  fs.writeFileSync(path.join(dir, 'ain.py'), '# engine\n');
+  const dev = engineMod.resolveEngine(appDir);
+  assert.strictEqual(dev.where, 'dev-tree');
+  assert.strictEqual(path.basename(dev.script), 'ain.py');
+  assert.strictEqual(path.resolve(dev.dir), path.resolve(dir));
+
+  /* ٣) النسخة المتسطّبة: ain.py جوه app/engine، وبيغلب شجرة التطوير */
+  fs.mkdirSync(path.join(appDir, 'engine'), { recursive: true });
+  fs.writeFileSync(path.join(appDir, 'engine', 'ain.py'), '# bundled\n');
+  const bundled = engineMod.resolveEngine(appDir);
+  assert.strictEqual(bundled.where, 'bundled');
+  assert.strictEqual(path.resolve(bundled.dir), path.resolve(path.join(appDir, 'engine')));
+});
+
+test('رسالة عطل الموديل بتتقال بلغة الشاشة، مش عربي في نص شاشة إنجليزي', function () {
+  const modelmsg = require(path.join(ROOT, 'modelmsg.js'));
+  const AR = /[\u0600-\u06FF]/;
+  modelmsg.CODES.forEach(function (code) {
+    const en = modelmsg.say(code, 'en');
+    const ar = modelmsg.say(code, 'ar');
+    assert.ok(en && !AR.test(en), 'كود ' + code + ' مفيش له سطر إنجليزي');
+    assert.ok(ar && AR.test(ar), 'كود ' + code + ' مفيش له سطر عربي');
+    assert.notStrictEqual(en, ar);
+  });
+  assert.strictEqual(modelmsg.say('unknown-code', 'en', 'raw text'), 'raw text');
+});
+
+test('الموديل لما يرفض، الخطأ بيمشي ومعه كوده', function () {
+  const dir = tmp();
+  const man = { models: { tiny: { label: 'X', label_en: 'X', bytes: 10, minRamGb: 1, url: 'https://x/y.gguf', sha256: 'a'.repeat(64) } }, limits: {} };
+  const inst = lm.createLocalModel({ dir: dir, dataDir: dir, manifest: man, ramGb: 8 });
+  return inst.complete('hi', {}).then(function () {
+    throw new Error('المفروض يفشل: مفيش مشغّل');
+  }, function (e) {
+    assert.strictEqual(e.code, 'needs-runner', 'الكود مش موجود على الخطأ');
+    fs.writeFileSync(path.join(dir, 'llama-server'), '');
+    return inst.complete('hi', {}).then(function () {
+      throw new Error('المفروض يفشل: مفيش ملف موديل');
+    }, function (e2) {
+      assert.strictEqual(e2.code, 'needs-model');
+    });
+  });
+});
+
+test('اسم الموديل بيتقال بلغة الشاشة في الصف والخانه', function () {
+  const man = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', 'llm', 'model.json'), 'utf8'));
+  Object.keys(man.models).forEach(function (id) {
+    const m = man.models[id];
+    assert.ok(m.label_en && /^[\x20-\x7E]+$/.test(m.label_en), 'موديل ' + id + ' مفيش له اسم إنجليزي');
+  });
+  assert.strictEqual(i18n.labelFor('en', { label: 'عربي', label_en: 'English' }), 'English');
+  assert.strictEqual(i18n.labelFor('ar', { label: 'عربي', label_en: 'English' }), 'عربي');
+  assert.strictEqual(i18n.labelFor('en', { label: 'عربي' }), 'عربي', 'لو مفيش إنجليزي بنرجع العربي مش الفراغ');
+  assert.strictEqual(i18n.labelFor('en', null), '');
+});
+
+test('بايثون: المضمّن في النسخة بيتفضّل على اللي على الجهاز', function () {
+  const dir = tmp();
+  const appDir = path.join(dir, 'app');
+  fs.mkdirSync(appDir, { recursive: true });
+
+  const none = engineMod.resolveInterpreter(appDir, 'win32');
+  assert.strictEqual(none.where, 'system');
+  assert.strictEqual(none.exe, null);
+
+  fs.mkdirSync(path.join(appDir, 'python'), { recursive: true });
+  fs.writeFileSync(path.join(appDir, 'python', 'python.exe'), 'x');
+  const win = engineMod.resolveInterpreter(appDir, 'win32');
+  assert.strictEqual(win.where, 'bundled', 'بايثون المضمّن ما اتلقاش على ويندوز');
+  assert.strictEqual(path.basename(win.exe), 'python.exe');
+
+  const posix = engineMod.resolveInterpreter(appDir, 'linux');
+  assert.strictEqual(posix.where, 'system', 'على لينكس ما لازمش ياخد python.exe بتاع ويندوز');
+
+  fs.writeFileSync(path.join(appDir, 'python', 'python3'), 'x');
+  assert.strictEqual(engineMod.resolveInterpreter(appDir, 'linux').where, 'bundled');
+});
+
+test('قايمة بايثون المضمّن ليها بصمة منشورة، والوركفلو بيتحقق منها قبل الفك', function () {
+  const man = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', 'python', 'python.json'), 'utf8'));
+  assert.ok(/^[0-9a-f]{64}$/.test(man.sha256), 'بصمة بايثون مش sha256');
+  assert.ok(man.bytes > 1000000, 'حجم بايثون مش معقول');
+  assert.ok(/^https:\/\/www\.python\.org\//.test(man.url), 'الرابط مش من python.org');
+  assert.ok(/spdx\.json$/.test(man.source), 'مفيش مصدر منشور للبصمة');
+  const wf = fs.readFileSync(path.join(ROOT, '..', '.github', 'workflows', 'build-windows.yml'), 'utf8');
+  assert.ok(/Bundle the Python runtime/.test(wf), 'الوركفلو مفيش فيه خطوة حزم بايثون');
+  assert.ok(/Get-FileHash \$zip -Algorithm SHA256/.test(wf), 'الوركفلو مش بيتحقق من بصمة بايثون');
+  const i = wf.indexOf('Bundle the Python runtime');
+  const j = wf.indexOf('Put the app where Electron looks for it');
+  assert.ok(i < j, 'حزم بايثون لازم يبقى قبل نسخ app إلى resources');
+});
+
+test('النسخة اللي بتتشحن فيها المحرّك — الوركفلو بينسخه قبل ما يتحزم', function () {
+  const wf = fs.readFileSync(path.join(ROOT, '..', '.github', 'workflows', 'build-windows.yml'), 'utf8');
+  const bundleAt = wf.indexOf('Bundle the engine next to the app');
+  const copyAt = wf.indexOf('Put the app where Electron looks for it');
+  assert.ok(bundleAt > 0, 'الوركفلو مفيش فيه خطوة بتحزم المحرّك');
+  assert.ok(copyAt > bundleAt, 'خطوة حزم المحرّك لازم تبقى قبل نسخ app إلى resources');
+  assert.ok(/Copy-Item -Path 'ain\*\.py'/.test(wf), 'خطوة الحزم مش بتنسخ ملفات ain*.py');
+  const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(/require\('\.\/engine'\)/.test(main), 'main.js مش بيستخدم محدد مسار المحرّك');
+  assert.ok(main.indexOf("path.join(ROOT, 'ain.py')") < 0, 'main.js لسه بينادي مسار المحرّك القديم');
 });
 
 /* ---------- التنزيل: القطع مش تلف ----------
