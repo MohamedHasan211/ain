@@ -131,53 +131,111 @@ def read_log():
 
 
 # ------------------------------------------------------------------ state
-def state():
-    import ain_mem
-    import ain_auto
-
-    st = {"index_age_hours": None, "docs": 0, "chars": 0, "queued": 0,
-          "folders": [], "new_files": 0, "vectors": 0, "vec_model": False,
-          "subject_pending": {}}
+def _part_index():
+    part = {"index_age_hours": None, "index_files": 0}
     index = read_json(INDEX_PATH)
     if index:
-        st["index_age_hours"] = (time.time() - index.get("scanned_at", 0)) / 3600.0
-        st["index_files"] = index.get("file_count", 0)
+        part["index_age_hours"] = (time.time() - index.get("scanned_at", 0)) / 3600.0
+        part["index_files"] = index.get("file_count", 0)
+    return part
+
+
+def _part_mem():
+    import ain_mem
+    part = {"docs": 0, "chars": 0}
     try:
         stats = ain_mem.memory_stats()
-        st["docs"] = stats.get("docs", 0)
-        st["chars"] = stats.get("chars", 0)
+        part["docs"] = stats.get("docs", 0)
+        part["chars"] = stats.get("chars", 0)
     except Exception:
         pass
+    return part
+
+
+def _part_queue():
+    import ain_auto
+    part = {"queued": 0, "subject_pending": {}}
     try:
         import ain_learn
         for subject in ain_learn.SUBJECTS:
             pending = ain_auto.pending_for_subject(subject)
             if pending:
-                st["subject_pending"][subject] = pending
-                st["queued"] += pending
+                part["subject_pending"][subject] = pending
+                part["queued"] += pending
     except Exception:
         pass
+    return part
+
+
+def _part_folders():
+    import ain_auto
+    part = {"folders": [], "new_files": 0}
     conf = ain_auto.load_conf()
-    st["folders"] = conf.get("folders", [])
+    part["folders"] = conf.get("folders", [])
     try:
         seen = ain_auto.load_seen()
-        for folder in st["folders"]:
+        for folder in part["folders"]:
             if not os.path.isdir(folder):
                 continue
             scan = ain_auto.scan_folder(folder)
             old = seen.get(folder, {})
             for path, info in scan["files"].items():
                 if path not in old or old[path] != [info["s"], info["m"]]:
-                    st["new_files"] += 1
+                    part["new_files"] += 1
     except Exception:
         pass
+    return part
+
+
+def _part_vectors():
+    part = {"vectors": 0, "vec_model": False}
     try:
         import ain_vec
-        st["vectors"] = len(ain_vec.load_chunks())
-        st["vec_model"] = os.path.isfile(ain_vec.model_path())
+        part["vectors"] = len(ain_vec.load_chunks())
+        part["vec_model"] = os.path.isfile(ain_vec.model_path())
     except Exception:
-        st["vec_model"] = False
+        part["vec_model"] = False
+    return part
+
+
+PARTS = {"index": _part_index, "mem": _part_mem, "queue": _part_queue,
+         "folders": _part_folders, "vectors": _part_vectors}
+
+# الخطوة بتغيّر إيه في الحالة. اللي مش مذكور هنا بيتشال من الكاش بعد أي خطوة
+# مش معروفة، عشان ما نقراش قيمة قديمة على إنها الحالة دلوقت.
+STEP_TOUCHES = {"index": ("index", "folders"), "report": ("folders",),
+                "learn": ("queue",), "vec_index": ("vectors",), "health": ()}
+
+
+def state(cache=None):
+    """حالة عين اللي بيختار عليها الخطوة.
+
+    قبل كده كل خطوة كانت بتعيد مسح كل فولدر متسجل وتحميل ملف المتجهات كله،
+    فجولة من ٥ خطوات كانت بتعمل ٥ مسحات. دلوقت الـcache بيخلي الجزء الغالي
+    يتمرة واحدة، و`invalidate` بتشيل اللي الخطوة اللي فاتت تقدر تغيّره.
+    """
+    if cache is None:
+        cache = {}
+    st = {}
+    for name, build in PARTS.items():
+        if name not in cache:
+            cache[name] = build()
+        for key, value in cache[name].items():
+            if isinstance(value, dict):
+                value = dict(value)
+            elif isinstance(value, list):
+                value = list(value)
+            st[key] = value
+    st.setdefault("index_files", 0)
     return st
+
+
+def invalidate(cache, step):
+    """بعد خطوة: ارمي من الكاش الحاجات اللي الخطوة دي تقدر تكون غيّرتها."""
+    if cache is None:
+        return
+    for name in STEP_TOUCHES.get(step, tuple(PARTS)):
+        cache.pop(name, None)
 
 
 def goal_kind(goal):
@@ -231,7 +289,14 @@ def _step_ar(step):
 
 
 # ------------------------------------------------------------------ act
-def run_cmd(args, timeout=900):
+def run_cmd(args, timeout=900, deadline=None):
+    """بيشغّل أمر عين ويرجّع (الكود، آخر سطر).
+
+    لو فيه deadline للجولة، الأمر بياخد الأقل بين وقته الطبيعي وبين اللي فاضل من السقف،
+    عشان خطوة واحدة (مثل vec index بـ1800 ثانية) ما تعدّيش سقف الجولة والسقف مايتحسبش إلا بين الخطوات.
+    """
+    if deadline is not None:
+        timeout = max(1, min(int(timeout), int(deadline - time.time())))
     here = os.path.dirname(os.path.abspath(__file__))
     cmd = [sys.executable, os.path.join(here, "ain.py")] + args
     try:
@@ -244,15 +309,15 @@ def run_cmd(args, timeout=900):
     return proc.returncode, tail[0][:200]
 
 
-def act(step, st):
+def act(step, st, deadline=None):
     if step == "index":
-        code, line = run_cmd(["index"])
+        code, line = run_cmd(["index"], deadline=deadline)
         return {"did": "ain index", "code": code, "result": line}
     if step == "report":
         folder = st["folders"][0] if st["folders"] else None
         if not folder:
             return {"did": "مفيش فولدر", "code": 0, "result": "مفيش فولدر متسجل"}
-        code, line = run_cmd(["do", "report", folder])
+        code, line = run_cmd(["do", "report", folder], deadline=deadline)
         try:
             import ain_auto
             ain_auto.watch_once(ain_auto.load_conf(), "goal-report")
@@ -261,14 +326,15 @@ def act(step, st):
         return {"did": "ain do report %s" % folder, "code": code, "result": line}
     if step == "learn":
         subject = max(st["subject_pending"], key=lambda k: st["subject_pending"][k])
-        code, line = run_cmd(["learn", subject, "--seconds", "90"], timeout=900)
+        code, line = run_cmd(["learn", subject, "--seconds", "90"], timeout=900,
+                             deadline=deadline)
         return {"did": "ain learn %s" % subject, "code": code, "result": line}
     if step == "health":
-        code, line = run_cmd(["health", "--fix", "--quiet"], timeout=180)
+        code, line = run_cmd(["health", "--fix", "--quiet"], timeout=180, deadline=deadline)
         return {"did": "ain health --fix", "code": code,
                 "result": line or "مفيش مشكلة دلوقت"}
     if step == "vec_index":
-        code, line = run_cmd(["vec", "index"], timeout=1800)
+        code, line = run_cmd(["vec", "index"], timeout=1800, deadline=deadline)
         return {"did": "ain vec index", "code": code, "result": line}
     return {"did": None, "code": 0, "result": ""}
 
@@ -286,6 +352,8 @@ def cmd_goal_run(args):
     max_steps = args.steps or MAX_STEPS
     max_seconds = args.seconds or MAX_SECONDS
     started = time.time()
+    deadline = started + max_seconds
+    cache = {}
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     say("عين: بمشي على أهدافك")
     for goal in goals:
@@ -302,7 +370,7 @@ def cmd_goal_run(args):
             break
         say("  الهدف #%d: %s" % (goal["id"], goal["text"]))
         while steps_done < max_steps and time.time() - started < max_seconds:
-            st = state()
+            st = state(cache)
             step, why = decide(st, goal)
             if step in ("done", "idle_watch"):
                 if step == "done":
@@ -319,7 +387,8 @@ def cmd_goal_run(args):
             say("    %d) %s — ليه؟ %s" % (steps_done + 1, _step_ar(step), why))
             log({"kind": "step_start", "run": run_id, "goal": goal["id"],
                  "n": steps_done + 1, "why": why, "step": step})
-            result = act(step, st)
+            result = act(step, st, deadline)
+            invalidate(cache, step)
             say("       عملت: %s" % result["did"])
             say("       النتيجة: %s" % result["result"])
             log({"kind": "step", "run": run_id, "goal": goal["id"], "n": steps_done + 1,
