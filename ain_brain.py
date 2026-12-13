@@ -1077,9 +1077,9 @@ def cmd_setup(args):
                                       spec["license"]))
     say("")
 
-    total = runner_size + model_size
+    download_total = runner_size + model_size
     say("اللي هنزّله: %s  (%s مشغّل + %s موديل)."
-        % (human(total) if total else "حجمه مش معروف", human(runner_size),
+        % (human(download_total) if download_total else "حجمه مش معروف", human(runner_size),
            human(model_size) if model_size else "؟"))
     say("الموديل %s براميترز، والترخيص %s — مسموح للاستخدام الشخصي والتجاري بشرط ذكر الترخيص."
         % (spec["params"], spec["license"]))
@@ -1103,10 +1103,12 @@ def cmd_setup(args):
     # السؤال قبل التنزيل: الخطة فوق بالسايز، والمستخدم لازم يقول --yes.
     # من غيره مفيش ولا بايت بيتنزّل. نفس قاعدة ain do delete: خطة، وبعدين --yes.
     if not getattr(args, "yes", False):
-        say2("  ده اللي هيتنزّل: %s. مفيش حاجة اتنزّلت لسه، ومفيش حاجة اتغيرت."
-             % (human(total) if total else "الحجم مش معروف"),
-             "  That is %s to download. Nothing has been downloaded yet and nothing was changed."
-             % (human(total) if total else "the size is unknown"))
+        say2("  ده اللي هيتنزّل: %s." % (human(download_total) if download_total else "الحجم مش معروف"),
+             "  That is %s to download." % (human(download_total) if download_total else "the size is unknown"))
+        say2("  مفيش ولا ملف اتنزّل. اللي حصل لحد هنا: فولدر الموديلات اتجهّز%s."
+             % ("، والمسار الجديد اتحفظ في الإعدادات" if getattr(args, "dir", None) else ""),
+             "  No file has been downloaded. What did happen: the models folder was created%s."
+             % (", and the new path was saved in the settings" if getattr(args, "dir", None) else ""))
         say2("  لو ده اللي عايزه: ain brain setup --yes",
              "  If that is what you want: ain brain setup --yes")
         return 2
