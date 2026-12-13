@@ -381,7 +381,7 @@ test('الموديل لما يرفض، الخطأ بيمشي ومعه كوده',
     throw new Error('المفروض يفشل: مفيش مشغّل');
   }, function (e) {
     assert.strictEqual(e.code, 'needs-runner', 'الكود مش موجود على الخطأ');
-    fs.writeFileSync(path.join(dir, 'llama-server'), '');
+    fs.writeFileSync(path.join(dir, lm.runnerName()), '');   /* نفس الاسم اللي الكود بيدوّر عليه */
     return inst.complete('hi', {}).then(function () {
       throw new Error('المفروض يفشل: مفيش ملف موديل');
     }, function (e2) {
