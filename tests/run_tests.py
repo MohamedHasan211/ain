@@ -6218,6 +6218,60 @@ def test_do_write_integration_end_to_end():
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
+@test
+def test_a_fresh_read_reads_the_page_again():
+    """read --fresh: الصفحة بتتقرا تاني فعلاً، مش "0 صفحة" بنجاح.
+
+    قبل كده --fresh كانت بتسيب الطابور زي ما هو، فالصفحة كانت في "اتقروا" وبتتخطى:
+    الأمر بيقول هقراها، وبعدين "0 صفحة اترقت" ويكمّل بكود 0. الاختبار بيسأل هل
+    الصفحة اتقرت، مش هل الأمر خرج بنجاح - كود الخروج عدّى البَج ده من غير ما يشوفه.
+    """
+    import http.server
+    import threading
+    marker = "freshreadmarker"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = ("<html><head><title>fresh page</title></head><body>"
+                    "<p>%s is on this page</p></body></html>" % marker).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    except OSError as exc:
+        print("      coverage: no local socket on this machine (%s), so --fresh was NOT exercised here" % exc)
+        return
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d/page.html" % server.server_address[1]
+    h = home()
+    try:
+        code, out = run(["read", url], h, timeout=180)
+        check(code == 0, "the first read exited %d: %s" % (code, out[-400:]))
+        check("1 page read now" in out or "1 pages read now" in out,
+              "the first read did not read a page: %s" % out[-400:])
+        # المرة التانية من غير --fresh: مفيش جديد، والأمر بيقول كده
+        code2, out2 = run(["read", url], h, timeout=180)
+        check("0 pages read now" in out2 or "nothing is waiting" in out2,
+              "a repeat read did not say it had nothing new: %s" % out2[-400:])
+        # وبـ--fresh: الصفحة بتتقرا تاني فعلاً
+        code3, out3 = run(["read", url, "--fresh"], h, timeout=180)
+        check(code3 == 0, "--fresh exited %d: %s" % (code3, out3[-400:]))
+        check("1 page read now" in out3 or "1 pages read now" in out3,
+              "--fresh read nothing: %s" % out3[-500:])
+        check("0 pages read now" not in out3,
+              "--fresh still reports 0 pages read: %s" % out3[-500:])
+    finally:
+        server.shutdown()
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
