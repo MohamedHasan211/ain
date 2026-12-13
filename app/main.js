@@ -17,6 +17,8 @@ const localmodel = require('./localmodel');
 const updater = require('./updater');
 const math = require('./math');
 const basisMod = require('./basis');
+const engineMod = require('./engine');
+const modelmsg = require('./modelmsg');
 
 app.setName('Ain');
 app.disableHardwareAcceleration();
@@ -70,13 +72,29 @@ function send(channel, payload) {
 }
 
 /* ---------- المحرّك: ain.py كعملية منفصلة ---------- */
+/* المحرّك بيتحدد مرة واحدة: مضمّن جوه النسخة، أو جنب app/ في التطوير، أو
+   مش موجود خالص — والتالت بيقال بالاسم بدل ما ننادي مسار مستحيل. */
+function engine() { return engineMod.resolveEngine(__dirname); }
+
 function runAin(args, timeoutMs) {
+  const eng = engine();
+  const lang = settings().lang === 'en' ? 'en' : 'ar';
+  const interp = engineMod.resolveInterpreter(__dirname);
+  if (!eng.script) {
+    return Promise.resolve({
+      ok: false, code: 'no-engine',
+      error: lang === 'en'
+        ? 'The engine is not bundled with this build, so this panel cannot read it. Ask is not affected.'
+        : 'المحرّك مش مضمّن في النسخة دي، فالخانة دي مش هتقدر تقرا حالته. شاشة اسأل مش متأثرة.'
+    });
+  }
   return new Promise(function (resolve) {
-    const env = Object.assign({}, process.env, { AIN_LANG: settings().lang === 'en' ? 'en' : 'ar' });
+    const env = Object.assign({}, process.env, { AIN_LANG: lang });
     let out = '', err = '', done = false;
     let p;
     try {
-      p = spawn(PY, [path.join(ROOT, 'ain.py')].concat(args), { cwd: ROOT, env: env, windowsHide: true });
+      /* بايثون المضمّن أولًا؛ لو مش موجود (نسخة تطوير) بنستخدم اللي على الجهاز. */
+      p = spawn(interp.exe || PY, [eng.script].concat(args), { cwd: eng.dir, env: env, windowsHide: true });
     } catch (e) {
       return resolve({ ok: false, code: 'spawn', error: String(e && e.message || e) });
     }
@@ -88,7 +106,14 @@ function runAin(args, timeoutMs) {
     p.on('error', function (e) {
       if (done) return;
       done = true; clearTimeout(timer);
-      resolve({ ok: false, code: 'spawn', error: 'مش قادر أشغّل بايثون: ' + (e && e.message || e) });
+      const why = String(e && e.message || e);
+      const none = interp.where === 'system';
+      resolve({ ok: false, code: 'spawn',
+        error: none
+          ? (lang === 'en'
+              ? 'This build has no bundled Python and none was found on the machine (' + why + ').'
+              : 'النسخة دي مفيهاش بايثون مضمّن، ومفيش بايثون على الجهاز (' + why + ').')
+          : (lang === 'en' ? 'Could not start the bundled Python: ' : 'مش قادر أشغّل بايثون المضمّن: ') + why });
     });
     p.on('close', function (code) {
       if (done) return;
@@ -143,13 +168,13 @@ async function handleAsk(req) {
         ? 'No model is installed yet, so I can only compute. Open Settings to see which model fits this machine and its size.'
         : 'مفيش موديل متسطّب لسه، فأنا بحسب بس. افتح الإعدادات تشوف الموديل اللي بيدخل على الجهاز ده وحجمه.';
     } else {
-      send('ask:progress', { stage: st0.ready ? 'thinking' : 'loading-model', model: st0.model.label });
+      send('ask:progress', { stage: st0.ready ? 'thinking' : 'loading-model', model: st0.model.label_en || st0.model.label });
       try {
         const r = await llm().complete(q, { system: systemPrompt(lang, working), maxTokens: 700 });
         answer = String(r.text || '').trim();
-        modelUsed = st0.model.label;
+        modelUsed = lang === 'en' ? (st0.model.label_en || st0.model.label) : st0.model.label;
       } catch (e) {
-        modelError = String(e && e.message || e);
+        modelError = modelmsg.say(e && e.code, lang, String(e && e.message || e));
         log('ask failed: ' + modelError);
         answer = lang === 'en'
           ? 'The model did not answer: ' + modelError + '. The computation above, if any, still stands.'
@@ -223,7 +248,11 @@ function createWindow() {
 ipcMain.handle('app:version', function () { return app.getVersion(); });
 ipcMain.handle('app:open-data', function () { shell.openPath(USER_DIR); return USER_DIR; });
 ipcMain.handle('app:info', function () {
-  return { version: app.getVersion(), userDir: USER_DIR, root: ROOT, python: PY,
+  const eng = engine();
+  const interp = engineMod.resolveInterpreter(__dirname);
+  return { version: app.getVersion(), userDir: USER_DIR, root: ROOT, python: interp.exe || PY,
+    engine: { where: eng.where, script: eng.script },
+    interpreter: { where: interp.where, exe: interp.exe },
     uiProblems: uiProblems, ramGb: Math.round(os.totalmem() / 1073741824),
     freeBytes: localmodel.freeBytes(USER_DIR), platform: process.platform };
 });
