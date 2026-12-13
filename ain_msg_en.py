@@ -13,7 +13,46 @@ import re
 ARABIC = re.compile(r"[\u0600-\u06ff]")
 
 
+# Two rules of thumb for anything added below, learned the hard way:
+# 1. Capture numbers, paths and names - never a whole Arabic phrase. A captured
+#    phrase goes back through _units(), and if anything in it is still Arabic the
+#    line comes out half English with no "[ar]" prefix, so it reads as a broken
+#    translation rather than a miss ("total to store ... من الأصل" became
+#    "من اnoصل" because an older rule turns "لأ" into "no" inside "الأصل").
+# 2. Prefer one rule per sentence shape over a rule per sentence. The plural
+#    forms are the usual trap: Arabic keeps the noun singular after a number.
+# 3. Write the pattern from the literal in the source file, not from what the
+#    console printed. A rule built from a half-remembered sentence never fires,
+#    and a rule that never fires looks exactly like a bypass: the word layer
+#    strips the Arabic words, the line comes out wrong, and there is no "[ar]"
+#    prefix to tell you a rule was missing. Grep the source, copy the literal.
 RULES = [
+    (r"^عين:\ موديل\ البحث\ بالمعنى$", "ain: the search-by-meaning model"),
+    (r"^\ \ الملف:\ مش\ متسطّب\.\ شغّل:\ ain\ vec\ setup$", "  file: not installed. Run: ain vec setup"),
+    (r"^\ \ المشغّل:\ مش\ موجود\ \(شغّل\ ain\ brain\ setup\)$", "  runner: not there (run ain brain setup)"),
+    (r"^\ \ المتجهات:\ مفيش\.\ شغّل:\ ain\ vec\ index$", "  vectors: none. Run: ain vec index"),
+    (r"^\ \ من\ غير\ موديل،\ `ain\ ask`\ بيدوّر\ بالكلمات\ زي\ الأول\ —\ وده\ شغال\ دايمًا\.$", "  without a model, `ain ask` searches by words as before - and that always works."),
+    (r"^  الموديل: (.+) \(MIT \(.+\)\)$", r"  model: \1 (MIT; the original BAAI model, GGUF build by gpustack)"),
+    # --- ain app / vec
+    (r"^عين: البرامج على الجهاز$", "ain: programs on this machine"),
+    (r"^  لقيت ولا برنامج في (.+)\.$", r"  found no program at \1."),
+    (r"^  ملاحظة: ريجستري ويندوز مش متاح على النظام ده$",
+     "  note: the Windows registry is not available on this system"),
+    (r"^  ملاحظة: قائمة ابدأ مش موجودة على النظام ده$",
+     "  note: the Start menu is not on this system"),
+    (r"^  ملاحظة: winget مش موجود$", "  note: winget is not installed"),
+    (r"^  القايمة محفوظة في: (.+)$", r"  the list is saved in: \1"),
+    (r"^عين بيسطّب الحاجات المجانية بس، وما بيدفعش فلوس مكانك\. وأي تسطيب بيتأكد منه بعدين، مش من كود الخروج بتاع المُسطّب\.$",
+     "ain installs free things only and never pays on your behalf. Any install is checked afterwards, not taken on the installer's exit code."),
+    (r"^عين: البحث بالمعنى$", "ain: search by meaning"),
+    (r"^  model: (.+) \(MIT \(.+\)\)$",
+     r"  model: \1 (MIT; the original BAAI model, GGUF build by gpustack)"),
+    (r"^  file: مش متسطّب\. شغّل: ain vec setup$", "  file: not installed. Run: ain vec setup"),
+    (r"^  runner: missing \(شغّل ain brain setup\)$", "  runner: missing (run ain brain setup)"),
+    (r"^  المتجهات: مفيش\. شغّل: ain vec index$", "  vectors: none. Run: ain vec index"),
+    (r"^  من غير موديل، `ain ask` بيدوّر بالكلمات زي الأول — وده شغال دايمًا\.$",
+     "  without a model, `ain ask` searches by words as before - and that always works."),
+
     # --- ain do delete
     (r"^عين: مسح$", "ain: delete"),
     (r"^  الطريقة: سلة المحذوفات \(ينفع ترجّعها\)$", "  method: Recycle Bin (you can restore it)"),
@@ -323,6 +362,296 @@ RULES = [
 
 
 
+    # --- ain index / status / find / big / dup (ain.py)
+    (r"^  شفت (\d+) ملف(?:ات)? في (\d+) فولدر(?:ات)?\.$", r"  saw \1 files in \2 folders."),
+    (r"^  استثنيت فولدر واحد بالاسم \(.+\)\.$",
+     "  skipped 1 folder by name (Windows, Program Files, AppData, node_modules, and any hidden folder)."),
+    (r"^  (.+) مقدرتش أقراه\. مش اتخطيته في السر:$", r"  could not read \1. It was not skipped silently:"),
+    (r"^    - (.+)  \(فولدر رابط \(junction/symlink\): مش بمشي وراه\)$",
+     r"    - \1  (a junction/symlink folder: not walking into it)"),
+    (r"^  console can show Arabic: yes \(.+\)$",
+     "  console can show Arabic: yes (the output is a file or a pipe, not a screen)"),
+    (r"^مفيش فهرسة قديمة، فـ`ain changes` محتاج فهرسة تانية\.$",
+     "no earlier index, so `ain changes` needs a second index."),
+    (r"^  الووكر بالرست: مش متسطّب، فالفهرسة بتمشي بمسار البايثون$",
+     "  the Rust walker is not installed, so indexing uses the Python path"),
+    (r"^size: (.+) اتعدل: (.+)$", r"size: \1 modified: \2"),
+    (r"^إجمالي الحجم: (.+)\.$", r"total size: \1."),
+    (r"^أكبر (\d+) ملف في فهرسة (.+) \(من إجمالي (.+)\):$",
+     r"the biggest \1 files in the index of \2 (of \3 in total):"),
+    (r"^    اتعدل: (.+)$", r"    modified: \1"),
+    (r"^عين بيبصم الملفات دلوقت عشان يلاقي المتكرر\. ده بيقرا الملفات، ومش بيلمس حاجة\.$",
+     "ain is hashing the files now to find duplicates. That reads files; it touches nothing."),
+    (r"^لقيت مجموعة واحدة متكررة، والمساحة الضايعة (.+)\.$",
+     r"found 1 duplicate group, wasting \1."),
+    (r"^لقيت مجموعتين متكررة، والمساحة الضايعة (.+)\.$",
+     r"found 2 duplicate groups, wasting \1."),
+    (r"^لقيت (.+) متكررة، والمساحة الضايعة (.+)\.$",
+     r"found \1 duplicate groups, wasting \2."),
+    (r"^  (.+) × (\d+)  \(ضايع (.+)\)$", r"  \1 × \2  (wasting \3)"),
+    (r"^بصمت دلوقت (\d+) ملفات، والباقي كان محفوظ من قبل\.$",
+     r"hashed \1 files now; the rest were already on record."),
+    (r"^عين مابيمسحش المتكرر\. بيعرضه وبس، والقرار ليك\.$",
+     "ain does not delete duplicates. It shows them; the decision is yours."),
+    # --- ain do report
+    (r"^ملفات تانية: (.+)$", r"other files: \1"),
+    (r"^Duplicates: (.+), وده بيسيب (.+) زيادة على الديسك\.$",
+     r"Duplicates: \1, wasting \2 on disk."),
+    (r"^    و(\d+) غيرهم$", r"    and \1 more"),
+    (r"^  (\d+) نسخ × (.+):$", r"  \1 copies × \2:"),
+    (r"^اتغير من أسبوع: (.+)، إجمالي (.+)\.$", r"changed in the last week: \1, \2 in total."),
+    (r"^سايب في وش الفولدر: (.+)، إجمالي (.+)\.$", r"left loose in the folder: \1, \2 in total."),
+    (r"^سايب في وش الفولدر: (.+)\.$", r"left loose in the folder: \1."),
+    # --- ain health
+    (r"^  في حاجة محتاجة انتباه:$", "  something needs attention:"),
+    (r"^    - (.+) بيكبر بسرعة: (.+) في الساعة\.$", r"    - \1 is growing fast: \2 per hour."),
+    (r"^  أنضّف اللي عين عمله بنفسه: ain health --fix$",
+     "  clean up what ain made itself: ain health --fix"),
+    # --- ain ask
+    (r"^هقرا (.+) ملف وأحفظ نصهم في الذاكرة\. الملفات نفسها مش هتتلمس\.$",
+     r"about to read \1 files and keep their text in memory. The files themselves are not touched."),
+    (r"^Finished in (.+): (.+) files اتضافوا\.$", r"Finished in \1: \2 files added."),
+    (r"^الذاكرة دلوقت: (.+) مستند \((.+) صفحات، (.+) ملفات\)، (.+) حرف\.$",
+     r"memory now: \1 documents (\2 pages, \3 files), \4 characters."),
+    (r"^ده بحث في النص اللي عندي، مش إجابة\. مفيش موديل هنا بيقرا ويرد\.$",
+     "this searches the text I hold; it is not an answer. No model here reads and replies."),
+    (r"^بدوّر على: (.+) في (.+) مستند\.$", r"looking for: \1 in \2 documents."),
+    (r"^لقيت (\d+) مقطع في (.+) مستند\. النص اللي اتقرا: (.+) حرف\.$",
+     r"found \1 passages in \2 documents. Text read: \3 characters."),
+    (r"^  و(\d+) مقطع غيرهم \(استخدم --limit\)\.$",
+     r"  and \1 more passages (use --limit)."),
+    (r"^  الملف: (.+)$", r"  file: \1"),
+    (r"^  السطر (\d+) من نص المستند، اتجمع من (.+)$",
+     r"  line \1 of the document text, saved \2 ago"),
+    # --- ain pack
+    (r"^هغلّف (.+) من الذاكرة \((.+) نص خام\)\.$", r"packing \1 from memory (\2 of raw text)."),
+    (r"^  القاموس: (\d+) كلمة \(الكلمة اللي اتكررت مرتين أو أكتر\)\.$",
+     r"  dictionary: \1 words (words that appear twice or more)."),
+    (r"^  قبل: +(.+)$", r"  before:          \1"),
+    (r"^  كود الكلمات: +(.+)  \((.+)\)$", r"  word code:       \1  (\2)"),
+    (r"^  بعد ضغط zlib: +(.+)  \((.+)\)$", r"  after zlib:      \1  (\2)"),
+    (r"^  القاموس لوحده: +(.+)$", r"  the dictionary:  \1"),
+    (r"^  الإجمالي اللي هيتخزن: (.+)  \((.+)× من الأصل\)$",
+     r"  total to store: \1  (\2× of the original)"),
+    (r"^  الأرشيف: (.+)$", r"  archive: \1"),
+    (r"^  القاموس: (.+)$", r"  dictionary: \1"),
+    (r"^النص الأصلي زي ما هو في الذاكرة، والتغليف نسخة للخزن والنقل بس\.$",
+     "the original text stays as it is in memory; the archive is a copy for storing and moving."),
+    # --- ain unpack
+    (r"^بفك (.+) في (.+)$", r"unpacking \1 into \2"),
+    (r"^  الملفات المطابقة بالبصمة: (.+) من (.+)$", r"  files matching their hash: \1 of \2"),
+    (r"^  الحجم اللي رجع: (.+)$", r"  size restored: \1"),
+    (r"^  كل ملف رجع بايت ببايت زي الأصل\.$", "  every file came back byte for byte."),
+    # --- ain read
+    (r"^robots.txt: مفيش، فمفيش قواعد تمنع\.$", "robots.txt: not there, so no rules to respect."),
+    (r"^هقرا من (.+)، على نفس الموقع \((.+)\)، بعمق (\d+)\.$",
+     r"reading from \1, on the same site (\2), depth \3."),
+    (r"^مفيش سقف رقمي: بقرا وببص على رد الموقع\. لو رفض أو اتقل، بهدي السرعة لوحدي وبقول السبب\.$",
+     "no numeric cap: I read and watch how the site answers. If it refuses or slows down, I slow down and say why."),
+    (r"^بين كل صفحة والتانية (.+)، والاسم اللي بقدّم بيه نفسه: (.+)\.$",
+     r"between one page and the next \1, and the name I present: \2."),
+    (r"^أقصى وقت للجولة: (.+) و(\d+) ثانية، ولو الموقع رفض (\d+) مرات ورا بعض بوقف\.$",
+     r"max time for the round: \1 and \2 s, and if the site refuses \3 times in a row I stop."),
+    (r"^هجيب بـ HTTP عادي الأول\. لو الموقع رفض، بغيّر الطريقة وأجيب بمتصفح (.+) الحقيقي وأقولك\.$",
+     r"I fetch with plain HTTP first. If the site refuses, I change method and fetch with the real \1 browser, and tell you."),
+    (r"^خلصت الجولة في (.+): صفحة واحدة اتقروا دلوقت\.$",
+     r"the round finished in \1: 1 page read now."),
+    (r"^خلصت الجولة في (.+): (\d+) صفحات? اتقروا دلوقت\.$",
+     r"the round finished in \1: \2 pages read now."),
+    (r"^  يعني (.+) صفحة في الثانية، والوسط (.+) ثانية للصفحة\.$",
+     r"  that is \1 pages per second, \2 per page on average."),
+    (r"^الذاكرة دلوقت: (.+) مستند، (.+) حرف\.$", r"memory now: \1 documents, \2 characters."),
+    # --- ain roots
+    (r"^اتزوّد: (.+)$", r"added: \1"),
+    (r"^محفوظ في: (.+)$", r"saved in: \1"),
+    (r"^شغّل `ain index` عشان يدخل في الفهرسة الجاية\.$",
+     "run `ain index` so it goes into the next index."),
+    (r"^اتشال: (.+)$", r"removed: \1"),
+    (r"^مفيش أي تغيير بين فهرسة (.+) وفهرسة (.+)\.$",
+     r"no change between the index of \1 and the index of \2."),
+    (r"^مفيش فهرسة قديمة تتقارن\. الفهرسة اللي عندي من (.+)، وشغّل `ain index` تاني وبعدها `ain changes`\.$",
+     r"nothing earlier to compare with. The index I have is from \1; run `ain index` again and then `ain changes`."),
+    (r"^مفيش أي ملف جديد ولا متمسح ولا متنقل ولا اتغير محتواه\.$",
+     "no file was added, removed, moved, or had its content changed."),
+    (r"^اللي مقدرتش أقراه في آخر فهرسة: (.+)\.$",
+     r"what could not be read in the last index: \1."),
+    (r"^عين: مقارنة المسارين على نفس الشجرة$",
+     "ain: comparing the two walkers on the same tree"),
+    (r"^  الووكر بالرست مش متسطّب على الجهاز ده، فمفيش حاجة تتقارن\.$",
+     "  the Rust walker is not installed on this machine, so there is nothing to compare."),
+    (r"^  الملف المطلوب: ain_walk \(بيجي مع التثبيت، أو من إصدارات الريبو\)\.$",
+     "  the file it needs: ain_walk (it comes with the install, or from the repo releases)."),
+    (r"^  الفهرسة شغالة عادي بمسار البايثون من غيره\.$",
+     "  indexing works normally on the Python path without it."),
+    (r"^إعدادات الأماكن\. الافتراضي كله جوه (.+)\.$",
+     r"where things are kept. Everything defaults inside \1."),
+    (r"^  (brain|memory) +(.+)  \(الافتراضي\)$", r"  \1  \2  (default)"),
+    (r"^          مكان المشغّل والموديلات$",
+     "          where the runner and the models go"),
+    (r"^          مكان الذاكرة \(نص الصفحات والملفات والفهرس\)$",
+     "          where the memory goes (page text, files, index)"),
+    (r"^النقل: ain config set memory (.+)$", r"to move it: ain config set memory \1"),
+    (r"^المسارات المفهرسة:$", "indexed roots:"),
+    (r"^  (.+)  \(موجود\)$", r"  \1  (exists)"),
+    (r"^  (.+)  \(مش موجود\)$", r"  \1  (missing)"),
+    # --- ain skills
+    (r"^مفيش مهارات لسه\. لو الهدف احتاج حاجة مش موجودة، اعملها بـ: ain skills build .+$",
+     'no skills yet. If a goal needs something that is missing, build it with: ain skills build "<the thing>"'),
+    (r"^المكان اللي بتتحفظ فيه: (.+)$", r"where they are kept: \1"),
+    (r"^مهارات عين \((\d+)\) في (.+)$", r"ain skills (\1) in \2"),
+    (r"^  (.+) شغالة    محاولات: (\d+)  (.+) — آخر نتيجة: (.+)$",
+     r"  \1 ok    attempts: \2  \3 - last result: \4"),
+    (r"^  (.+) فشلت    محاولات: (\d+)  (.+) — آخر نتيجة: (.+)$",
+     r"  \1 failed    attempts: \2  \3 - last result: \4"),
+    (r"^تشوف كود واحدة: ain skills show <الاسم> \| تمسحها: ain skills remove <الاسم>$",
+     "see one's code: ain skills show <name> | remove it: ain skills remove <name>"),
+    # --- ain source / learn / auto / goal / live (status surfaces)
+    (r"^عين: المصادر$", "ain: sources"),
+    (r"^  ([a-z]+) \(.+\):$", r"  \1:"),
+    (r"^  زوّد مصدر بتاعك: ain learn add (.+) --subject (.+)$",
+     r"  add a source of your own: ain learn add \1 --subject \2"),
+    (r"^عين: التعلّم$", "ain: learning"),
+    (r"^  لسه مبدأش\. أول موضوع: ain learn (.+)$", r"  not started yet. First subject: ain learn \1"),
+    (r"^  المواضيع بترتيبه: (.+)$", r"  subjects in order: \1"),
+    (r"^عين: الجولة التلقائية$", "ain: the automatic round"),
+    (r"^  المواعيد: (.+)$", r"  times: \1"),
+    (r"^  الفولدرات المراقبة: (.+)$", r"  watched folders: \1"),
+    (r"^  المهمة المجدولة: على ويندوز بس$", "  the scheduled task: Windows only"),
+    (r"^  آخر جولة: (.+)$", r"  last round: \1"),
+    (r"^الأداة دي بتحرّك حاجة واحدة بس: بتكتب في فولدر بياناتها\. ما بتمسحش، وما بتنقلش، وما بتلمس أي حساب، وما بتصرفش أي فلوس\.$",
+     "this tool changes one thing: it writes inside its own data folder. It does not delete, does not move, does not touch any account, and does not spend money."),
+    (r"^عين: الأهداف$", "ain: goals"),
+    (r"^  اللوب: (.+)$", r"  the loop: \1"),
+    (r"^  #(\d+)  أولوية (\d+)  (.+)  — (.+)$", r"  #\1  priority \2  \3  - \4"),
+    (r"^  آخر ساعة: مفيش أي خطوة$", "  last hour: no steps"),
+    (r"^  تشيل هدف: ain goal remove (\d+)   \|   توقف اللوب: ain goal stop   \|   ترجّعه: ain goal start$",
+     r"  remove a goal: ain goal remove \1   |   stop the loop: ain goal stop   |   restart it: ain goal start"),
+    (r"^  البص على النافذة كل (\d+) ثانية، النص كل (\d+) ثانية، الصوت (.+)\.$",
+     r"  watching the window every \1 s, its text every \2 s, audio \3."),
+    # --- ain ui (windows, tree, click, set, log)
+    (r"^عين بيتحكم في البرامج عن طريق واجهة ويندوز نفسها \(UI Automation\)، وبيتحقق من كل حركة بعدها\. ما بيدّعيش إنه عمل حاجة وهو مش متأكد\.$",
+     "ain drives programs through the Windows interface itself (UI Automation), and checks every action afterwards. It does not claim to have done something it is not sure about."),
+    (r"^التحكم في واجهة البرامج محتاج ويندوز\. هنا مفيش نوافذ أتحكم فيها\.$",
+     "driving a program's interface needs Windows. There are no windows to drive here."),
+    (r"^التحكم في واجهة البرامج محتاج ويندوز\.$",
+     "driving a program's interface needs Windows."),
+    (r"^  للتجربة من غير ويندوز: AIN_UI_FAKE=(.+) ain ui windows$",
+     r"  to try it without Windows: AIN_UI_FAKE=\1 ain ui windows"),
+    (r"^عين: نوافذ مفتوحة \((.+)\)$", r"ain: open windows (\1)"),
+    (r"^  مفيش نوافذ\.$", "  no windows."),
+    (r"^قراية شجرة التحكم محتاجة ويندوز\.$", "reading the control tree needs Windows."),
+    (r"^  مقدرتش أقرا الشجرة: (.+)$", r"  could not read the tree: \1"),
+    (r"^عين: شجرة «(.+)» \(pid (.+)\) — ولا عنصر تحكم$",
+     'ain: the "\1" tree (pid \2) - no controls'),
+    (r"^عين: شجرة «(.+)» \(pid (.+)\) — عنصر واحد تحكم$",
+     'ain: the "\1" tree (pid \2) - 1 control'),
+    (r"^عين: شجرة «(.+)» \(pid (.+)\) — عنصرين تحكم$",
+     'ain: the "\1" tree (pid \2) - 2 controls'),
+    (r"^عين: شجرة «(.+)» \(pid (.+)\) — (\d+) عناصر تحكم$",
+     'ain: the "\1" tree (pid \2) - \3 controls'),
+    (r"^عين: شجرة «(.+)» \(pid (.+)\) — (\d+) عنصر تحكم$",
+     'ain: the "\1" tree (pid \2) - \3 controls'),
+    (r"^  الطريق: UI Automation \((.+)\)$", r"  route: UI Automation (\1)"),
+    (r"^  مش لاقي النافذة\. قول اسمها: --window chrome، أو --pid 1234، أو --foreground$",
+     "  window not found. Name it: --window chrome, or --pid 1234, or --foreground"),
+    (r"^عين: كتابة في خانة$", "ain: writing into a field"),
+    (r"^عين: دوس على زر$", "ain: clicking a button"),
+    (r"^  النافذة: (.+) \(pid (.+)\)$", r"  window: \1 (pid \2)"),
+    (r"^  التحكم: (.+)$", r"  control: \1"),
+    (r"^  القيمة: (.+)$", r"  value: \1"),
+    (r"^  الطريق اللي اتجرب: (.+)$", r"  routes tried: \1"),
+    (r"^  النتيجة: الحاجة اللي طلبتها مش حصلت\.$",
+     "  result: what you asked for did not happen."),
+    (r"^  اتحقق: الخانة بقت «(.+)» عن طريق (.+)\.$",
+     '  checked: the field now says "\1" via \2.'),
+    (r"^  اتكتب عن طريق (.+)، بس مش متأكد إنه دخل \(قريت: (.+)\)\.$",
+     r"  written via \1, but not sure it went in (read back: \2)."),
+    (r"^  اتداس عن طريق (.+)، والواجهة قبلت الأمر\.$",
+     r"  clicked via \1, and the interface accepted it."),
+    (r"^  المسار اللي مشيت فيه: UI Automation \((.+)\) — متسجل في (.+)$",
+     r"  route taken: UI Automation (\1) - logged in \2"),
+    (r"^عين: آخر حركات التحكم$", "ain: recent control actions"),
+    (r"^  مفيش حركات لسه\.$", "  no actions yet."),
+    (r"^  (.+)  \(غير متحقق\)$", r"  \1  (not verified)"),
+    # --- ain resolve render
+    (r"^عين: رندر بمشروع Resolve$", "ain: render in a Resolve project"),
+    (r"^  المقطع: (.+) \((.+)، (.+)\)$", r"  clip: \1 (\2, \3)"),
+    (r"^  المخرج: (.+)$", r"  output: \1"),
+    (r"^  الاسم: (.+)$", r"  name: \1"),
+    (r"^المقطع مش موجود في المسار ده:$", "the clip is not at this path:"),
+    (r"^مفيش حاجة اتعملت\. هات المسار الصح وحاول تاني\.$",
+     "nothing was done. Give the right path and try again."),
+    (r"^فشل في الخطوة: (.+)$", r"failed at step: \1"),
+    (r"^  Resolve/الجهاز قال: (.+)$", r"  Resolve/the machine said: \1"),
+    (r"^  المخرج اللي كان مطلوب: (.+)$", r"  the output that was asked for: \1"),
+    (r"^  مفيش ملف اتكتب من ناحية عين\.$", "  no file was written by ain."),
+    # --- ain do organize
+    (r"^عين: ترتيب فولدر$", "ain: sorting a folder"),
+    (r"^  الترتيب: نوع ثم سنة$", "  order: type, then year"),
+    (r"^  الترتيب: نوع$", "  order: type"),
+    (r"^  الترتيب: سنة$", "  order: year"),
+    (r"^  الفهرس: (.+) \(بستخدم تواريخه لما يكون الملف متسجل فيه\)$",
+     r"  the index: \1 (I use its dates when the file is recorded in it)"),
+    (r"^  الفهرس: مفيش فهرسة، فبستخدم تاريخ الملف من الديسك نفسه\.$",
+     "  the index: none, so I use each file's own date from the disk."),
+    (r"^  مفيش ملفات سايبة في وش الفولدر\. مفيش حاجة هتتحرك\.$",
+     "  no loose files at the top of the folder. Nothing will move."),
+    (r"^  \(فولدرات جوه الفولدر مش بتتلمس، والملفات المخفية والاختصارات بتتساب زي ما هي\.\)$",
+     "  (folders inside the folder are not touched, and hidden files and shortcuts are left as they are.)"),
+    (r"^الخطة: (.+) هتتحرك، إجمالي (.+)\.$", r"plan: \1 will move, \2 in total."),
+    (r"^فولدرات هتتعمل: فولدر واحد$", "folders to be created: 1"),
+    (r"^فولدرات هتتعمل: فولدرين$", "folders to be created: 2"),
+    (r"^فولدرات هتتعمل: (\d+) فولدرات$", r"folders to be created: \1"),
+    (r"^فولدرات هتتعمل: (\d+) فولدر$", r"folders to be created: \1"),
+    (r"^فولدرات هتتعمل: (.+)$", r"folders to be created: \1"),
+    (r"^حاجات مش هتتحرك \((.+)\):$", r"things that will not move (\1):"),
+    (r"^  و(\d+) غيرهم\.$", r"  and \1 more."),
+    (r"^دي الخطة بس\. مفيش أي ملف اتحرك، ومفيش أي فولدر اتعمل\.$",
+     "this is the plan only. No file was moved and no folder was created."),
+    (r"^عشان تنفّذها: نفس الأمر ومعاه --yes$", "to carry it out: the same command with --yes"),
+    (r"^اتحرك فعلاً: (.+)، إجمالي (.+)، في (.+)\.$", r"actually moved: \1, \2 in total, in \3."),
+    (r"^كل اللي في الخطة اتحرك\. مفيش ملف اتمسح، ومفيش حاجة خرجت من الفولدر\.$",
+     "everything in the plan moved. No file was deleted and nothing left the folder."),
+    (r"^ترجع كل حاجة مكانها: ain do undo \"(.+)\" --yes$",
+     r'to put everything back: ain do undo "\1" --yes'),
+    (r"^الأداة دي بتحرّك ملفات جوه الفولدر اللي إنت سميته بس: ما بتمسحش أي ملف، وما بتعدّلش محتوى أي ملف، وكل حركة مكتوبة في لوج تقدر ترجعها\.$",
+     "this tool only moves files inside the folder you named: it deletes no file, changes no file's contents, and every move is written to a log you can undo."),
+    # --- ain do open / find
+    (r"^عين: فتح ملف$", "ain: open a file"),
+    (r"^  بدوّر على: (.+) في فهرسة (.+)\.$", r"  looking for: \1 in the index of \2."),
+    (r"^مفيش ملف في المسارات المفهرسة اسمه فيه: (.+)$",
+     r"no file in the indexed roots has this in its name: \1"),
+    (r"^جرّب كلمة أقل، أو: ain find (.+)   \(وبعد كده: ain roots add\)$",
+     r"try fewer words, or: ain find \1   (and after that: ain roots add)"),
+    (r"^مفيش فهرسة لسه، فمعرفش أدوّر على الملف\. شغّل: ain index$",
+     "there is no index yet, so I cannot look for the file. Run: ain index"),
+    (r"^عين: دوّر على الملف$", "ain: looking for the file"),
+    (r"^  بدوّر على: (.+)$", r"  looking for: \1"),
+    (r"^١\) بالاسم في الفهرس:$", "1) by name in the index:"),
+    (r"^٢\) في النص اللي اتحفظ في الذاكرة:$", "2) in the text saved in memory:"),
+    (r"^   مفيش فهرسة لسه\. شغّل: ain index$", "   there is no index yet. Run: ain index"),
+    (r"^   مفيش ملف اسمه أو مساره فيه الكلمات دي \((.+)\)\.$",
+     r"   no file whose name or path has these words (\1)."),
+    (r"^   و(\d+) غيرهم \(--limit\)\.$", r"   and \1 more (--limit)."),
+    (r"^   مفيش مستند في الذاكرة فيه الكلمات دي\. جرّب: ain ask (.+)$",
+     r"   no document in memory has these words. Try: ain ask \1"),
+    (r"^   الذاكرة فاضية\. ضيف ملفات: ain add \"(.+)\"$",
+     r'   memory is empty. Add files: ain add "\1"'),
+    # --- ain do delete
+    (r"^  هيتمسح \((.+)\):$", r"  will be deleted (\1):"),
+    (r"^  ومش هيتمسح \((.+)\):$", r"  and will not be deleted (\1):"),
+    (r"^دي الخطة بس\. مفيش أي حاجة اتمسحت\.$", "this is the plan only. Nothing was deleted."),
+    # --- ain do close / write
+    (r"^قفل البرامج على ويندوز بس\. هنا مفيش نوافذ ويندوز أقفلها\.$",
+     "closing programs is Windows only. There are no Windows windows here to close."),
+    (r"^  بدوّر على العملية رقم: (\d+)$", r"  looking for the process with pid: \1"),
+    (r"^  بدوّر على: (.+)$", r"  looking for: \1"),
+    (r"^عين: كتابة في النافذة اللي في المقدمة$", "ain: typing into the foreground window"),
+    (r"^  الكتابة في نوافذ ويندوز على ويندوز بس\.$", "  typing into windows is Windows only."),
+    (r"^  مفيش حاجة اتكتبت\.$", "  nothing was typed."),
+    (r"^كل حاجة على الجهاز: مفيش أي حاجة بتطلع منه\. .+$",
+     "everything stays on this machine: nothing leaves it. It does not delete, does not move, does not touch any account, and does not spend money. Stop it with: ain live stop"),
+
 ]
 
 COMPILED = [(re.compile(pattern), repl) for pattern, repl in RULES]
@@ -348,6 +677,8 @@ WORDS = {
     "من أقل من دقيقة": "under a minute",
     "مش متاح": "not available",
     "براميترز": "parameters", "معالج": "CPU", "كارت": "card", "فاضي": "free",
+    "شغال": "running", "شغالة": "ok", "متوقف": "stopped", "موقوف": "stopped",
+    "مفتوح": "open", "خلص": "done",
 }
 
 
@@ -355,6 +686,16 @@ _ORDERED = sorted(WORDS.items(), key=lambda kv: -len(kv[0]))
 
 
 PHRASES = [
+    ("ملفات تانية", "other files"), ("files تانية", "other files"),
+    ("احمي اللابتوب: المساحة والحرارة والبطارية", "protect the laptop: space, heat and battery"),
+    ("من أقل من دقيقة", "less than a minute"), ("أقل من دقيقة", "less than a minute"),
+    ("مجموعتين", "2 groups"), ("اتضافوا", "added"), ("اتضاف", "added"),
+    ("زيادة على الديسك", "extra on disk"), ("مجموعة واحدة", "1 group"),
+    ("وده بيسيب", "wasting"), ("بيكبر بسرعة", "growing fast"),
+    ("في الساعة", "per hour"), ("من الأصل", "of the original"),
+    ("مقدرتش أقراه", "could not read it"), ("مش بمشي وراه", "not walking into it"),
+    ("مش موجود", "missing"), ("اتعدل", "modified"), ("إجمالي", "in total"),
+    ("ضايع", "wasting"), ("موجود", "exists"), ("تانية", "other"),
     ("الفولدر", "the folder"), ("الملفات", "the files"), ("الملف", "the file"),
     ("ملف واحد", "1 file"), ("فولدر واحد", "1 folder"),
     ("ملفين", "2 files"), ("فولدرين", "2 folders"),
@@ -377,6 +718,11 @@ PHRASES = [
     ("دقيقة", "min"), ("دقايق", "min"), ("ساعة", "hour"), ("ساعات", "hours"),
     ("يوم", "day"), ("أيام", "days"), ("أسبوع", "week"), ("شهر", "month"),
     ("سنة", "year"), ("مفيش", "none"), ("صفحة", "page"), ("صفحات", "pages"),
+    ("الأمر ده بيشتغل على ويندوز بس (Resolve عندك هناك). الجهاز اللي بشتغل عليه دلوقت مش ويندوز.",
+     "this command only runs on Windows (that is where your Resolve is). The machine I am on now is not Windows."),
+    ("الجهاز ده مش ويندوز، فمفيش Resolve أصلاً", "this machine is not Windows, so there is no Resolve at all"),
+    ("مفيش عملية Resolve.exe شغالة. افتح Resolve الأول (وسيبه مفتوح)، وبعدين شغّل الأمر تاني.",
+     "no Resolve.exe process is running. Open Resolve first (and leave it open), then run the command again."),
 ]
 
 
@@ -384,6 +730,24 @@ def _whole(text, ar, en):
     """استبدال الكلمة ككلمة كاملة: مش جوه اسم برنامج أو فولدر."""
     pattern = r"(?<![\w\u0600-\u06ff])" + re.escape(ar) + r"(?![\w\u0600-\u06ff])"
     return re.sub(pattern, en, text)
+
+
+COUNT_NOUNS = ("file", "folder", "document", "page", "copy", "group", "passage",
+               "word", "line", "site", "attempt", "hour", "day", "week", "month", "year")
+
+
+def _plurals(text):
+    """العربي بيحط الاسم مفرد بعد الرقم، والإنجليزي لازم يجمع:
+    "3008 file" بتبقى "3008 files"، و"1 files" بتبقى "1 file".
+    """
+    def fix(m):
+        number, noun = m.group(1), m.group(2)
+        if number == "1":
+            return "%s %s" % (number, noun)
+        return "%s %ss" % (number, noun)
+
+    pattern = r"\b(\d+) (%s)\b(?!s)" % "|".join(COUNT_NOUNS)
+    return re.sub(pattern, fix, text)
 
 
 def _units(text):
@@ -394,7 +758,8 @@ def _units(text):
         text = _whole(text, ar, en)
     text = re.sub(r"(\d+)\s*سطر", r"\1 lines", text)
     text = re.sub(r"(\d+)\s*سطور", r"\1 lines", text)
-    text = text.replace("،", ",")
+    text = _plurals(text)
+    text = text.replace("،", ",").replace("؟", "?").replace("؛", ";")
     text = re.sub(r"لأ(?!ن)", "no", text)
     out = []
     for line in text.split("\n"):
