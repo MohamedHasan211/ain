@@ -448,3 +448,49 @@ def register(test, check, run, home):
         finally:
             shutil.rmtree(h, ignore_errors=True)
             shutil.rmtree(root, ignore_errors=True)
+
+    # ------------------------------------------------------------ ain.files
+    @test
+    def test_the_manifest_lists_every_module_the_installed_copy_needs():
+        """ain.files هي قايمة التسطيب: أي موديول ain.py بيستورده لازم يبقى فيها. لو واحد
+        ناقص، التسطيب بينجح والملف مش موجود، والميزة بترجع لنسخة قديمة من غير ما حد ياخد باله."""
+        import ast
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        present = set(f for f in os.listdir(root) if f.endswith(".py"))
+        local = set(f[:-3] for f in present)
+
+        def needs(name):
+            tree = ast.parse(io.open(os.path.join(root, name + ".py"), encoding="utf-8").read())
+            found = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        found.add(alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                    found.add(node.module.split(".")[0])
+            return found
+
+        # اللي النسخة المتسطّبة محتاجاه فعلًا: ain.py وكل حاجة بيوصلها بالاستيراد.
+        seen, todo = set(), ["ain"]
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            if name + ".py" not in present:
+                continue
+            for dep in needs(name):
+                if dep in local and dep not in seen:
+                    todo.append(dep)
+
+        manifest = [line.strip() for line in
+                    io.open(os.path.join(root, "ain.files"), encoding="utf-8")
+                    if line.strip()]
+        missing = [name + ".py" for name in sorted(seen) if name + ".py" not in manifest]
+        check(not missing,
+              "ain.files does not list %s: an installed copy would not have it, and nothing "
+              "else fails - the install succeeds and the feature falls back"
+              % ", ".join(missing))
+        gone = [entry for entry in manifest
+                if entry.endswith(".py") and not os.path.isfile(os.path.join(root, entry))]
+        check(not gone, "ain.files lists %s, which is not in the repo" % ", ".join(gone))
