@@ -1,0 +1,7 @@
+node_modules/
+app/ui-manifest.json
+app/vendor/llm/*.gguf
+app/vendor/llm/llama-server*
+app/vendor/llm/runner.zip
+__pycache__/
+*.pyc
