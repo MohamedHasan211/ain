@@ -431,6 +431,7 @@ for here, dirs, files in walk:
         except OSError:
             pass
 top = counts.most_common(limit)
+_say("%d ملف في الفولدر." % total, "%d files in the folder." % total)
 for ext, count in top:
     _say("%-16s %6d ملف   %9.1f ميجا" % (ext, count, sizes[ext] / 1048576.0),
          "%-16s %6d files  %9.1f MB" % (ext, count, sizes[ext] / 1048576.0))
@@ -491,15 +492,144 @@ print("AIN_RESULT " + json.dumps({"ok": True, "path": path, "lines": lines,
 ]
 
 
+# ------------------------------------------------------------------ مطابقة الطلب
+# الوصفات كانت بتتطابق على جُمل ثابتة، فالسؤال الطبيعي اللي معناه واضح
+# («كام ملف في الفولدر ده؟» / «إيه اللي واخد مساحة؟») كان بيعدّي للكاتب من غير
+# وصفة، فيرد «محتاج الموديل» على سؤال الأداة عارفة تجاوبه. المطابقة بقت على
+# معاني: كلمات الطلب بتتنسّق الأول (حروف صغيرة، من غير تشكيل، همزات موحّدة،
+# «ال» و«و» من أول الكلمة، والجمع الإنجليزي مفرد)، وبعدين بتتقارن بمعاني
+# الوصفة، مش بجملة الوصفة.
+CONCEPTS = {
+    "file": ("file", "ملف", "ملفات", "مستند", "مستندات"),
+    "folder": ("folder", "directory", "dir", "مجلد", "مجلدات", "فولدر", "فولدرات"),
+    "count": ("count", "number", "total", "عد", "عدد", "كام", "كم"),
+    "extension": ("extension", "ext", "type", "امتداد", "امتدادات", "نوع", "انواع"),
+    "size": ("size", "big", "bigger", "biggest", "large", "larger", "largest", "huge",
+             "mb", "gb", "kb", "حجم", "احجام", "كبير", "اكبر"),
+    "space": ("space", "storage", "disk", "مساحه", "مساحات", "واخد", "بياخد", "بتاخد",
+              "باكل", "بتاكل", "بياكل", "مستهلك", "ثقيل"),
+    "text": ("word", "line", "char", "character", "كلمه", "كلمات", "سطر", "سطور",
+             "حرف", "حروف"),
+}
+# جُمل بمعنى واحد: «how many» هي «عد»، و«taking up space» هي «واخد مساحة»،
+# و«this folder» هي «الفولدر اللي إحنا فيه».
+PHRASES = {
+    "count": ("how many", "how much", "قد ايه"),
+    "compare": ("larger than", "bigger than", "more than", "greater than", "over",
+                "اكبر من", "اكتر من", "اكثر من", "فوق من"),
+    "space": ("taking up space", "taking space", "واخد مساحه", "واخده مساحه"),
+    "here": ("this folder", "this directory", "current folder", "current directory",
+             "my folder", "my directory", "الفولدر ده", "المجلد ده", "الفولدر الحالي",
+             "المجلد الحالي", "فولدرى", "فولدری", "مجلدى", "المجلد بتاعي", "هنا"),
+}
+AR_PREFIXES = ("وال", "بال", "كال", "فال", "ال", "و", "ب", "ل", "ف")
+
+
+def _plain(text):
+    """تنسيق الكلام: حروف صغيرة، من غير تشكيل، والهمزات والألف موحّدة."""
+    low = (text or "").lower()
+    low = re.sub(r"[\u064b-\u0652\u0640]", "", low)
+    low = re.sub(r"[أإآ]", "ا", low)
+    low = low.replace("ة", "ه").replace("ى", "ي")
+    low = re.sub(r"[^\w\u0600-\u06ff]+", " ", low)
+    return re.sub(r"\s+", " ", low).strip()
+
+
+def _stem(token):
+    """جمع إنجليزي بسيط: files -> file، types -> type، directories -> directory."""
+    if len(token) > 4 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 4 and token.endswith("es"):
+        short = token[:-2]
+        # boxes/watch يخسروا es، لكن files/types بيخسروا s بس
+        if short.endswith(("s", "x", "z", "ch", "sh")):
+            return short
+        return token[:-1]
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
+def _unprefix(token):
+    """«الفولدر» و«وفولدر» و«بالفولدر» كلهم «فولدر»."""
+    for prefix in AR_PREFIXES:
+        if token.startswith(prefix) and len(token) - len(prefix) >= 2:
+            return token[len(prefix):]
+    return token
+
+
+def _tokens(text):
+    """كلمات الطلب بعد التنسيق: كل كلمة زي ما هي، ومن غير «ال»/«و» من أولها،
+    والإنجليزي كمان مفرد."""
+    plain = _plain(text).split()
+    forms = []
+    for token in plain:
+        forms.append(token)
+        bare = _unprefix(token)
+        if bare != token:
+            forms.append(bare)
+        if re.match(r"^[a-z0-9.]+$", token):
+            stemmed = _stem(token)
+            if stemmed != token:
+                forms.append(stemmed)
+    return plain, forms
+
+
+def concepts_in(need):
+    """المعاني اللي في الطلب: ملف، فولدر، عدد، امتداد، حجم، مساحة، نص، مقارنة."""
+    plain, forms = _tokens(need)
+    known = set(forms)
+    found = set()
+    for name, words in CONCEPTS.items():
+        for word in words:
+            if _plain(word) in known:
+                found.add(name)
+                break
+    for name, phrases in PHRASES.items():
+        for phrase in phrases:
+            want = _plain(phrase).split()
+            if not want:
+                continue
+            for start in range(len(plain) - len(want) + 1):
+                window = plain[start:start + len(want)]
+                if window == want or [_unprefix(word) for word in window] == want:
+                    found.add(name)
+                    break
+            if name in found:
+                break
+    return found
+
+
+def recipe_scores(need):
+    """درجة كل وصفة من معاني الطلب. مش موجودة في الdic معناها الوصفة مش بتخدمه."""
+    found = concepts_in(need)
+    number = request_number(need)
+    scores = {}
+    if "text" in found:
+        scores["text_stats"] = 6
+    if "file" in found and "compare" not in found:
+        if "extension" in found:
+            scores["count_by_ext"] = 6
+        elif "count" in found:
+            scores["count_by_ext"] = 4
+    if "file" in found and ("compare" in found or ("size" in found and number is not None)):
+        scores["count_threshold"] = 5 if "compare" in found else 3
+    if "folder" in found and ("space" in found or "size" in found) and "count" not in found:
+        scores["biggest_folders"] = 5
+    return scores
+
+
 def pick_recipe(need):
-    low = (need or "").lower()
-    best = None
-    best_score = 0
+    """الوصفة اللي بتخدم الطلب، من معناه مش من جملته."""
+    scores = recipe_scores(need)
+    if not scores:
+        return None
+    order = [recipe["name"] for recipe in RECIPES]
+    best = max(scores, key=lambda name: (scores[name], -order.index(name)))
     for recipe in RECIPES:
-        score = sum(1 for word in recipe["words"] if word_in(word, low))
-        if score > best_score:
-            best, best_score = recipe, score
-    return best
+        if recipe["name"] == best:
+            return recipe
+    return None
 
 
 # ------------------------------------------------------------------ الكاتب
@@ -1142,6 +1272,36 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
     os.makedirs(folder, exist_ok=True)
     guard_write(folder)
 
+    # مُدخل الوصفة: لو الطلب ماسمّاش فولدر، مش هنعدّ فولدر من عندنا ونسجّل الرقم
+    # على إنه إجابة عن اللي إنت طلبته. «الفولدر ده» يعني الفولدر اللي عين شغالة
+    # فيه، وبنقول ده؛ ولو الطلب مش بيقول «ده» ولا «هنا»، بنقول الوصفة محتاجة
+    # إيه بدل ما نعدّ حاجة تانية في السكوت.
+    input_default = None
+    if writer == "template" and recipe and recipe.get("needs_arg") and not run_args:
+        if recipe.get("needs_arg") == "فولدر" and "here" in concepts_in(need):
+            input_default = os.getcwd()
+            run_args = [input_default]
+            record["args"] = run_args
+            record["input_defaulted"] = input_default
+            if not quiet:
+                say2("  الطلب ماسمّاش فولدر، فحسبت الفولدر اللي عين شغالة فيه: %s" % input_default,
+                     "  the request did not name a folder, so I used the folder ain is running "
+                     "in: %s" % input_default)
+        else:
+            record["status"] = "needs_input"
+            record["recipe"] = recipe["name"]
+            record["needs_arg"] = recipe.get("needs_arg")
+            if not quiet:
+                say2("  الوصفة اللي بتعمل الطلب ده محتاجة %s، والطلب ماسمّاش واحد."
+                     % recipe.get("needs_arg"),
+                     "  the recipe that does this needs a %s, and the request did not name one."
+                     % recipe.get("needs_arg"))
+                say2("  قولها كده: ain skills build \"%s\" --args <%s>"
+                     % (need, recipe.get("needs_arg")),
+                     "  say it like this: ain skills build \"%s\" --args <%s>"
+                     % (need, recipe.get("needs_arg")))
+            return record
+
     prev_error = None
     last_run = None
     ok = False
@@ -1518,6 +1678,12 @@ def cmd_skills(args):
             say("تشوفها: ain skills show %s | تمسحها: ain skills remove %s"
                 % (record["name"], record["name"]))
             return 0
+        if record["status"] == "needs_input":
+            say2("مفيش مهارة اتبنت: الوصفة محتاجة %s، ومحاولتش أخمّنه."
+                 % record.get("needs_arg"),
+                 "nothing was built: the recipe needs a %s, and I did not guess one."
+                 % record.get("needs_arg"))
+            return 2
         say("وقفت بعد %d محاولات، والمهارة مسجلة باسم «%s» في %s."
             % (len(record["attempts"]), record["name"], skill_dir(record["name"])))
         say("آخر خطأ: %s" % ((record["attempts"][-1].get("error") if record["attempts"] else "؟")))
