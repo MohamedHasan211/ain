@@ -1,0 +1,112 @@
+name: Build Windows app
+
+# بينشر نسخة النافذة (Ain-App-X.Y.Z.zip) على إصدارات عين. الملف ده هو اللي
+# التحديث الذاتي بيقراه: اسمه لازم يطابق Ain-App-<رقم>.<رقم>.<رقم>.zip،
+# وجواه app/ui-manifest.json لأن التحديث بيرفض يبدّل نسخة مش مطابقة للقايمة.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish, like v0.1.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Stop if the tag already exists
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $tag = "$env:INPUT_VERSION".Trim()
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "النسخة لازم تكون زي v0.1.0 - اللي وصلني: '$tag'. مفيش حاجة اتنشرت." }
+          try { Invoke-RestMethod -Uri "https://api.github.com/repos/$($env:GITHUB_REPOSITORY)/releases/tags/$tag" -Headers @{ Authorization = "Bearer $($env:GH_TOKEN)"; 'User-Agent' = 'ain-build' } | Out-Null }
+          catch {
+            if ([int]$_.Exception.Response.StatusCode -eq 404) { Write-Host "Tag $tag is free."; exit 0 }
+            throw "مش قادر أتأكد من الإصدار على جيت هب. مفيش حاجة اتنشرت."
+          }
+          throw "الإصدار $tag موجود قبل كده. استخدم رقم جديد. مفيش حاجة اتنشرت."
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Engine tests (Python)
+        shell: pwsh
+        run: |
+          python ain.py --version
+          python tests/run_tests.py
+
+      - name: App shell tests (node)
+        shell: pwsh
+        run: node app/test/run.js
+
+      - name: Download Electron
+        shell: pwsh
+        run: |
+          curl.exe -L -o electron.zip https://github.com/electron/electron/releases/download/v45.6.2/electron-v45.6.2-win32-x64.zip
+          Expand-Archive -Path electron.zip -DestinationPath Ain -Force
+
+      - name: Download the llama.cpp runner the manifest names
+        shell: pwsh
+        run: |
+          # نفس الحجم والبصمة اللي في app/vendor/llm/model.json. التحقق الحقيقي
+          # بيحصل على جهاز محمد قبل التشغيل (localmodel.downloadRunner)؛ هنا بنتأكد
+          # إن اللي بيتشحن هو اللي في القايمة، ومش بنشحن موديل (٤ جيجا مش في الريبو).
+          $m = Get-Content app/vendor/llm/model.json -Raw | ConvertFrom-Json
+          $dir = Join-Path 'app' 'vendor\llm'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'runner.zip'
+          curl.exe -L -o $zip $m.runtime.binUrl
+          $len = (Get-Item $zip).Length
+          if ($len -ne [int64]$m.runtime.binBytes) { throw "حجم المشغّل $len مش اللي في القايمة ($($m.runtime.binBytes)). مفيش حاجة اتنشرت." }
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne ([string]$m.runtime.binSha256).ToLower()) { throw "بصمة المشغّل مش زي القايمة. مفيش حاجة اتنشرت." }
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+
+      # الترتيب مهم: الإصدار بيتكتب الأول، وبعده القايمة بتتكتب من النسخة اللي
+      # هتتشحن فعلاً. لو القايمة اتكتبت قبل تغيير الإصدار، بصمة package.json
+      # بتتغيّر بعدها والقايمة ما بتطابقش، والتحديث الذاتي بيرفض النسخة.
+      - name: Put the app where Electron looks for it, with its version set
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version }}".Trim().TrimStart('v')
+          $pkg = Get-Content app/package.json -Raw | ConvertFrom-Json
+          $pkg.version = $ver
+          $pkg | ConvertTo-Json -Depth 10 | Set-Content app/package.json -Encoding UTF8
+          New-Item -ItemType Directory -Force Ain/resources | Out-Null
+          Copy-Item -Path app -Destination Ain/resources/app -Recurse -Force
+          if (-not (Test-Path 'Ain/electron.exe')) { throw 'electron.exe مش موجود بعد فك الضغط.' }
+          Move-Item -Path 'Ain/electron.exe' -Destination 'Ain/Ain.exe'
+          if (-not (Test-Path 'Ain/Ain.exe')) { throw 'مش قادر أسمّي الملف Ain.exe.' }
+
+      - name: Write the file manifest over the tree that ships
+        shell: pwsh
+        env:
+          AIN_VER: ${{ inputs.version }}
+        run: |
+          node build/make-manifest.js --dir Ain/resources/app
+          # نفس الفحص اللي التحديث الذاتي بيعمله: لو القايمة ما طابقتش الشجرة،
+          # البيلد بيفشل هنا مش على جهاز محمد بعد شهر.
+          node -e "const u=require('./app/updater.js'); const v=u.verifyTree('Ain/resources/app', process.env.AIN_VER.replace(/^v/,'')); if(!v.ok){ console.error(JSON.stringify(v)); process.exit(1);} console.log('tree verified: '+v.files+' files, '+v.hashed+' hashed');"
+
+      - name: Zip and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ver = "$env:INPUT_VERSION".Trim().TrimStart('v')
+          $name = "Ain-App-$ver.zip"
+          Compress-Archive -Path Ain -DestinationPath $name -CompressionLevel Optimal
+          $sha = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
+          "$sha  $name" | Set-Content "$name.sha256" -Encoding ASCII
+          gh release create "$env:INPUT_VERSION" "$name" "$name.sha256" --title "عين $ver" --notes "نسخة النافذة: الشاشة الأولى (اسأل)."
