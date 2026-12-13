@@ -612,6 +612,31 @@ RULES = [
     (r"^إجمالي الحجم: (.+)$", r"total size: \1"),
     (r"^  و(.+) غيرهم \(استخدم --limit عشان تشوف أكتر\)\.$",
      r"  and \1 more (use --limit to see more)."),
+    # --- do open: the success path (the miss path had rules already)
+    (r"^هفتح: (.+)$", r"opening: \1"),
+    (r"^اتفتح بالبرنامج الافتراضي\. مفيش أي تعديل حصل مني\.$",
+     "opened with the default program. I did not change anything."),
+    # --- do find: the hit lines and the closing hint
+    (r"^   السطر (\d+): (.+)$", r"   line \1: \2"),
+    (r"^عايز المقاطع كاملة\؟ ain ask (.+)$", r"want the full passages? ain ask \1"),
+    # --- do delete: the per-file lines and the permanent warning at the end
+    (r"^  (.+)  \((.+)، ملف\)$", r"  \1  (\2, file)"),
+    (r"^  (.+)  \((.+)، فولدر\)$", r"  \1  (\2, folder)"),
+    (r"^    اتمسح$", "    deleted"),
+    (r"^    اتمسح — اتنقل لسلة المحذوفات: (.+)$", r"    deleted - moved to the Recycle Bin: \1"),
+    (r"^    لسه موجود بعد المحاولة$", "    still there after the attempt"),
+    (r"^  ده مسح نهائي: مفيش ترجيع\.$", "  this was a permanent delete: there is no undo."),
+    # --- organize: why a file is left alone
+    (r"^  - (.+): اختصار \(shortcut\) — سايبه زي ما هو$", r"  - \1: a shortcut - left as it is"),
+    (r"^  - (.+): ملف مخفي — سايبه زي ما هو$", r"  - \1: a hidden file - left as it is"),
+    (r"^  - (.+): ملف عليه علامة مخفي — سايبه زي ما هو$", r"  - \1: a file marked hidden - left as it is"),
+    # --- goal stop / remove
+    (r"^اللوب اتوقف\. الأهداف زي ما هي، مش اتشالت\.$",
+     "the loop is stopped. The goals are still there, nothing was removed."),
+    (r"^  ترجّعه: ain goal start   \|   تشوفهم: ain goal list$",
+     "  restart it: ain goal start   |   see them: ain goal list"),
+    (r"^مفيش هدف بالاسم أو الرقم ده: (.+)$", r"there is no goal with that name or number: \1"),
+    (r"^شوف الأهداف: ain goal list$", "see the goals: ain goal list"),
     # --- ain do organize
     (r"^عين: ترتيب فولدر$", "ain: sorting a folder"),
     (r"^  الترتيب: نوع ثم سنة$", "  order: type, then year"),
@@ -844,13 +869,23 @@ def translate(line):
     line = line.lstrip("\ufeff")
     for pattern, repl in COMPILED:
         if pattern.match(line):
-            return _units(pattern.sub(repl, line))
+            out = _units(pattern.sub(repl, line))
+            if ARABIC.search(out):
+                # القاعدة اتطابقت بس النتيجة لسه فيها عربي: ده اسم أو تصنيف من
+                # بيانات محمد اتلقّط في القاعدة. السطر النص-نص اللي بيطلع كده
+                # (زي "أكواد: 8 files, 224 B") بيبان مترجم وهو مش مترجم،
+                # وأخطر من سطر عربي معاه [ar] بيقول الحقيقة.
+                return None
+            return out
     stripped = line.strip()
     if stripped:
         lead = line[: len(line) - len(line.lstrip())]
         for pattern, repl in COMPILED_ANY:
             if pattern.match(stripped):
-                return lead + _units(pattern.sub(repl, stripped))
+                out = lead + _units(pattern.sub(repl, stripped))
+                if ARABIC.search(out):
+                    return None
+                return out
     if not ARABIC.search(line):
         return line
     if not ARABIC.search(_PATH_TOKEN.sub("", line)):
