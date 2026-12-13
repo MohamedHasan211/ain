@@ -455,8 +455,9 @@ def same_value(a, b):
 # والنقل، وتغيير الصلاحيات، وتشغيل أي عملية تانية، برّه فولدر شغل السكربت.
 WRITE_GUARD = '''# ain runtime guard: this starts before the skill's first line.
 # A skill may create files and work inside its own scratch folder. It may not
-# replace an existing file, delete or move anything outside that folder, change
-# permissions, or start another process.
+# replace or append to an existing file, delete anything, move anything in or
+# out, change permissions, or start another process, when that touches a path
+# outside the scratch folder.
 import builtins
 import io
 import os
@@ -518,6 +519,34 @@ def _guard_path(what, real):
     return _wrapped
 
 
+def _guard_move(what, real):
+    def _wrapped(src, dst, *a, **k):
+        if not _inside(src):
+            raise PermissionError(
+                "عين: المهارة دي مش بتمسح أو بتنقل حاجة برّه فولدر شغلها / "
+                "ain: a skill may not %s outside its own scratch folder: %s" % (what, src))
+        if not _inside(dst):
+            raise PermissionError(
+                "عين: المهارة دي مش بتنقل حاجة لبرّه فولدر شغلها / "
+                "ain: a skill may not %s to a path outside its own scratch folder: %s"
+                % (what, dst))
+        return real(src, dst, *a, **k)
+    return _wrapped
+
+
+# os.open بيفتح الملف من غير open، وكان بيتخطى قاعدة «مش بكتب فوق ملف موجود».
+_real_os_open = os.open
+_WRITE_BITS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+
+def _guarded_os_open(path, flags, *a, **k):
+    if flags & _WRITE_BITS:
+        _check(path, "w")
+    return _real_os_open(path, flags, *a, **k)
+
+
+os.open = _guarded_os_open
+
 for _name in ("remove", "unlink", "rmdir", "removedirs", "chmod", "truncate", "mkfifo"):
     _real = getattr(os, _name, None)
     if _real is not None:
@@ -526,10 +555,16 @@ for _name in ("remove", "unlink", "rmdir", "removedirs", "chmod", "truncate", "m
 for _name in ("rename", "replace"):
     _real = getattr(os, _name, None)
     if _real is not None:
-        setattr(os, _name, _guard_path("move with os." + _name, _real))
+        setattr(os, _name, _guard_move("move with os." + _name, _real))
 
-os.system = _refuse("run commands")
-os.popen = _refuse("run commands")
+# كل طرق تشغيل عملية تانية من جوه بايثون. asyncio بيروح على subprocess.Popen،
+# فهو مغطى باللي تحت.
+for _name in ("system", "popen", "execv", "execve", "execl", "execle", "execlp",
+              "execlpe", "execvp", "execvpe", "spawnv", "spawnve", "spawnl",
+              "spawnle", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp",
+              "fork", "forkpty", "startfile"):
+    if hasattr(os, _name):
+        setattr(os, _name, _refuse("run commands"))
 
 try:
     import subprocess
@@ -540,7 +575,7 @@ except ImportError:
 try:
     import shutil
     shutil.rmtree = _guard_path("delete a folder tree", shutil.rmtree)
-    shutil.move = _guard_path("move a file or folder", shutil.move)
+    shutil.move = _guard_move("move a file or folder", shutil.move)
 except ImportError:
     pass
 '''
