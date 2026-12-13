@@ -28,6 +28,12 @@ What this cannot see, stated plainly so nobody reads it as full coverage:
   right;
 - Rust (walker/src/main.rs) and any non-Python file.
 
+One limit of the tests that run this, said here so nobody assumes otherwise: the
+wrapper in the suite cannot catch this file importing the wrong ain_msg_en,
+because the suite already has the repo root on sys.path, so the import succeeds
+there either way. That failure is caught only by running this file as a script,
+which is how it is meant to run, and that is what the self-check is for.
+
 Usage:
     python tests/check_arabic_coverage.py            # gate: exit 1 on a gap
     python tests/check_arabic_coverage.py --report   # counts, and the gaps, exit 0
