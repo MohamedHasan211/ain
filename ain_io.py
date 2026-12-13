@@ -52,13 +52,13 @@ def console_can_show_arabic():
 def decide_lang(forced):
     """'ar' أو 'en'. الإنجليزي هو الافتراضي، والعربي بـ--lang ar بس.
 
-    console_can_show_arabic كانت مكتوبة ومالهاش أي مستخدم. بقت هي اللي
-    بتقرر في وضع auto: كونسول مايعرضش عربي (conhost القديم) بياخد إنجليزي.
+    وضع auto مش بيسأل الكونسول: بيرجّع إنجليزي دايمًا، لأن ده طلب محمد
+    (الإخراج إنجليزي إلا لما يطلب عربي). console_can_show_arabic بتستخدم في
+    ain status/doctor عشان تقول الكونسول بيعرض عربي ولا لأ، ومش بتغيّر اللغة.
+    لو محمد طلب عربي يوم، ده بيتغيّر هنا وفي مكان واحد.
     """
     if forced in ("ar", "en"):
         return forced
-    # الافتراضي إنجليزي دايمًا: ده طلب محمد. console_can_show_arabic بتستخدم
-    # في ain status/doctor عشان تقول الكونسول بيعرض عربي ولا لأ.
     return "en"
 
 
