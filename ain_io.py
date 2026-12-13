@@ -10,7 +10,7 @@
   - لو لأ: بنكتب الكلام كله في ملف UTF-8 (بـBOM عشان Notepad يقراه صح)،
     وبنطبع سطور إنجليزي قصيرة بالأرقام والمسار.
   - `--lang ar` بيجبر العربي، و`--lang en` بيجبر الوضع الإنجليزي،
-    والافتراضي بيتبع اللي الكونسول يقدر عليه.
+    والافتراضي (auto) إنجليزي دايمًا: مش بيسأل الكونسول، لأن ده طلب محمد.
 """
 
 import os
@@ -111,6 +111,9 @@ def flush(cmd, code, facts=None, save=False, can_arabic=None):
         # إن في كلام كتير مش معروض. دلوقتي بيقول.
         print("  (%d lines in total: all of them are in that file)" % len(lines))
     elif path:
+        # الملف ده هو السجل العربي زي ما هو (say بيسجّل السطر العربي، والشاشة
+        # بتاخد الترجمة)، فالجملة بتوصفه صح في الوضعين. الاختبار بيسأل الملف
+        # نفسه بدل ما يثق في الوصف.
         print("  (full Arabic text is in that file; open it in Notepad or VS Code)")
     sys.stdout.flush()
     return path
@@ -145,6 +148,6 @@ def extract_flags(argv):
 
 def add_global_args(parser):
     parser.add_argument("--lang", choices=("ar", "en", "auto"), default="auto",
-                        help="لغة الإخراج: ar عربي، en سطور إنجليزي بالأرقام، auto حسب الكونسول")
+                        help="لغة الإخراج: ar عربي، en سطور إنجليزي بالأرقام، auto زي الافتراضي (إنجليزي)")
     parser.add_argument("--save", action="store_true",
                         help="اكتب مخرجات الأمر في ملف واطبع مساره")
