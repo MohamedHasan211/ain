@@ -6498,7 +6498,11 @@ def test_a_folder_question_that_names_no_folder_says_which_folder_it_counted():
         check(ROOT in out,
               "the folder that was actually counted is not named: %s" % out[-500:])
         after = out.split('"root"', 1)[-1][:200]
-        check(ROOT in after, "the result is not about the folder that was named: %s" % after)
+        # على ويندوز المسار في الـjson بيطلع بشرطتين مقلوبتين لكل فاصل، فالمقارنة
+        # بالنص الخام بتفشل هناك حتى لما النتيجة صح.
+        escaped = json.dumps(ROOT)[1:-1]
+        check(ROOT in after or escaped in after,
+              "the result is not about the folder that was named: %s" % after)
         # طلب محتاج فولدر ومقالش ولا «ده» ولا «هنا»: يقول محتاج إيه بدل ما يعدّ حاجة تانية
         code, out = run(["skills", "build", "count files by extension"], h)
         check(code != 0, "a request with no folder to count still exited 0: %s" % out[-400:])
@@ -6506,6 +6510,47 @@ def test_a_folder_question_that_names_no_folder_says_which_folder_it_counted():
               "a request with no folder was stamped VERIFIED: %s" % out[-400:])
         check("needs a folder" in out or "محتاجة فولدر" in out,
               "the tool did not say what the recipe needs: %s" % out[-400:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_request_no_recipe_answers_does_not_dead_end_on_the_model():
+    """طلب بره كل وصفة: بيقول مفيش وصفة واللي الأداة بتعمله، ومابيذكرش الموديل."""
+    h = home()
+    try:
+        code, out = run(["skills", "build", "email me the list of files in this folder"], h)
+        check(code != 0, "a request nothing can answer still exited 0: %s" % out[-400:])
+        low = out.lower()
+        check("model" not in low and "موديل" not in out,
+              "the answer talks about the missing model instead of the request: %s" % out[-500:])
+        check("the writer failed" not in low,
+              "the old dead end is still there: %s" % out[-500:])
+        check("no recipe" in low or "مفيش وصفة" in out,
+              "the tool did not say plainly that it has no recipe: %s" % out[-500:])
+        check("extension" in low or "امتداد" in out,
+              "the tool did not say what it can do instead: %s" % out[-500:])
+        check("VERIFIED" not in out, "nothing was built, so nothing can be verified: %s" % out[-400:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_request_close_to_a_recipe_names_it_and_what_it_needs():
+    """طلب قريب من وصفة: بيسمّي أقرب حاجة ومحتاجة إيه، من غير ما يجرّب كاتب مش موجود."""
+    h = home()
+    try:
+        code, out = run(["skills", "build", "count the biggest folders"], h)
+        check(code != 0, "a request no recipe answers still exited 0: %s" % out[-400:])
+        low = out.lower()
+        check("model" not in low and "موديل" not in out,
+              "the answer talks about the missing model: %s" % out[-500:])
+        check("closest" in low or "أقرب" in out,
+              "the closest recipe was not named: %s" % out[-500:])
+        check("biggest_folders" in low or "أكبر الفولدرات" in out,
+              "the closest recipe is not the folder one: %s" % out[-500:])
+        check("folder" in low or "فولدر" in out,
+              "the tool did not say what the closest recipe needs: %s" % out[-500:])
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
