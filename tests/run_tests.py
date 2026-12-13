@@ -6078,6 +6078,84 @@ def test_setup_refuses_a_bad_asset_name_before_it_downloads_anything():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_a_quiet_stop_is_not_called_failed():
+    """LOW-4: "FAILED" للصلاحيات العادية (مفيش فهرسة قديمة، الوكر مش متسطّب، مفيش نافذة)."""
+    h = home()
+    tree = tempfile.mkdtemp(prefix="ain_soft_")
+    try:
+        run(["--lang", "en", "roots", "add", tree], h)
+        run(["--lang", "en", "index"], h)
+        # مفيش فهرس قديم: الأمر بيقف بكود 2، بس مش "FAILED"
+        code, out = run(["--lang", "en", "changes"], h)
+        check(code == 2, "changes did not stop with 2: %r" % out[:300])
+        check("FAILED" not in out,
+              "a first run with one index is reported as FAILED: %r" % out[:300])
+        # ولو الوكر مش متسطّب، نفس الكلام
+        code2, out2 = run(["--lang", "en", "bench", tree], h)
+        check("FAILED" not in out2, "a missing optional walker is reported as FAILED: %r" % out2[:300])
+        # خطأ حقيقي لسه بيقول FAILED
+        code3, out3 = run(["--lang", "en", "do", "undo", os.path.join(h, "nope.jsonl")], h)
+        check("FAILED" in out3,
+              "a real failure no longer says FAILED: %r" % out3[:300])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_one_line_is_one_line_in_the_footer():
+    """LOW-1: "1 lines not yet in English" و"1 lines" في سطر الخلاصة."""
+    h = home()
+    tree = tempfile.mkdtemp(prefix="ain_plural_")
+    try:
+        run(["--lang", "en", "roots", "add", tree], h)
+        run(["--lang", "en", "index"], h)
+        code, out = run(["--lang", "en", "changes"], h)
+        check("1 lines" not in out, "the footer says 1 lines: %r" % out[:300])
+        check("1 line" in out, "the footer does not say 1 line: %r" % out[:300])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_a_quick_command_does_not_say_zero_seconds():
+    """LOW-2: "Finished in 0.0 s" على شغل حصل فعلاً."""
+    h = home()
+    tree = tempfile.mkdtemp(prefix="ain_time_")
+    try:
+        run(["--lang", "en", "roots", "add", tree], h)
+        code, out = run(["--lang", "en", "index"], h)
+        check("Finished in 0.0 s" not in out,
+              "a real index is timed as 0.0 s: %r" % out[:300])
+        check("Finished in under 0.1 s" in out or "Finished in 0." not in out,
+              "the timing line did not change: %r" % out[:300])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_the_small_wording_that_read_badly():
+    """LOW-3/5/6/8: وحدات مخلوطة، مسار ويندوز في مثال، سهم معكوس، ونسخة قديمة في الـUA."""
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    import ain_fetch
+    h = home()
+    try:
+        code, out = run(["--lang", "en", "health"], h)
+        first = [l for l in out.split("\n") if "CPU" in l]
+        check(first and not first[0].strip().startswith("/ "),
+              "the health summary still starts with a bare drive: %r" % first[:1])
+        check("disk /" in out, "the health summary does not name the disk: %r" % out[:300])
+        code_l, out_l = run(["--lang", "en", "learn", "status"], h)
+        check("←" not in out_l, "the subject order still points backwards: %r" % out_l[:300])
+        check("→" in out_l, "the subject order has no forward arrow: %r" % out_l[:300])
+        check("ain/1.4" not in ain_fetch.UA and "ain/" in ain_fetch.UA,
+              "the user agent names an old version: %r" % ain_fetch.UA)
+        import ain_msg_en
+        check("characters" not in (ain_msg_en.translate(
+            "لقيت 14 مقطع في 14. النص اللي اتقرا: 1.7 KB.") or ""),
+              "the ask line still says KB characters")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
