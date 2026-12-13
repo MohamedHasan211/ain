@@ -18,6 +18,7 @@ organize / report / open / find، ومعاهم undo و logs عشان ترجع أ
 - لو حصلت مشكلة في النص، بيقول اتحرك إيه وفاضل إيه وإزاي ترجع.
 """
 
+import ctypes
 import hashlib
 import json
 import os
@@ -1552,7 +1553,10 @@ def cmd_close(args):
 
 # ------------------------------------------------------------------ write
 WRITE_PS = r"""
-param([string]$Text)
+# F89: النص بييجي من البيئة. أي حاجة بعد -Command بتتحسب جزء من نص الأمر،
+# فـparam() مايتعباش، والسكربت كان بياخد نص فاضي ويمسح الخانة ويقول إنه نجح.
+$Text = $env:AIN_WRITE_TEXT
+if ($null -eq $Text) { Write-Output 'no-text'; exit 2 }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -1582,34 +1586,59 @@ def foreground_hwnd():
         return 0
 
 
-def send_unicode_char(ch):
+# ---------------------------------------------------------------- keyboard
+# أحجام صريحة، مش wintypes: wintypes.DWORD بيرجع 8 بايت على لينكس، فالحجم كان
+# بيختلف بين المنصتين. SendInput بيرفض cbSize غلط، وINPUT لازم يكون 40 بايت
+# على x64 و28 على 32 بت. والاتحاد لازم يشيل MOUSEINPUT، وهو أكبر عضو فيه:
+# من غيره الحجم بيطلع 32 على x64.
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_uint16), ("wScan", ctypes.c_uint16),
+                ("dwFlags", ctypes.c_uint32), ("time", ctypes.c_uint32),
+                ("dwExtraInfo", ctypes.c_void_p)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_int32), ("dy", ctypes.c_int32),
+                ("mouseData", ctypes.c_uint32), ("dwFlags", ctypes.c_uint32),
+                ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_void_p)]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", ctypes.c_uint32), ("wParamL", ctypes.c_uint16),
+                ("wParamH", ctypes.c_uint16)]
+
+
+class INPUT(ctypes.Structure):
+    """INPUT بتاع Win32، بنفس ترتيب الأعضاء اللي النظام بيستناه."""
+    class _U(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+    _anonymous_ = ("u",)
+    _fields_ = [("type", ctypes.c_uint32), ("u", _U)]
+
+
+def input_struct_size():
+    """حجم INPUT اللي Win32 بيستناه، حسب عرض المؤشر."""
+    return 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+
+
+def send_unicode_char(ch, send=None):
     """بيبعت حرف واحد بـSendInput. بيرجع True لو اتبعت."""
-    if os.name != "nt":
-        return False
-    import ctypes
-    from ctypes import wintypes
+    if send is None:
+        if os.name != "nt":
+            return False
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
 
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-
-    class KEYBDINPUT(ctypes.Structure):
-        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
-                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
-                    ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-    class INPUT(ctypes.Structure):
-        class _U(ctypes.Union):
-            _fields_ = [("ki", KEYBDINPUT)]
-        _anonymous_ = ("u",)
-        _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+        def send(inp):
+            return user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
     KEYEVENTF_UNICODE = 0x0004
     KEYEVENTF_KEYUP = 0x0002
     sent = 0
     for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
         inp = INPUT(type=1)
-        inp.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=flags, time=0,
-                            dwExtraInfo=ctypes.pointer(ctypes.c_ulong(0)))
-        if user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)):
+        inp.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=flags, time=0, dwExtraInfo=None)
+        if send(inp):
             sent += 1
     return sent > 0
 
@@ -1640,6 +1669,17 @@ def send_unicode_keys(text):
     """كيبورد: بيكتب النص حرف حرف عن طريق SendInput. بيرجع True لو بعت."""
     sent, _why = type_into_window(text)
     return sent > 0
+
+
+def write_ps_call(text):
+    """(الأمر، البيئة) لكتابة النص في الخانة اللي عليها التركيز.
+
+    النص بيمشي في متغيّر بيئة، مش بعد -Command: كل اللي بعد -Command بيتحسب
+    جزء من نص الأمر، فالسكربت كان بياخد نص فاضي.
+    """
+    env = dict(os.environ)
+    env["AIN_WRITE_TEXT"] = text
+    return (["powershell", "-NoProfile", "-NonInteractive", "-Command", WRITE_PS], env)
 
 
 def cmd_write(args):
@@ -1674,8 +1714,9 @@ def cmd_write(args):
         detail = ""
         partial = None   # (اللي دخل، الطول الكامل) لو التركيز اتحرك في النص
         try:
-            res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                                  WRITE_PS, "-Text", text], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
+            args, env = write_ps_call(text)
+            res = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=40, env=env)
             out = (res.stdout or "").strip()
             if out == "value-ok":
                 ok, how, detail = True, "UI Automation (ValuePattern)", "اتأكدت إني قريت النص تاني زي ما كتبته"
