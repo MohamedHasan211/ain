@@ -6002,6 +6002,82 @@ def test_do_write_stops_when_the_focus_moves():
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
+@test
+def test_a_release_asset_name_that_is_a_path_is_refused():
+    """F40: اسم الأصل من JSON الإصدار بيتاخد كاسم ملف بس، مش كمسار."""
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        for bad in ("../evil.tar.gz", "a/b.tar.gz", "a\\b.tar.gz", "/etc/passwd",
+                    "C:\\evil.tar.gz", "..", ".hidden", ""):
+            check(ain_brain.safe_asset_name(bad) == "",
+                  "the asset name %r was accepted" % (bad,))
+        for good in ("llama-b6000-bin-ubuntu-x64.zip", "runner.tar.gz"):
+            check(ain_brain.safe_asset_name(good) == good,
+                  "the ordinary asset name %r was refused" % (good,))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_setup_refuses_a_bad_asset_name_before_it_downloads_anything():
+    """F40: cmd_setup نفسه يرفض اسم أصل فيه مسار، من غير ما ينزّل أي حاجة.
+
+    الاختبار بيدخل من cmd_setup مش من safe_asset_name، عشان نتأكد إن الحماية
+    متركّبة على المسار اللي بيتنزّل فعلًا. التنزيل والخطة متستبدلين بوهميين.
+    """
+    import types
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        downloaded = []
+        real = (ain_brain.fetch_json, ain_brain.plan_runner, ain_brain.download)
+        try:
+            ain_brain.fetch_json = lambda url: [{"assets": [], "tag_name": "test"}]
+            ain_brain.download = lambda url, path, size, kind, **kw: downloaded.append(path)
+            for bad_name in ("../evil.zip", "sub/evil.zip"):
+                downloaded.clear()
+                bad = {"name": bad_name, "browser_download_url": "https://example.invalid/x",
+                       "size": 10, "digest": "sha256:" + "a" * 64}
+                ain_brain.plan_runner = lambda assets, **kw: {"asset": bad, "runtime": None,
+                    "reason_ar": "اختبار", "reason_en": "test"}
+                args = types.SimpleNamespace(model=list(ain_brain.MODELS)[0], yes=True, dir=None)
+                code = ain_brain.cmd_setup(args)
+                check(code == 2,
+                      "cmd_setup accepted a runner asset name that is a path (%r), exit %r"
+                      % (bad_name, code))
+                check(not downloaded,
+                      "cmd_setup downloaded something under a bad name: %r" % (downloaded,))
+                ain_brain.plan_runner = lambda assets, **kw: {"asset": {"name": "ok.zip",
+                    "browser_download_url": "https://example.invalid/ok", "size": 10,
+                    "digest": "sha256:" + "a" * 64}, "runtime": bad,
+                    "reason_ar": "اختبار", "reason_en": "test"}
+                code2 = ain_brain.cmd_setup(args)
+                check(code2 == 2,
+                      "cmd_setup accepted a runtime asset name that is a path (%r), exit %r"
+                      % (bad_name, code2))
+                # الملف الشرعي (ok.zip) بينزل قبل فحص حزمة الـruntime، وده مقصود.
+                # المهم إن مفيش مسار خرج من فولدر التنزيل.
+                for path in downloaded:
+                    check(os.path.dirname(path) == os.path.join(h, "brain", "downloads"),
+                          "cmd_setup wrote outside the downloads folder: %r" % (path,))
+                check(all(os.path.basename(path) == "ok.zip" for path in downloaded),
+                      "cmd_setup downloaded an asset under a name that is a path: %r"
+                      % (downloaded,))
+        finally:
+            ain_brain.fetch_json, ain_brain.plan_runner, ain_brain.download = real
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
