@@ -84,6 +84,7 @@ def scan(roots, hash_max_bytes, cache_path=None, timeout=3600):
             raise WalkerFailed("نتيجة الووكر ناقصة (%s)" % key)
     data.setdefault("excluded_dirs", 0)
     data.setdefault("hidden_files", 0)
+    data.setdefault("cloud_skipped", 0)
     data.setdefault("duration", 0.0)
     data["walker"] = "rust"
     return data
