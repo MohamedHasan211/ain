@@ -6232,8 +6232,16 @@ def test_dup_and_bench_speak_english_in_every_line():
               "the closing line is not English: %r" % out[:900])
         code, out = run(["--lang", "en", "bench"], h)
         check("[ar]" not in out, "ain bench still has an Arabic line: %r" % out[:900])
-        check("the file it needs: ain_walk" in out,
-              "the walker line is not English: %r" % out[:900])
+        # السطر اللي بيطبع بيختلف حسب الواكر متسطّب ولا لأ، فالاختبار بيسأل عن
+        # الحاجة اللي لازم تكون موجودة في الحالتين: مفيش عربي، والملف المطلوب
+        # اسمه موجود. الحاجة اللي كان بيقفل عليها ("the file it needs:") هي
+        # صياغة سطر واحد من الاتنين، وكانت بتخلي الاختبار يفشل على جهاز
+        # الواكر مش متسطّب عليه - مش عشان اللي بيتقال عربي.
+        arabic = re.compile("[\u0600-\u06ff]")
+        bad = [l for l in out.splitlines() if arabic.search(l)]
+        check(not bad, "ain bench still has an Arabic line: %r" % bad[:3])
+        check("ain_walk" in out,
+              "the walker line does not name the file it needs: %r" % out[:900])
     finally:
         shutil.rmtree(h, ignore_errors=True)
         shutil.rmtree(src, ignore_errors=True)
