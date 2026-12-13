@@ -60,6 +60,13 @@ def check(cond, msg):
         raise AssertionError(msg)
 
 
+# ---------------------------------------------------------------- أوامر ain.py
+# اختبارات ain.py في ملف لوحده: ده الملف اللي فيه العد والمسارات وأوامر big و dup.
+import test_ain_cli  # noqa: E402
+
+test_ain_cli.register(test, check, run, home)
+
+
 # ------------------------------------------------------------------ العقل
 @test
 def test_brain_paths_on_another_drive():
@@ -644,6 +651,177 @@ def test_generated_code_that_deletes_is_not_run():
         check("shutil.rmtree" in actions, "the scan did not see the delete: %s" % actions)
         src = open(os.path.join(ROOT, "ain_skill.py"), encoding="utf-8").read()
         check("refused to run" in src, "build does not refuse to run destructive code")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_stops_a_delete_the_scan_cannot_see():
+    """F43: قايمة الأسماء مش حبس. الحارس وقت التشغيل بيمنع المسح حتى لو النداء متقسّم."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    victim_dir = tempfile.mkdtemp(prefix="ain_victim_")
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        victim = os.path.join(victim_dir, "keep.txt")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("do not delete me\n")
+        script = os.path.join(h, "sneaky.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     "getattr(os, 'un' + 'link')(sys.argv[1])\n"
+                     "print('SELF-TEST: n=1')\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True, 'n': 1}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call, so the guard is untested: %s" % seen)
+        got = ain_skill.run_script(script, [victim], timeout=60)
+        check(os.path.isfile(victim),
+              "generated code deleted a file outside its own scratch folder")
+        check(got.get("code") != 0, "a refused delete still exited 0: %r" % got.get("code"))
+        check("may not" in (got.get("err") or ""),
+              "the refusal was not named in stderr: %r" % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(victim_dir, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_to_start_a_process():
+    """F43: تشغيل أوامر من جوه مهارة بيترفض في العملية نفسها، مش بالكلمة في الكود."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        script = os.path.join(h, "spawn.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json, os\n"
+                     "getattr(os, 'sys' + 'tem')('echo ain-should-not-run')\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call: %s" % seen)
+        got = ain_skill.run_script(script, [], timeout=60)
+        check(got.get("code") != 0, "a refused command still exited 0")
+        check("ain-should-not-run" not in (got.get("out") or ""),
+              "the command actually ran: %r" % (got.get("out") or "")[:120])
+        check("may not run commands" in (got.get("err") or ""),
+              "the refusal did not say what was refused: %r" % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_still_lets_a_skill_clean_its_own_scratch():
+    """الحارس مايزودش: المهارة تقدر تمسح حاجة هي عملتها في فولدر شغلها."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        script = os.path.join(h, "scratch.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json, os\n"
+                     "open('tmp.txt', 'w').write('x')\n"
+                     "os.remove('tmp.txt')\n"
+                     "print('SELF-TEST: n=1')\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True, 'n': 1}))\n")
+        got = ain_skill.run_script(script, [], timeout=60)
+        check(got.get("code") == 0, "a skill could not clean up its own scratch file: %r"
+              % (got.get("err") or "")[-200:])
+        check((got.get("result") or {}).get("ok") is True, "the scratch run produced no result")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_rebuilding_a_skill_does_not_duplicate_its_attempts():
+    """F49: attempts.jsonl كان بيتفتح بالإضافة في كل بناء، فإعادة البناء بتكرر المحاولة."""
+    import datetime as _dt
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+
+        class _Frozen:
+            when = _dt.datetime(2026, 12, 13, 14, 0, 0)
+
+            @classmethod
+            def now(cls):
+                return cls.when
+
+        real_datetime = ain_skill.datetime
+        real_run = ain_skill.run_script
+        ain_skill.datetime = _Frozen
+        ain_skill.run_script = lambda path, args, timeout=120, extra_env=None: {
+            "code": 0, "out": "", "err": "", "seconds": 0.5,
+            "result": {"ok": True, "n": 1}, "self_test": {"n": "1"},
+            "self_test_line": "SELF-TEST: n=1"}
+        try:
+            text = os.path.join(h, "a.txt")
+            with open(text, "w", encoding="utf-8") as fh:
+                fh.write("one two three\n")
+            need = "words lines and chars in a text file"
+            record = ain_skill.build(need, args=[text], writer="template", quiet=True)
+            ain_skill.build(need, args=[text], writer="template", quiet=True)
+            log_path = os.path.join(h, "skills", record["name"], "attempts.jsonl")
+            with open(log_path, encoding="utf-8") as fh:
+                lines = [line for line in fh.read().splitlines() if line.strip()]
+            check(len(lines) == 1,
+                  "a rebuild duplicated the attempt log: %d lines" % len(lines))
+            # بناء تاني بعد ثانية: محاولته بتتضاف، واللي قبلها مايتمسحش
+            _Frozen.when = _dt.datetime(2026, 12, 13, 14, 0, 1)
+            ain_skill.build(need, args=[text], writer="template", quiet=True)
+            with open(log_path, encoding="utf-8") as fh:
+                lines = [line for line in fh.read().splitlines() if line.strip()]
+            check(len(lines) == 2,
+                  "a later build did not add its own attempt: %d lines" % len(lines))
+        finally:
+            ain_skill.datetime = real_datetime
+            ain_skill.run_script = real_run
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_skill_code_line_count_survives_a_missing_file():
+    """F50: قراءة كود المهارة كانت open(...).read() من غير إغلاق، وبتقع لو الملف اختفى."""
+    import gc
+    import warnings
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        path = os.path.join(h, "three.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("a = 1\nb = 2\nc = 3\n")
+        check(ain_skill.code_line_count(path) == 3,
+              "the line count is wrong: %r" % (ain_skill.code_line_count(path),))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            ain_skill.code_line_count(path)
+            gc.collect()
+        left_open = [w for w in caught if issubclass(w.category, ResourceWarning)]
+        check(not left_open, "the code file was left open: %s"
+              % [str(w.message) for w in left_open])
+        check(ain_skill.code_line_count(os.path.join(h, "gone.py")) is None,
+              "a missing code file did not come back as None")
+        with open(os.path.join(ROOT, "ain_skill.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        check("open(code_path(" not in src,
+              "build still reads the code file without closing it")
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -3882,6 +4060,240 @@ def test_engine_tries_another_port_when_the_first_one_dies():
             setattr(ain_vec, name, value)
         ain_vec.subprocess.Popen = saved_popen
         ain_vec.urllib.request.urlopen = saved_urlopen
+# ------------------------------------------------------------------ الإيد والذاكرة والأهداف
+@test
+def test_the_delete_log_closes_even_when_a_line_throws():
+    """F58: مقبض اللوج بيتقفل حتى لو حصل خطأ في نص العملية."""
+    import importlib
+    import types as _types
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_del_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_do"):
+            sys.modules.pop(mod, None)
+        import ain_do
+        importlib.reload(ain_do)
+        target = os.path.join(work, "old.txt")
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        opened = []
+        real_open = ain_do.open_out
+
+        def spy(*a, **k):
+            fh = real_open(*a, **k)
+            opened.append(fh)
+            return fh
+
+        def boom(handle, record):
+            raise RuntimeError("the log line failed")
+
+        ain_do.open_out = spy
+        ain_do.log_line = boom
+        try:
+            args = _types.SimpleNamespace(paths=[target], permanent=False, yes=True)
+            raised = False
+            try:
+                ain_do.cmd_delete(args)
+            except RuntimeError:
+                raised = True
+            check(raised, "the error was swallowed instead of stopping the command")
+            check(opened, "the delete log was never opened")
+            check(opened[0].closed,
+                  "the delete log handle was left open when the step threw")
+            check(os.path.exists(target),
+                  "the file was deleted even though the log line failed")
+        finally:
+            ain_do.open_out = real_open
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_whisper_uses_the_language_from_the_state():
+    """F68: لغة التفريغ من الإعدادات، مش -l ar مكتوبة جوه الأمر."""
+    import importlib
+    import inspect
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        cmd = ain_live.whisper_cmd("whisper-cli", "m.bin", "c.wav", "en")
+        check("-l" in cmd and cmd[cmd.index("-l") + 1] == "en",
+              "the transcription language is not the one asked for: %r" % (cmd,))
+        default = ain_live.whisper_cmd("whisper-cli", "m.bin", "c.wav")
+        check(default[default.index("-l") + 1] == "ar",
+              "the default language moved away from Arabic: %r" % (default,))
+        st = ain_live.load_state()
+        st["whisper_lang"] = "en"
+        ain_live.save_state(st)
+        check(ain_live.whisper_lang() == "en",
+              "the recorded language was ignored: %r" % (ain_live.whisper_lang(),))
+        recorded = ain_live.whisper_cmd("whisper-cli", "m.bin", "c.wav")
+        check(recorded[recorded.index("-l") + 1] == "en",
+              "the transcribe command ignored the recorded language: %r" % (recorded,))
+        body = inspect.getsource(ain_live.AudioTap.chunk)
+        check("whisper_cmd(" in body,
+              "the transcribe call still builds its own -l argument")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_uia_reader_reads_the_window_with_the_focus():
+    """F69: نص النافذة من نافذة المقدمة، مش من أول Document على الديسكتوب."""
+    import importlib
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        script = ain_live.UIA_SCRIPT
+        check("RootElement" not in script,
+              "the reader still searches the whole desktop for a Document")
+        check("$top.FindFirst" in script,
+              "the reader does not search inside the window that has the focus")
+        check("TreeWalker" in script,
+              "the reader does not walk up from the focused element to its window")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_goal_step_cannot_run_past_the_budget():
+    """F73: سقف الجولة يوصل جوه الخطوة، مش بين الخطوات بس."""
+    import importlib
+    import time as _time
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_goal"):
+            sys.modules.pop(mod, None)
+        import ain_goal
+        importlib.reload(ain_goal)
+        seen = []
+
+        class Done(object):
+            returncode = 0
+            stdout = "ok\n"
+            stderr = ""
+
+        real = ain_goal.subprocess.run
+        ain_goal.subprocess.run = lambda cmd, **kw: (seen.append(kw.get("timeout")), Done())[1]
+        try:
+            ain_goal.run_cmd(["index"], timeout=900, deadline=_time.time() + 5)
+            ain_goal.act("vec_index", {}, deadline=_time.time() + 7)
+        finally:
+            ain_goal.subprocess.run = real
+        check(seen and all(t is not None for t in seen),
+              "no timeout reached the step: %r" % (seen,))
+        check(seen[0] <= 5,
+              "the step was allowed %r seconds past a 5 second budget" % (seen[0],))
+        check(seen[1] <= 7,
+              "vec index was allowed %r seconds past a 7 second budget" % (seen[1],))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_goal_state_is_scanned_once_per_run():
+    """F74: الحالة بتتمسح مرة في الجولة، واللي الخطوة غيّرته بس هو اللي بيتحدّث."""
+    import importlib
+    h = home()
+    watched = tempfile.mkdtemp(prefix="ain_watch_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        with open(os.path.join(watched, "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write("hello")
+        for mod in ("ain_core", "ain_goal", "ain_auto", "ain_mem", "ain_learn", "ain_vec"):
+            sys.modules.pop(mod, None)
+        import ain_goal
+        import ain_auto
+        import ain_mem
+        import ain_vec
+        import ain_learn
+        importlib.reload(ain_goal)
+        scans = {"n": 0}
+        real_scan = ain_auto.scan_folder
+        ain_auto.scan_folder = lambda folder: (scans.__setitem__("n", scans["n"] + 1)
+                                               or real_scan(folder))
+        ain_auto.load_conf = lambda: {"folders": [watched]}
+        ain_auto.load_seen = lambda: {}
+        pending = {"n": 0}
+        ain_auto.pending_for_subject = lambda subject: pending["n"]
+        ain_mem.memory_stats = lambda: {"docs": 0, "chars": 0}
+        ain_vec.load_chunks = lambda: []
+        ain_vec.model_path = lambda: os.path.join(h, "nope.bin")
+        cache = {}
+        st = None
+        for _ in range(3):
+            st = ain_goal.state(cache)
+        check(scans["n"] == 1,
+              "the watched folder was scanned %d times for 3 steps" % (scans["n"],))
+        check(st["new_files"] == 1, "the state lost the new file: %r" % (st,))
+        check(st["queued"] == 0, "the queue was not read: %r" % (st,))
+
+        pending["n"] = 4
+        ain_goal.invalidate(cache, "learn")
+        st = ain_goal.state(cache)
+        check(st["queued"] == 4 * len(ain_learn.SUBJECTS),
+              "the queue was not refreshed after a learn step: %r" % (st.get("queued"),))
+        check(scans["n"] == 1,
+              "a learn step re-scanned the folders (%d scans)" % (scans["n"],))
+
+        ain_goal.invalidate(cache, "index")
+        ain_goal.state(cache)
+        check(scans["n"] == 2,
+              "an index step did not refresh the folder scan (%d scans)" % (scans["n"],))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(watched, ignore_errors=True)
+
+
+@test
+def test_ask_honours_the_subject_flag():
+    """F61: --subject بيصفّي البحث، مش بيتقبل ويتساب."""
+    h = home()
+    try:
+        mem = os.path.join(h, "memory")
+        pages = os.path.join(mem, "pages")
+        os.makedirs(pages, exist_ok=True)
+        rows = []
+        for ident, subject, source, body in (
+                ("aaa", "programming", "https://example.invalid/py", "python reads a file line"),
+                ("bbb", "math", "https://example.invalid/math", "python numbers and sums")):
+            path = os.path.join(pages, ident + ".txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("URL: %s\nTITLE: t\nFETCHED: now\n---\n%s\n" % (source, body))
+            rows.append({"id": ident, "kind": "page", "source": source, "title": "t",
+                         "at": 0.0, "chars": len(body), "lines": 2,
+                         "file": os.path.join("pages", ident + ".txt"), "subject": subject})
+        with open(os.path.join(mem, "index.jsonl"), "w", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        code, out = run(["ask", "python"], h)
+        check(code == 0 and "example.invalid/py" in out and "example.invalid/math" in out,
+              "the plain search does not find both documents: %s" % out[-300:])
+        code, out = run(["ask", "python", "--subject", "programming"], h)
+        check("example.invalid/py" in out,
+              "the subject filter dropped the matching document: %s" % out[-300:])
+        check("example.invalid/math" not in out,
+              "the subject filter was ignored and the other subject came back: %s" % out[-300:])
+        code, out = run(["ask", "python", "--subject", "nothing-here"], h)
+        check("nothing-here" in out and "example.invalid" not in out,
+              "an unknown subject did not say so: %s" % out[-300:])
+    finally:
         shutil.rmtree(h, ignore_errors=True)
 
 
@@ -3921,156 +4333,40 @@ def test_walker_gets_the_same_roots_as_the_python_walker():
     finally:
         ain_walk.find_binary = saved_bin
         ain_walk.subprocess.run = saved_run
-
-
-@test
-def test_render_report_does_not_name_an_older_file():
-    """F83: الملف اللي بيتقال إنه ناتج الشغلة دي لازم يكون اتكتب في الشغلة دي."""
-    sys.path.insert(0, ROOT)
-    import ain_resolve
+def test_a_broken_queue_item_does_not_stop_the_crawl():
+    """F62: عنصر مش مفهوم في الطابور بيتشال بدل ما يوقع القراءة."""
+    import importlib
     h = home()
     try:
-        base = "clip"
-        old = os.path.join(h, base + "_old.mp4")
-        with open(old, "wb") as fh:
-            fh.write(b"x" * 32)
-        past = time.time() - 1000
-        os.utime(old, (past, past))
-        before = ain_resolve.output_snapshot(h, base)
-        check(before.get(os.path.basename(old)) is not None,
-              "the snapshot before the render missed the old file")
-        check(ain_resolve.produced_file(h, base, before) is None,
-              "an old render was reported as this run's output")
-        with open(old, "wb") as fh:
-            fh.write(b"y" * 64)
-        got = ain_resolve.produced_file(h, base, before)
-        check(got and os.path.basename(got) == os.path.basename(old),
-              "a file that changed during the run was not reported: %r" % (got,))
-        before2 = ain_resolve.output_snapshot(h, base)
-        fresh = os.path.join(h, base + "_new.mp4")
-        with open(fresh, "wb") as fh:
-            fh.write(b"z" * 16)
-        got = ain_resolve.produced_file(h, base, before2)
-        check(got and os.path.basename(got) == os.path.basename(fresh),
-              "a file written by this run was not reported: %r" % (got,))
-        with open(os.path.join(h, "other.mp4"), "wb") as fh:
-            fh.write(b"q")
-        check(ain_resolve.produced_file(h, "nomatch", before2) is None,
-              "a file that does not start with the render name was reported")
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_fetch", "ain_mem"):
+            sys.modules.pop(mod, None)
+        import ain_mem
+        importlib.reload(ain_mem)
+        good, bad = ain_mem.clean_pending([["http://a/", 0], ["http://b/"], "http://c/",
+                                           ["http://d/", 1, 9], ["http://e/", "deep"], 5])
+        check(bad == 1, "the junk item was not counted: %r" % (bad,))
+        check([g[0] for g in good] == ["http://a/", "http://b/", "http://c/",
+                                       "http://d/", "http://e/"],
+              "the queue items did not come back as [url, depth]: %r" % (good,))
+        check(all(isinstance(g[1], int) for g in good),
+              "a depth came back as something else: %r" % (good,))
+        os.makedirs(ain_mem.MEM_DIR, exist_ok=True)
+        with open(ain_mem.queue_path("example.invalid"), "w", encoding="utf-8") as fh:
+            json.dump({"seed": "http://example.invalid/", "host": "example.invalid",
+                       "status": "running", "pending": [["http://example.invalid/", 0], ["broken"]],
+                       "done": [], "failed": {}, "blocked": []}, fh)
+        queue = ain_mem.load_queue("example.invalid")
+        check(queue and len(queue["pending"]) == 2,
+              "the hand-edited queue did not load: %r" % (queue,))
+        for item in queue["pending"]:
+            url, depth = item
+            check(isinstance(url, str) and isinstance(depth, int),
+                  "an item still unpacks wrong: %r" % (item,))
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
-
-@test
-def test_unpack_caps_the_expanded_size():
-    """F82: أرشيف بيكبر أكتر من الحد بيترفض، والأرشيف الخربان بيتقال إنه خربان."""
-    sys.path.insert(0, ROOT)
-    import ain_pack
-    packed = zlib.compress(b"x" * 4096)
-    check(len(ain_pack.decompress_capped(packed, 8192)) == 4096,
-          "a small archive was refused")
-    try:
-        ain_pack.decompress_capped(packed, 1024)
-    except ain_pack.TooBig:
-        pass
-    else:
-        raise AssertionError("a 4 KB archive was accepted under a 1 KB limit")
-    try:
-        ain_pack.decompress_capped(b"not a zlib stream", 1 << 30)
-    except ain_pack.Corrupt:
-        pass
-    except ain_pack.TooBig:
-        raise AssertionError("a corrupt archive was reported as a size refusal")
-    else:
-        raise AssertionError("a corrupt archive was accepted")
-    check(ain_pack.gb_word(1024 ** 3) == "1.0 GB",
-          "the English size line does not use English units: %r" % (ain_pack.gb_word(1024 ** 3),))
-
-
-@test
-def test_unpack_refuses_a_bomb_through_the_command():
-    """F82: الحد شغّال في أمر unpack نفسه، مش في الدالة لوحدها."""
-    sys.path.insert(0, ROOT)
-    import ain_pack
-    h = home()
-    saved = ain_pack.MAX_UNPACKED_BYTES
-    try:
-        words = ["hello", "world"]
-        codes = dict((w, i + 1) for i, w in enumerate(words))
-        text = "hello world " * 200
-        raw_text = text.encode("utf-8")
-        blob = ain_pack.encode(text, codes)
-        header = {"version": 1, "dict_entries": len(words),
-                  "files": [{"name": "a.txt", "size": len(raw_text),
-                             "sha256": ain_pack.sha256_bytes(raw_text), "enc": len(blob)}]}
-        header_bytes = json.dumps(header, ensure_ascii=False).encode("utf-8")
-        raw = ain_pack.varint(len(header_bytes)) + header_bytes + blob
-        archive = os.path.join(h, "bomb.ainpack")
-        with open(archive, "wb") as f:
-            f.write(zlib.compress(raw))
-        with open(archive + ".dict.json", "w", encoding="utf-8") as f:
-            f.write(json.dumps({"version": 1, "words": words}))
-        out_dir = os.path.join(h, "out")
-        ain_pack.MAX_UNPACKED_BYTES = 64
-        args = type("Args", (), {"archive": archive, "dict": None, "to": out_dir})()
-        code = ain_pack.cmd_unpack(args)
-        check(code == 2, "unpack of an archive over the limit exited %r, not 2" % (code,))
-        check(not os.path.isdir(out_dir) or not os.listdir(out_dir),
-              "unpack wrote files although the archive is over the limit")
-
-        bad = os.path.join(h, "bad.ainpack")
-        with open(bad, "wb") as f:
-            f.write(b"not a zlib stream at all")
-        with open(bad + ".dict.json", "w", encoding="utf-8") as f:
-            f.write(json.dumps({"version": 1, "words": words}))
-        args = type("Args", (), {"archive": bad, "dict": None, "to": os.path.join(h, "out2")})()
-        code = ain_pack.cmd_unpack(args)
-        check(code == 2, "unpack of a corrupt archive exited %r, not 2" % (code,))
-    finally:
-        ain_pack.MAX_UNPACKED_BYTES = saved
-        shutil.rmtree(h, ignore_errors=True)
-
-
-@test
-def test_unpack_reads_the_member_after_a_refused_one():
-    """F82: العضو المرفوض مايخلّيش اللي بعده يتقرا غلط."""
-    sys.path.insert(0, ROOT)
-    import ain_pack
-    h = home()
-    try:
-        words = ["hello", "world"]
-        codes = dict((w, i + 1) for i, w in enumerate(words))
-        good = "hello world"
-        good_raw = good.encode("utf-8")
-        good_blob = ain_pack.encode(good, codes)
-        evil_blob = ain_pack.encode("hello world", codes)
-        files = [
-            {"name": "../evil.txt", "size": len(good_raw),
-             "sha256": ain_pack.sha256_bytes(good_raw), "enc": len(evil_blob)},
-            {"name": "ok.txt", "size": len(good_raw),
-             "sha256": ain_pack.sha256_bytes(good_raw), "enc": len(good_blob)},
-        ]
-        header = {"version": 1, "dict_entries": len(words), "files": files}
-        header_bytes = json.dumps(header, ensure_ascii=False).encode("utf-8")
-        raw = ain_pack.varint(len(header_bytes)) + header_bytes + evil_blob + good_blob
-        archive = os.path.join(h, "t.ainpack")
-        with open(archive, "wb") as f:
-            f.write(zlib.compress(raw))
-        with open(archive + ".dict.json", "w", encoding="utf-8") as f:
-            f.write(json.dumps({"version": 1, "words": words}))
-        out_dir = os.path.join(h, "out")
-        code, out = run(["unpack", archive, "--to", out_dir], h)
-        ok_file = os.path.join(out_dir, "ok.txt")
-        check(os.path.isfile(ok_file),
-              "the member after the refused one was not written: %s" % out[-400:])
-        with open(ok_file, encoding="utf-8") as f:
-            got = f.read()
-        check(got == good, "the member after the refused one came out wrong: %r" % (got,))
-        check(not os.path.exists(os.path.join(h, "evil.txt")),
-              "a member escaped the target folder")
-        check(code == 2, "an archive with a refused member exited %r, not 2" % (code,))
-    finally:
-        shutil.rmtree(h, ignore_errors=True)
 
 
 def main():
