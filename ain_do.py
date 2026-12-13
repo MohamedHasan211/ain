@@ -1672,6 +1672,7 @@ def cmd_write(args):
         how = None
         ok = False
         detail = ""
+        partial = None   # (اللي دخل، الطول الكامل) لو التركيز اتحرك في النص
         try:
             res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
                                   WRITE_PS, "-Text", text], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
@@ -1698,6 +1699,7 @@ def cmd_write(args):
                 sent, why = type_into_window(text, expect)
                 if why == "focus_changed":
                     how = "كيبورد (SendInput)"
+                    partial = (sent, len(text))
                     detail = "focus_changed after %d characters" % sent
                     say2("  التركيز اتحرك من النافذة بعد %d حرف، فوقفت علشان مابعتش الباقي لنافذة تانية." % sent,
                          "  the focus left the window after %d characters, so I stopped instead of sending the rest to another window." % sent)
@@ -1716,7 +1718,12 @@ def cmd_write(args):
     finally:
         handle.close()
     say("")
-    if ok:
+    # F57: الكتابة الناقصة ما تتقالش "اتبعت". اللي دخل معروف بالعدد، والخلاصة
+    # كانت بتقول "اتبعت" على 2 حرف من 11.
+    if partial:
+        say2("النص دخل ناقص: %d من %d حرف، والباقي مااتبعتش." % partial,
+             "text went in incomplete: %d of %d characters, and the rest was not sent." % partial)
+    elif ok:
         say("اتكتب عن طريق %s، ومتأكد منه." % how)
     elif how == "كيبورد (SendInput)":
         say("اتبعت عن طريق %s، بس مش متأكد إنه دخل. شوف بعينك." % how)
