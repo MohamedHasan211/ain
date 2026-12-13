@@ -54,6 +54,10 @@ def scan(roots, hash_max_bytes, cache_path=None, timeout=3600):
     if not binary:
         raise WalkerUnavailable(
             "الووكر بالرست مش متسطّب (ملف %s مش موجود)" % BIN_NAME)
+    # F86: مسار البايثون بيحوّل الجذور لمسارات مطلقة ومتوسّعة، والووكر كان
+    # بياخدها زي ما هي. فـ`ain index .` كان بيكتب مفاتيح نسبية مع الرست
+    # ومطلقة مع البايثون، وبعد التبديل `ain changes` يقول كل حاجة اتشالت واتضافت.
+    roots = [os.path.abspath(os.path.expanduser(root)) for root in roots]
     args = [binary, "--hash-max-bytes", str(int(hash_max_bytes))]
     if cache_path:
         args += ["--hash-cache", cache_path]
