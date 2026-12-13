@@ -42,8 +42,24 @@ struct Out {
     missing_roots: Vec<String>,
     excluded_dirs: u64,
     hidden_files: u64,
+    cloud_skipped: u64,
     duration: f64,
     walker: &'static str,
+}
+
+const RECALL_ON_DATA_ACCESS: u32 = 0x400000;
+
+#[cfg(windows)]
+fn is_cloud_placeholder(md: &fs::Metadata) -> bool {
+    // ملف على السحابة مش موجود على القرص (OneDrive Files On-Demand):
+    // قرايته بتنزّله، فبنعدّه ونسيبه — نفس اللي ain.py بيعمله.
+    use std::os::windows::fs::MetadataExt;
+    md.file_attributes() & RECALL_ON_DATA_ACCESS != 0
+}
+
+#[cfg(not(windows))]
+fn is_cloud_placeholder(_md: &fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -178,6 +194,7 @@ fn main() {
         missing_roots: Vec::new(),
         excluded_dirs: 0,
         hidden_files: 0,
+        cloud_skipped: 0,
         duration: 0.0,
         walker: "rust",
     };
@@ -268,6 +285,10 @@ fn main() {
                 };
                 if is_hidden(&md) {
                     out.hidden_files += 1;
+                    continue;
+                }
+                if is_cloud_placeholder(&md) {
+                    out.cloud_skipped += 1;
                     continue;
                 }
                 let size = md.len();
