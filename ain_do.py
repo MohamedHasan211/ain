@@ -84,6 +84,39 @@ TYPE_AR = {
 }
 TYPE_OTHER = "ملفات تانية"
 
+# الاسم اللي بيتعرض في تقرير الفولدر. ده مش اسم الفولدر على الديسك: الفولدر
+# بيفضل عربي (ترجمته بتعمل فولدر مش موجود)، والاسم اللي بيتعرض بيتترجم.
+# قبل كده كان الاتنين نص واحد، فسطر التقسيمة كان بيطلع "أكواد: 8 files, 224 B"
+# نص-نص في وضع الإنجليزي.
+TYPE_EN = {
+    "صور": "images",
+    "فيديو": "video",
+    "صوت": "audio",
+    "مستندات": "documents",
+    "جداول": "spreadsheets",
+    "عروض": "presentations",
+    "أكواد": "code",
+    "أرشيف وبرامج": "archives and programs",
+    "ملفات تانية": "other files",
+}
+
+
+def en_human(size):
+    """الحجم بالإنجليزي: 8 B، 1.2 MB. human() بيرجّع وحدات عربي."""
+    units = ((1024 ** 4, "TB"), (1024 ** 3, "GB"), (1024 ** 2, "MB"), (1024, "KB"))
+    for step, name in units:
+        if size >= step:
+            return "%.1f %s" % (size / step, name)
+    return "%d B" % size
+
+
+def type_shown(label):
+    """اسم التصنيف للعرض: إنجليزي في وضع الإنجليزي، عربي غير كده."""
+    from ain_core import out_lang
+    if out_lang() == "en":
+        return TYPE_EN.get(label, TYPE_EN[TYPE_OTHER])
+    return label
+
 
 def ext_of(name):
     if "." not in name:
@@ -976,9 +1009,16 @@ def cmd_report(args):
         slot[1] += size
     add("")
     add("بيتكوّن من إيه:")
+    from ain_core import out_lang
+    english = out_lang() == "en"
     for label, (count, size) in sorted(by_type.items(), key=lambda kv: -kv[1][1])[:8]:
-        add("  %s: %s، %s (%.0f%%)" % (label, files_word(count), human(size),
-                                        100.0 * size / total if total else 0))
+        pct = 100.0 * size / total if total else 0
+        if english:
+            # السطر كله إنجليزي: الاسم اللي بيتعرض، والعدد، والحجم.
+            add("  %s: %s, %s (%.0f%%)" % (type_shown(label), en_files(count),
+                                           en_human(size), pct))
+        else:
+            add("  %s: %s، %s (%.0f%%)" % (label, files_word(count), human(size), pct))
 
     add("")
     add("أكبر 5 حاجات:")
