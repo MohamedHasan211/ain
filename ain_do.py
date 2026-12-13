@@ -8,11 +8,10 @@ organize / report / open / find، ومعاهم undo و logs عشان ترجع أ
 القواعد اللي ماسكة الأوامر دي:
 - كل أمر بيقول هيعمل إيه الأول، وبعدين يعمله، وبعدين يقول عمل إيه.
 - أي أمر بيحرّك أو بيكتب محتاج --yes. من غيره بيوقف بعد الخطة وما بيلمسش حاجة.
-- استثناء قايم دلوقتي: `ain do delete` بيمسح من غير --yes (سلوك موجود من الأول،
-  واتساب زي ما هو). الحماية فيه: سلة المحذوفات افتراضيًا، ورفض فولدرات النظام،
-  وفولدر المستخدم نفسه، وفولدر بيانات عين، والفولدر اللي البرنامج شغال منه،
-  وفولدرات إعدادات البرامج نفسها (AppData) مش اللي جواها.
-  سبب الاستثناء مش موثّق في السجل، فمش بنغيّره من غير قرار من محمد.
+- `ain do delete` بقى زي الباقي: خطة الأول (إيه هيتمسح وإيه لأ وليه)،
+  والتنفيذ بـ--yes بس. الحماية فيه: سلة المحذوفات افتراضيًا، ورفض فولدرات
+  النظام، وفولدر المستخدم نفسه، وفولدر بيانات عين، والفولدر اللي البرنامج
+  شغال منه، وفولدرات إعدادات البرامج نفسها (AppData) مش اللي جواها.
 - مفيش مسح خالص: الترتيب بينقل جوه فولدر اسمه _organized، وكل حركة بتتكتب في لوج.
 - لو حصلت مشكلة في النص، بيقول اتحرك إيه وفاضل إيه وإزاي ترجع.
 """
@@ -1264,6 +1263,41 @@ def cmd_delete(args):
     say("عين: مسح")
     say("  الطريقة: %s" % ("مسح نهائي" if mode == "permanent" else "سلة المحذوفات (ينفع ترجّعها)"))
     say("")
+    # F51: نفس قاعدة باقي الأوامر اللي بتحرّك أو بتشيل حاجة — خطة الأول،
+    # والتنفيذ بـ--yes بس. قبل كده كان بيمسح من غير ما يسأل.
+    plan = []
+    for path in targets:
+        why = None
+        if not os.path.exists(path):
+            why = "مش موجود"
+        elif is_system_folder(path):
+            why = "فولدر نظام"
+        elif inside(path, os.path.dirname(os.path.abspath(sys.argv[0]))) or \
+                os.path.abspath(path) == os.path.dirname(os.path.abspath(sys.argv[0])):
+            why = "فولدر البرنامج"
+        elif is_drive_root(path):
+            why = "درايف كامل"
+        elif os.path.abspath(path) == os.path.abspath(HOME) or inside(path, HOME) or inside(HOME, path):
+            why = "فولدر بيانات عين"
+        plan.append((path, path_size(path) if why is None else 0, why))
+    if not args.yes:
+        will = [p for p, _s, why in plan if why is None]
+        skipped = [(p, why) for p, _s, why in plan if why]
+        say("  هيتمسح (%s):" % files_word(len(will)))
+        for path, size, _why in plan:
+            if _why is None:
+                say("    %s  (%s)" % (path, human(size)))
+        if skipped:
+            say("  ومش هيتمسح (%s):" % files_word(len(skipped)))
+            for path, why in skipped:
+                say("    - %s: %s" % (path, why))
+        say("")
+        say("دي الخطة بس. مفيش أي حاجة اتمسحت.")
+        say2("عشان تنفّذها: نفس الأمر ومعاه --yes",
+             "to actually delete: the same command with --yes")
+        say(READONLY_NOTE)
+        return 0
+
     logfile = log_path("delete")
     handle = open_out(logfile, "w", encoding="utf-8")
     log_line(handle, {"log": "delete", "version": VERSION, "mode": mode, "at": dt(time.time())})
@@ -1637,6 +1671,7 @@ def add_subcommands(sub):
     q = dsub.add_parser("delete", help="يمسح ملفات أو فولدرات — سلة المحذوفات افتراضيًا")
     q.add_argument("paths", nargs="+")
     q.add_argument("--permanent", action="store_true", help="مسح نهائي بدل سلة المحذوفات")
+    q.add_argument("--yes", action="store_true", help="نفّذ المسح (من غيره بيوقف بعد الخطة)")
     q.set_defaults(func=cmd_delete)
 
     q = dsub.add_parser("close", help="يقفل برنامج أو نافذة بالاسم، أو بالـ pid")
