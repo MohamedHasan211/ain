@@ -6187,6 +6187,56 @@ def test_do_write_stops_when_the_focus_moves():
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
+
+@test
+def test_dup_and_bench_speak_english_in_every_line():
+    """الأمرين اللي فاتوا التمريرة: ain dup كله، وسطر الواكر في ain bench.
+
+    dup كان أمر كامل من غير أي قاعدة، فطلع نص-نص في وضع الإنجليزي. الاختبار
+    بيشغّله على ملفات فيها تكرار وفاضي وكبير، وبيشغّل bench، وبيتأكد إن مفيش
+    سطر عربي ولا سطر عليه [ar]، وإن السطور التلاتة اللي جت من مسار الـCLI
+    بتطلع إنجليزي.
+    """
+    h = home()
+    src = home()
+    try:
+        same = os.path.join(src, "a.txt")
+        with open(same, "wb") as fh:
+            fh.write(b"same content here\n")
+        shutil.copyfile(same, os.path.join(src, "b.txt"))
+        for i in (1, 2):
+            with open(os.path.join(src, "empty%d.txt" % i), "wb"):
+                pass
+        big = b"x" * (1500 * 1024)
+        for name in ("big1.bin", "big2.bin"):
+            with open(os.path.join(src, name), "wb") as fh:
+                fh.write(big)
+        code, out = run(["roots", "add", src], h)
+        check(code == 0, "roots add failed: %r" % out[:300])
+        code, out = run(["index"], h)
+        check(code == 0, "index failed: %r" % out[:300])
+        code, out = run(["--lang", "en", "dup", "--max-mb", "1"], h)
+        check("[ar]" not in out, "ain dup still has an Arabic line: %r" % out[:900])
+        check("not yet in English" not in out,
+              "ain dup still reports untranslated lines: %r" % out[:900])
+        check("found " in out and "wasting" in out,
+              "the duplicate summary is not English: %r" % out[:900])
+        check("empty files skipped" in out,
+              "the empty-files line is not English: %r" % out[:900])
+        check("over the comparison limit" in out and "skipped" in out,
+              "the too-big line is not English: %r" % out[:900])
+        check("raise the limit: ain dup --max-mb" in out,
+              "the raise-the-limit line is not English: %r" % out[:900])
+        check("does not delete duplicates" in out,
+              "the closing line is not English: %r" % out[:900])
+        code, out = run(["--lang", "en", "bench"], h)
+        check("[ar]" not in out, "ain bench still has an Arabic line: %r" % out[:900])
+        check("the file it needs: ain_walk" in out,
+              "the walker line is not English: %r" % out[:900])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(src, ignore_errors=True)
+
 @test
 def test_a_release_asset_name_that_is_a_path_is_refused():
     """F40: اسم الأصل من JSON الإصدار بيتاخد كاسم ملف بس، مش كمسار."""
