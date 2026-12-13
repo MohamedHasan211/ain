@@ -1,0 +1,79 @@
+{
+ "note": "Arabic that is data, never a message to translate. A scope entry covers a named table or function and pins its count: if the count changes the gate fails, so a new Arabic string cannot inherit the exemption without somebody looking at it.",
+ "scopes": [
+  {
+   "file": "ain_skill.py",
+   "scope": "CONCEPTS",
+   "count": 30,
+   "why": "concept names the user's own words are matched against; never printed"
+  },
+  {
+   "file": "ain_skill.py",
+   "scope": "RECIPES",
+   "count": 27,
+   "why": "recipe keyword lists, argument slot names and the generated skill source; the source is written to disk and only shown back as code, never translated"
+  },
+  {
+   "file": "ain_skill.py",
+   "scope": "PHRASES",
+   "count": 16,
+   "why": "phrase fragments matched against the request; never printed"
+  },
+  {
+   "file": "ain_skill.py",
+   "scope": "AR_PREFIXES",
+   "count": 9,
+   "why": "Arabic prefixes stripped before matching; never printed"
+  },
+  {
+   "file": "ain_skill.py",
+   "scope": "TOP_SCOPE_WORDS",
+   "count": 6,
+   "why": "the words that mean top-level only, matched against the request"
+  },
+  {
+   "file": "ain_skill.py",
+   "scope": "ALL_SCOPE_WORDS",
+   "count": 5,
+   "why": "the words that mean recursive, matched against the request"
+  },
+  {
+   "file": "ain_skill.py",
+   "scope": "WRITE_GUARD",
+   "count": 1,
+   "why": "the guard header prepended to a generated skill file; written to disk"
+  },
+  {
+   "file": "ain_skill.py",
+   "scope": "low",
+   "count": 6,
+   "why": "Arabic letter pairs used to normalize text in _plain(); regex data"
+  }
+ ],
+ "allowed": [
+  {
+   "file": "ain_skill.py",
+   "line": 1169,
+   "text": "اكبر من",
+   "why": "words the self-check fixture is matched on; never printed"
+  },
+  {
+   "file": "ain_skill.py",
+   "line": 1169,
+   "text": "أكبر من",
+   "why": "words the self-check fixture is matched on; never printed"
+  },
+  {
+   "file": "ain_skill.py",
+   "line": 1171,
+   "text": "مجموع",
+   "why": "words the self-check fixture is matched on; never printed"
+  },
+  {
+   "file": "ain_skill.py",
+   "line": 1171,
+   "text": "اجمع",
+   "why": "words the self-check fixture is matched on; never printed"
+  }
+ ]
+}
