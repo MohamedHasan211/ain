@@ -6272,6 +6272,55 @@ def test_a_fresh_read_reads_the_page_again():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_a_stored_code_is_shown_in_the_language_asked_for():
+    """stored strings: الكود اللي في الملف بيتعرض بلغة العرض، والقديم بيتفهم.
+
+    الأول: الجدول نفسه. القيمة الغريبة بتتعرض زي ما هي - ما بتتحولش لكلمة عامة
+    ولا لنص فاضي، لأن ده بيبقى كدبة صغيرة على حساب الحقيقة.
+    """
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    import ain_core
+    check(ain_core.stored_text("system_folder", "en") == "a system folder",
+          "a code did not display in English")
+    check(ain_core.stored_text("system_folder", "ar") == "فولدر نظام",
+          "a code did not display in Arabic")
+    check(ain_core.stored_text("فولدر نظام", "en") == "a system folder",
+          "an old Arabic value was not understood")
+    check(ain_core.stored_text("not-in-the-table", "en") == "not-in-the-table",
+          "an unknown value was turned into something else")
+    kept = ain_core.stored_text("focus_changed after 2 characters", "en")
+    check("2 characters" in kept, "the number inside a stored value was lost: %r" % kept)
+    check(ain_core.stored_text("", "en") == "", "an empty value was turned into text")
+
+@test
+def test_the_goal_status_is_one_vocabulary_end_to_end():
+    """الزوج الأول كامل: ain_goal بيكتب الحالة كود، والعرض من جدول ain_core.
+
+    وهدف قديم مكتوب فيه "مفتوح" بالعربي لازم يتعرض صح في اللغتين - الملفات
+    القديمة ما بتتعدلش، بتتفهم.
+    """
+    h = home()
+    try:
+        code, out = run(["--lang", "en", "goal", "list"], h)
+        check(" open " in out, "the goal status is not English in English mode: %r" % out[:300])
+        code_ar, out_ar = run(["--lang", "ar", "goal", "list"], h)
+        check("مفتوح" in out_ar, "the goal status is not Arabic in Arabic mode: %r" % out_ar[:300])
+        # سجل قديم فيه الحالة بالعربي
+        goals = os.path.join(h, "goal", "goals.json")
+        os.makedirs(os.path.dirname(goals), exist_ok=True)
+        with open(goals, "w", encoding="utf-8") as fh:
+            fh.write('{"goals": [{"id": 1, "text": "old goal", "priority": 5,'
+                     ' "status": "مفتوح", "steps": 0}], "paused": false, "next_id": 2,'
+                     ' "seeded": true}')
+        code2, out2 = run(["--lang", "en", "goal", "list"], h)
+        check(" open " in out2,
+              "an old Arabic status was not read as open in English mode: %r" % out2[:300])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
