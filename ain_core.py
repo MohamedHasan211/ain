@@ -100,6 +100,17 @@ def human_count(n, singular, plural, dual=None):
     return "%d %s" % (n, plural)
 
 
+def clip_text(text, limit):
+    """قص النص للعرض، ومعاه علم إنه اتقص: عشان مايتقصش في السكوت.
+
+    بيرجع (النص اللي يتعرض، اتقص؟).
+    """
+    text = "" if text is None else str(text)
+    if limit is None or len(text) <= limit:
+        return text, False
+    return text[:limit], True
+
+
 def files_word(n):
     if n == 1:
         return "ملف واحد"
