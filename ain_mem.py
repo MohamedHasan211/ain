@@ -640,6 +640,21 @@ def save_queue(queue, host=None):
     write_json(queue_path(host), queue)
 
 
+def site_already_read(queue, host, seed, fresh):
+    """هل الموقع ده اتقري لآخره، والصفحة اللي اتطلبت هي نفسها واحدة منهم؟
+
+    F88: الشرط كان بيسأل عن الموقع بس، فلو المستخدم سمّى صفحة تانية على
+    نفس الموقع كان الأمر بيقول «اتقري قبل كده» ويخرج من غير ما يجيبها.
+    الصفحة اللي اسمها متسجل في done هي وحدها اللي بتتخطى.
+    """
+    if fresh or not queue:
+        return False
+    if queue.get("host") != host or queue.get("status") != "done":
+        return False
+    done = queue.get("done") or []
+    return bool(done) and seed in done
+
+
 def cmd_read(args):
     seed = normalize_url(args.url)
     if not seed:
@@ -671,9 +686,9 @@ def cmd_read(args):
         return 3
 
     queue = load_queue(host)
-    if (queue and queue.get("host") == host and queue.get("status") == "done"
-            and queue.get("done") and not args.fresh):
-        say("الموقع ده اتقري قبل كده لآخره: %s محفوظة في الذاكرة." % pages_word(len(queue["done"])))
+    if site_already_read(queue, host, seed, getattr(args, "fresh", False)):
+        say("الموقع ده اتقري قبل كده لآخره، والصفحة دي كمان: %s محفوظة في الذاكرة."
+            % pages_word(len(queue["done"])))
         say("مفيش حاجة مستنية في الطابور، فمش هطلب من الموقع حاجة تاني.")
         say("لو عايز تعيد القراءة من الأول: ain read %s --fresh" % seed)
         say(READONLY_NOTE)
@@ -682,9 +697,12 @@ def cmd_read(args):
                     and not args.fresh)
     if resuming:
         say("فيه قراءة ناقصة على نفس الموقع، هكمّل من مكانها.")
+    elif queue and queue.get("host") == host and queue.get("done"):
+        say("الصفحة دي مش من اللي اتقروا قبل كده، فهقراها لوحدها.")
     else:
+        carried = list(queue.get("done") or []) if (queue and queue.get("host") == host) else []
         queue = {"seed": seed, "host": host, "status": "running",
-                 "pending": [[seed, 0]], "done": [], "failed": {}, "blocked": [],
+                 "pending": [[seed, 0]], "done": carried, "failed": {}, "blocked": [],
                  "started": time.time(), "pages_total": 0}
         save_queue(queue, host)
 
