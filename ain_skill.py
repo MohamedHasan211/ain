@@ -19,7 +19,7 @@ from datetime import datetime
 
 from ain_core import (
     open_out,HOME, say, say2, human, read_json, write_json, guard_write,
-                      secs_word, fact)
+                      secs_word, fact, clip_text)
 
 MAX_ATTEMPTS = 3
 RESULT_TAG = "AIN_RESULT"
@@ -580,7 +580,14 @@ def gather(need, max_pages=3):
                         why += "، والمتصفح كمان: %s" % exc2
             if got:
                 title, text, _links = ain_mem.extract_page(got["data"], got["charset"])
-                found.append({"source": url, "text": text[:4000], "title": title})
+                cut = bool(got.get("truncated"))
+                if cut:
+                    say2("  الصفحة أكبر من %s، فقريت أول جزء منها بس: %s"
+                         % (human(got.get("limit") or 0), url),
+                         "  the page is bigger than %s, so I read only the first part of it: %s"
+                         % (human(got.get("limit") or 0), url))
+                found.append({"source": url, "text": text[:4000], "title": title,
+                              "truncated": cut})
                 try:
                     ain_mem.save_doc("page", url, title, text, extra={"host": ain_mem.host_of(url)})
                 except Exception:
@@ -747,6 +754,12 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
                 verification = "unverified"
                 record["verification_detail"] = ("it deletes or runs commands, so the number "
                                                  "is not called verified")
+            elif run.get("self_test"):
+                # السكربت بيوافق نفسه: سطر SELF-TEST زي سطر النتيجة. ده اتفاق،
+                # مش تحقق إن الرقم صح - مفيش حد تاني حسبه.
+                verification = "self_check_only"
+                record["verification_detail"] = "SELF-TEST: %s" % ", ".join(
+                    "%s=%s" % kv for kv in sorted((run.get("self_test") or {}).items()))
             else:
                 verification = "unverified"
         attempt_rec = {"n": attempt, "changed": changed, "ok": passed,
@@ -758,7 +771,11 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         record["attempts"].append(attempt_rec)
         if not quiet:
             if passed:
-                say("    اشتغل. النتيجة: %s" % json.dumps(run["result"], ensure_ascii=False)[:300])
+                shown, cut = clip_text(json.dumps(run["result"], ensure_ascii=False), 300)
+                say("    اشتغل. النتيجة: %s" % shown)
+                if cut:
+                    say2("      (النتيجة أطول من كده: اللي فوق أول ٣٠٠ حرف، والكاملة في attempts.jsonl)",
+                         "      (the result is longer than that: above is the first 300 characters, the full one is in attempts.jsonl)")
             else:
                 say("    فشل: %s" % why)
                 if run.get("err"):
@@ -769,9 +786,14 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         prev_error = why + ("\n" + (run.get("err") or "") if run.get("err") else "")
 
     record["status"] = "ok" if ok else "gave_up"
-    record["verification"] = None
-    if ok:
+    # الحكم اللي اتوصلنا له في آخر محاولة هو اللي بيتسجل: «اتحقق على عيّنة»
+    # حاجة، و«سطر SELF-TEST متفق مع نتيجته» حاجة تانية، ومش نفس الحكم.
+    if ok and verification in ("verified", "self_check_only", "unverified"):
+        record["verification"] = verification
+    elif ok:
         record["verification"] = "verified" if shape else "unverified"
+    else:
+        record["verification"] = None
     record["self_test"] = bool((last_run or {}).get("self_test"))
     record["updated"] = datetime.now().isoformat(timespec="seconds")
     record["took"] = round(time.time() - started, 2)
@@ -813,7 +835,11 @@ def cmd_skills(args):
             last = meta.get("last") or {}
             tail = ""
             if last.get("result"):
-                tail = " — آخر نتيجة: %s" % json.dumps(last["result"], ensure_ascii=False)[:80]
+                shown, cut = clip_text(json.dumps(last["result"], ensure_ascii=False), 80)
+                tail = " — آخر نتيجة: %s%s" % (shown, "…" if cut else "")
+            check_tag = {"verified": " [verified]", "self_check_only": " [self-check only]"}.get(
+                meta.get("verification"), "")
+            tail += check_tag
             say("  %-28s %-8s محاولات: %d  %s%s"
                 % (meta.get("name"), state, len(meta.get("attempts") or []),
                    meta.get("created", "")[:16], tail))
@@ -834,6 +860,12 @@ def cmd_skills(args):
         say("  الطلب: %s" % meta.get("need"))
         say("  الحالة: %s" % meta.get("status"))
         say("  الكاتب: %s" % meta.get("writer"))
+        checks = {
+            "verified": "اتحقق على عيّنة أنا عملتها",
+            "self_check_only": "سطر SELF-TEST متفق مع نتيجته بس (مش تحقق)",
+            "unverified": "اشتغل، والرقم مش متحقق منه",
+        }
+        say("  التحقق: %s" % checks.get(meta.get("verification"), "؟"))
         say("  اتعملت: %s، آخر تحديث: %s، خدت %s ثانية"
             % (meta.get("created"), meta.get("updated"), meta.get("took")))
         say("  المصادر: %s" % ("، ".join(str(s.get("source")) for s in meta.get("sources") or [])
@@ -877,19 +909,36 @@ def cmd_skills(args):
         say("")
         if record["status"] == "ok":
             last = record["last"] or {}
+            shown, cut = clip_text(json.dumps(last.get("result"), ensure_ascii=False), 400)
             if record.get("verification") == "verified":
-                say("VERIFIED: %s" % json.dumps(last.get("result"), ensure_ascii=False))
+                say("VERIFIED: %s" % shown)
                 say2("  الرقم ده اتأكد على عيّنة أنا عملتها: %s" % record.get("verification_detail", ""),
                      "  checked against a fixture I built myself: %s" % record.get("verification_detail", ""))
+            elif record.get("verification") == "self_check_only":
+                say("SELF-CHECK ONLY: %s" % shown)
+                say2("  ده معناه إن سطر SELF-TEST اللي السكربت بيطبعه متفق مع سطر نتيجته (%s). "
+                     "الاتفاق ده مش تحقق: مفيش حد تاني حسب الرقم، فأنا مش بقول إنه صح."
+                     % record.get("verification_detail", ""),
+                     "  that means the SELF-TEST line the script prints agrees with its own result line (%s). "
+                     "Agreement is not verification: nothing else computed the number, so I am not saying it is right."
+                     % record.get("verification_detail", ""))
             else:
-                say("UNVERIFIED: it ran and printed a result, but I have no way to check the number: %s"
-                    % json.dumps(last.get("result"), ensure_ascii=False))
+                say("UNVERIFIED: it ran and printed a result, but I have no way to check the number: %s" % shown)
                 say2("  يعني: اشتغل، بس الرقم مش متأكد منه.",
                      "  so: it ran, but the answer is not verified.")
+            if cut:
+                say2("  (النتيجة معروضة أول ٤٠٠ حرف؛ الكاملة في skill.json و attempts.jsonl)",
+                     "  (above is the first 400 characters of the result; the full one is in skill.json and attempts.jsonl)")
             say("النتيجة: %s" % json.dumps(last.get("result"), ensure_ascii=False))
             if last.get("out"):
-                for line in last["out"].splitlines()[:-1][:12]:
+                rows = last["out"].splitlines()[:-1]
+                for line in rows[:12]:
                     say("  " + line)
+                if len(rows) > 12:
+                    say2("  (فاضل %d سطر من المخرجات مش معروضين هنا؛ الكل في attempts.jsonl)"
+                         % (len(rows) - 12),
+                         "  (%d more output lines are not shown here; all of them are in attempts.jsonl)"
+                         % (len(rows) - 12))
             say("")
             say("الكود اللي كتبته: %s (%s سطر)"
                 % (code_path(record["name"]), len(open(code_path(record["name"]), encoding="utf-8").read().splitlines())))
