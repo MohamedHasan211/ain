@@ -5568,6 +5568,8 @@ def test_every_exercised_command_speaks_english_in_english_mode():
             ["roots", "add", tree],
             ["index"],
             ["status"],
+            # تاني بعد الفهرسة: سطر "آخر فهرسة" ما بيطلعش غير لما يكون فيه فهرس.
+            ["status"],
             ["find", "note1"],
             ["big"],
             ["dup"],
@@ -5591,7 +5593,6 @@ def test_every_exercised_command_speaks_english_in_english_mode():
             ["vec", "status"],
             ["ui", "log"],
             ["resolve", "render", os.path.join(tree, "no-such-clip.mp4")],
-            ["do", "organize", tree],
             ["do", "find", "note1"],
             ["do", "open", "no-such-file-xyz.txt"],
             ["do", "delete", os.path.join(tree, "a.txt")],
@@ -5689,6 +5690,63 @@ def test_lang_help_does_not_promise_what_auto_does_not_do():
               "the Arabic --lang help still says auto follows the console")
     finally:
         shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_organize_prints_the_path_it_actually_writes():
+    """F01: الخطة بتطبع نفس المسار اللي بيتكتب على الديسك، حرف بحرف.
+
+    أسماء فولدرات organize عربي على الديسك (صور، مستندات، ...). قبل كده طبقة
+    الكلمات كانت بتترجم "مستندات" جوه المسار لـ"documents"، فالسطر كان بيطبع
+    مسار مش موجود. الاختبار بيسأل الديسك، مش السطر.
+    """
+    import re as _re
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_org_")
+    try:
+        for name in ("a.txt", "p.jpg"):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+                fh.write("hello\n")
+        code, out = run(["--lang", "en", "do", "organize", folder, "--yes"], h)
+        check(code == 0, "organize exited %r: %r" % (code, out[-400:]))
+        check("the folder names ain creates are Arabic" in out,
+              "the plan does not say why the folder names are Arabic: %r" % out[:400])
+        printed = _re.findall(r"^\s+→ (.+)$", out, _re.M)
+        check(len(printed) == 2, "expected 2 planned paths, got %r" % printed)
+        for rel in printed:
+            real = os.path.join(folder, rel.strip())
+            check(os.path.exists(real),
+                  "the plan printed a path that is not on disk: %r" % rel)
+        check("documents" not in out,
+              "a path was translated instead of printed as it is: %r" % out[:400])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+@test
+def test_his_arabic_file_names_come_back_exactly():
+    """F01: اسم ملف عربي بيتطبع زي ما هو، مش مترجم ولا مكسّر.
+
+    نفس سبب الاختبار اللي فوق: طبقة الكلمات بتحوّل كلمات عربية جوه الأسماء،
+    واسم زي "ملفات الملاحظات.txt" كان ممكن يرجع "files الملاحظات.txt".
+    """
+    import re as _re
+    h = home()
+    tree = tempfile.mkdtemp(prefix="ain_ar_")
+    # الاسم ده مقصود: كل كلمة فيه موجودة في طبقة الكلمات، فلو الحماية اتفكّت
+    # بيتحول لـ"documents.txt" ويرجع مسار مش موجود.
+    name = "مستندات.txt"
+    try:
+        with open(os.path.join(tree, name), "w", encoding="utf-8") as fh:
+            fh.write("hello\n")
+        run(["--lang", "en", "roots", "add", tree], h)
+        run(["--lang", "en", "index"], h)
+        code, out = run(["--lang", "en", "find", "مستندات"], h)
+        check(name in out,
+              "his file name did not come back as it is: %r" % out[:400])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(tree, ignore_errors=True)
 
 
 def main():
