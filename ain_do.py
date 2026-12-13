@@ -1300,73 +1300,75 @@ def cmd_delete(args):
 
     logfile = log_path("delete")
     handle = open_out(logfile, "w", encoding="utf-8")
-    log_line(handle, {"log": "delete", "version": VERSION, "mode": mode, "at": dt(time.time())})
-    done = 0
-    freed = 0
-    failed = 0
-    for path in targets:
-        if not os.path.exists(path):
-            say("  مش موجود: %s" % path)
-            log_line(handle, {"path": path, "ok": False, "why": "مش موجود"})
-            failed += 1
-            continue
-        if is_system_folder(path):
-            say2("  ده فولدر نظام أو فولدر إعدادات مهم، مش همسحه: %s" % path,
-                 "  that is a system folder or a folder that holds every program's settings, not deleting it: %s" % path)
-            log_line(handle, {"path": path, "ok": False, "why": "فولدر نظام"})
-            failed += 1
-            continue
-        if inside(path, os.path.dirname(os.path.abspath(sys.argv[0]))) or \
-                os.path.abspath(path) == os.path.dirname(os.path.abspath(sys.argv[0])):
-            say2("  ده الفولدر اللي عين نفسه شغال منه، مش همسحه: %s" % path,
-                 "  that is the folder ain itself runs from, not deleting it: %s" % path)
-            log_line(handle, {"path": path, "ok": False, "why": "فولدر البرنامج"})
-            failed += 1
-            continue
-        if is_drive_root(path):
-            say("  مش همسح درايف كامل: %s" % path)
-            log_line(handle, {"path": path, "ok": False, "why": "درايف كامل"})
-            failed += 1
-            continue
-        if os.path.abspath(path) == os.path.abspath(HOME) or inside(path, HOME) or inside(HOME, path):
-            say("  مش همسح فولدر بيانات عين أو أي حاجة حواليها: %s" % path)
-            log_line(handle, {"path": path, "ok": False, "why": "فولدر بيانات عين"})
-            failed += 1
-            continue
-        size = path_size(path)
-        say("  %s  (%s، %s)" % (path, human(size), "فولدر" if os.path.isdir(path) else "ملف"))
-        where = ""
-        try:
-            if mode == "permanent":
-                if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path)
+    try:
+        log_line(handle, {"log": "delete", "version": VERSION, "mode": mode, "at": dt(time.time())})
+        done = 0
+        freed = 0
+        failed = 0
+        for path in targets:
+            if not os.path.exists(path):
+                say("  مش موجود: %s" % path)
+                log_line(handle, {"path": path, "ok": False, "why": "مش موجود"})
+                failed += 1
+                continue
+            if is_system_folder(path):
+                say2("  ده فولدر نظام أو فولدر إعدادات مهم، مش همسحه: %s" % path,
+                     "  that is a system folder or a folder that holds every program's settings, not deleting it: %s" % path)
+                log_line(handle, {"path": path, "ok": False, "why": "فولدر نظام"})
+                failed += 1
+                continue
+            if inside(path, os.path.dirname(os.path.abspath(sys.argv[0]))) or \
+                    os.path.abspath(path) == os.path.dirname(os.path.abspath(sys.argv[0])):
+                say2("  ده الفولدر اللي عين نفسه شغال منه، مش همسحه: %s" % path,
+                     "  that is the folder ain itself runs from, not deleting it: %s" % path)
+                log_line(handle, {"path": path, "ok": False, "why": "فولدر البرنامج"})
+                failed += 1
+                continue
+            if is_drive_root(path):
+                say("  مش همسح درايف كامل: %s" % path)
+                log_line(handle, {"path": path, "ok": False, "why": "درايف كامل"})
+                failed += 1
+                continue
+            if os.path.abspath(path) == os.path.abspath(HOME) or inside(path, HOME) or inside(HOME, path):
+                say("  مش همسح فولدر بيانات عين أو أي حاجة حواليها: %s" % path)
+                log_line(handle, {"path": path, "ok": False, "why": "فولدر بيانات عين"})
+                failed += 1
+                continue
+            size = path_size(path)
+            say("  %s  (%s، %s)" % (path, human(size), "فولدر" if os.path.isdir(path) else "ملف"))
+            where = ""
+            try:
+                if mode == "permanent":
+                    if os.path.isdir(path) and not os.path.islink(path):
+                        shutil.rmtree(path)
+                    else:
+                        os.remove(path)
                 else:
-                    os.remove(path)
-            else:
-                if os.name == "nt":
-                    recycle_windows(path)
-                else:
-                    where = recycle_linux(path)
-        except Exception as exc:
-            say("    فشل: %s" % str(exc)[:160])
-            log_line(handle, {"path": path, "size": size, "mode": mode, "ok": False,
-                              "why": str(exc)[:200]})
-            failed += 1
-            continue
-        ok = not os.path.exists(path)
-        if not ok:
-            failed += 1
-            if os.name == "nt" and mode == "recycle":
-                say2("    المسح على ويندوز عن طريق سلة المحذوفات مش شغال هنا: الملف لسه موجود.",
-                     "    Windows deletion through the Recycle Bin does not work here: the file is still there.")
-        if ok:
-            done += 1
-            freed += size
-        say("    %s%s" % ("اتمسح" if ok else "لسه موجود بعد المحاولة",
-                          (" — اتنقل لسلة المحذوفات: %s" % where) if where and ok else ""))
-        log_line(handle, {"path": path, "size": size, "mode": mode, "ok": ok,
-                          "trash": where or None})
-    handle.close()
+                    if os.name == "nt":
+                        recycle_windows(path)
+                    else:
+                        where = recycle_linux(path)
+            except Exception as exc:
+                say("    فشل: %s" % str(exc)[:160])
+                log_line(handle, {"path": path, "size": size, "mode": mode, "ok": False,
+                                  "why": str(exc)[:200]})
+                failed += 1
+                continue
+            ok = not os.path.exists(path)
+            if not ok:
+                failed += 1
+                if os.name == "nt" and mode == "recycle":
+                    say2("    المسح على ويندوز عن طريق سلة المحذوفات مش شغال هنا: الملف لسه موجود.",
+                         "    Windows deletion through the Recycle Bin does not work here: the file is still there.")
+            if ok:
+                done += 1
+                freed += size
+            say("    %s%s" % ("اتمسح" if ok else "لسه موجود بعد المحاولة",
+                              (" — اتنقل لسلة المحذوفات: %s" % where) if where and ok else ""))
+            log_line(handle, {"path": path, "size": size, "mode": mode, "ok": ok,
+                              "trash": where or None})
+    finally:
+        handle.close()
     say("")
     say("اتمسح فعلاً: %s، إجمالي %s." % (files_word(done), human(freed)))
     say("  المسار الكامل لكل حاجة اتشالت في اللوج: %s" % logfile)
@@ -1484,34 +1486,36 @@ def cmd_close(args):
 
     logfile = log_path("close")
     handle = open_out(logfile, "w", encoding="utf-8")
-    log_line(handle, {"log": "close", "version": VERSION, "at": dt(time.time())})
-    import ctypes
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    closed = 0
-    for win in matches:
-        say("  هقفل: %s (pid %d) — %s" % (win["exe"], win["pid"], win["title"][:70]))
-        how = "WM_CLOSE"
-        try:
-            user32.PostMessageW(win["hwnd"], WM_CLOSE, 0, 0)
-        except Exception as exc:
-            how = "فشل إرسال WM_CLOSE: %s" % exc
-        time.sleep(0.6)
-        alive = any(w["pid"] == win["pid"] for w in (list_windows() or []))
-        if alive and args.force:
+    try:
+        log_line(handle, {"log": "close", "version": VERSION, "at": dt(time.time())})
+        import ctypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        closed = 0
+        for win in matches:
+            say("  هقفل: %s (pid %d) — %s" % (win["exe"], win["pid"], win["title"][:70]))
+            how = "WM_CLOSE"
             try:
-                subprocess.run(["taskkill", "/PID", str(win["pid"]), "/F"], capture_output=True)
-                how += " ثم taskkill /F"
-                time.sleep(0.4)
+                user32.PostMessageW(win["hwnd"], WM_CLOSE, 0, 0)
             except Exception as exc:
-                how += " و taskkill فشل: %s" % exc
-        alive = any(w["pid"] == win["pid"] for w in (list_windows() or []))
-        status = "اتقفل" if not alive else ("لسه شغال (رفض يقفل)" if how.startswith("WM_CLOSE") else "لسه شغال")
-        if not alive:
-            closed += 1
-        say("    النتيجة: %s" % status)
-        log_line(handle, {"exe": win["exe"], "pid": win["pid"], "title": win["title"],
-                          "how": how, "closed": not alive})
-    handle.close()
+                how = "فشل إرسال WM_CLOSE: %s" % exc
+            time.sleep(0.6)
+            alive = any(w["pid"] == win["pid"] for w in (list_windows() or []))
+            if alive and args.force:
+                try:
+                    subprocess.run(["taskkill", "/PID", str(win["pid"]), "/F"], capture_output=True)
+                    how += " ثم taskkill /F"
+                    time.sleep(0.4)
+                except Exception as exc:
+                    how += " و taskkill فشل: %s" % exc
+            alive = any(w["pid"] == win["pid"] for w in (list_windows() or []))
+            status = "اتقفل" if not alive else ("لسه شغال (رفض يقفل)" if how.startswith("WM_CLOSE") else "لسه شغال")
+            if not alive:
+                closed += 1
+            say("    النتيجة: %s" % status)
+            log_line(handle, {"exe": win["exe"], "pid": win["pid"], "title": win["title"],
+                              "how": how, "closed": not alive})
+    finally:
+        handle.close()
     say("")
     say("اتقفل فعلاً: %s من %s. اللوج: %s" % (files_word(closed), files_word(len(matches)), logfile))
     say("الترجيع مش ممكن: القفل مش بيتشال، بس البرنامج بيتفتح تاني عادي.")
@@ -1596,38 +1600,40 @@ def cmd_write(args):
     say("")
     logfile = log_path("write")
     handle = open_out(logfile, "w", encoding="utf-8")
-    log_line(handle, {"log": "write", "version": VERSION, "at": dt(time.time()),
-                      "window": win, "chars": len(text)})
-
-    how = None
-    ok = False
-    detail = ""
     try:
-        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                              WRITE_PS, "-Text", text], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
-        out = (res.stdout or "").strip()
-        if out == "value-ok":
-            ok, how, detail = True, "UI Automation (ValuePattern)", "اتأكدت إني قريت النص تاني زي ما كتبته"
-        else:
-            detail = out[:200]
-    except Exception as exc:
-        detail = str(exc)[:200]
+        log_line(handle, {"log": "write", "version": VERSION, "at": dt(time.time()),
+                          "window": win, "chars": len(text)})
 
-    if not ok:
-        say("  UI Automation مقدرش يحط النص (%s)." % (detail or "سبب مش معروف"))
-        say("  بجرب الكيبورد (SendInput)...")
-        sent = send_unicode_keys(text)
-        if sent:
-            how = "كيبورد (SendInput)"
-            detail = "اتبعت بالكيبورد، ومش متأكد إن النافذة استقبلته"
-            say("  اتبعت. الحقيقة: مش قادر أتأكد إن النص دخل فعلاً.")
-        else:
-            how = "ولا واحد"
-            detail = "UI Automation فشل، والكيبورد فشل"
-            say("  الكيبورد كمان فشل. النص مش اتكتب.")
+        how = None
+        ok = False
+        detail = ""
+        try:
+            res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                  WRITE_PS, "-Text", text], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
+            out = (res.stdout or "").strip()
+            if out == "value-ok":
+                ok, how, detail = True, "UI Automation (ValuePattern)", "اتأكدت إني قريت النص تاني زي ما كتبته"
+            else:
+                detail = out[:200]
+        except Exception as exc:
+            detail = str(exc)[:200]
 
-    log_line(handle, {"how": how, "ok": ok, "detail": detail})
-    handle.close()
+        if not ok:
+            say("  UI Automation مقدرش يحط النص (%s)." % (detail or "سبب مش معروف"))
+            say("  بجرب الكيبورد (SendInput)...")
+            sent = send_unicode_keys(text)
+            if sent:
+                how = "كيبورد (SendInput)"
+                detail = "اتبعت بالكيبورد، ومش متأكد إن النافذة استقبلته"
+                say("  اتبعت. الحقيقة: مش قادر أتأكد إن النص دخل فعلاً.")
+            else:
+                how = "ولا واحد"
+                detail = "UI Automation فشل، والكيبورد فشل"
+                say("  الكيبورد كمان فشل. النص مش اتكتب.")
+
+        log_line(handle, {"how": how, "ok": ok, "detail": detail})
+    finally:
+        handle.close()
     say("")
     if ok:
         say("اتكتب عن طريق %s، ومتأكد منه." % how)
