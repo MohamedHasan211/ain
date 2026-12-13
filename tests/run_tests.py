@@ -6156,6 +6156,68 @@ def test_the_small_wording_that_read_badly():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_do_write_integration_end_to_end():
+    """F57: cmd_write نفسه، مش type_into_window لوحده.
+
+    الجزء اللي محدش شغّله: إن cmd_write بينادي الدالة الصح ويقول اللي حصل صح.
+    ويندوز مش موجود هنا، فبنحقن الأجزاء اللي بتلمس النظام في عملية منفصلة، وبنقرا
+    اللي طلع على الشاشة. أول تشغيل لقي حاجة: الكتابة الناقصة كانت بتخلص بـ
+    "اتبعت"، على 2 حرف من 11.
+    """
+    h = home()
+    harness = os.path.join(h, "harness.py")
+    try:
+        with open(harness, "w", encoding="utf-8") as fh:
+            fh.write(
+                "import os, sys, types, io, contextlib\n"
+                "sys.path.insert(0, os.environ['AIN_ROOT'])\n"
+                "import ain_core\n"
+                "ain_core.out_config(mode='console', lang='ar', cmd='ain do write')\n"
+                "import ain_do\n"
+                "ain_do.os.name = 'nt'\n"
+                "class Res:\n"
+                "    returncode = 0\n"
+                "    stdout = 'uia-not-available'\n"
+                "    stderr = ''\n"
+                "ain_do.subprocess.run = lambda *a, **kw: Res()\n"
+                "import ain_live\n"
+                "ain_live.window_now = lambda: {'hwnd': 42, 'exe': 'notepad.exe', 'title': 'Notepad'}\n"
+                "def case(label, fg, res):\n"
+                "    ain_do.foreground_hwnd = fg\n"
+                "    ain_do.type_into_window = lambda text, expect=0, **kw: res\n"
+                "    buf = io.StringIO()\n"
+                "    with contextlib.redirect_stdout(buf):\n"
+                "        ain_do.cmd_write(types.SimpleNamespace(text=['hello']))\n"
+                "    print('CASE', label)\n"
+                "    print(buf.getvalue())\n"
+                "case('focus_moved', lambda: 99, (0, 'no_focus'))\n"
+                "case('partial', lambda: 42, (2, 'focus_changed'))\n"
+                "case('sent', lambda: 42, (5, ''))\n"
+                "case('nothing', lambda: 42, (0, ''))\n")
+        env = dict(os.environ, AIN_HOME=h, AIN_ROOT=ROOT)
+        env.pop("AIN_LANG", None)
+        res = subprocess.run([sys.executable, harness], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", env=env, timeout=120)
+        out = res.stdout or ""
+        check("CASE focus_moved" in out, "the harness did not run: %r" % (out[-400:],))
+        focus = out.split("CASE focus_moved")[1].split("CASE partial")[0]
+        check("اتغيرت" in focus or "changed" in focus,
+              "a window that changed before typing was not reported: %r" % focus[:300])
+        partial = out.split("CASE partial")[1].split("CASE sent")[0]
+        check("2 من 5" in partial,
+              "the partial type was not reported with its count: %r" % partial[:400])
+        check("اتبعت عن طريق" not in partial,
+              "a partial type is still summed up as sent: %r" % partial[:400])
+        sent = out.split("CASE sent")[1].split("CASE nothing")[0]
+        check("اتبعت عن طريق" in sent,
+              "a full send is not reported as sent: %r" % sent[:300])
+        nothing = out.split("CASE nothing")[1]
+        check("مش اتكتب" in nothing,
+              "a send that put nothing in is not reported as nothing: %r" % nothing[:300])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
