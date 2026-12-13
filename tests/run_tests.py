@@ -3372,6 +3372,90 @@ def test_the_tar_listing_streams_instead_of_seeking():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_the_health_fix_keeps_the_undo_logs_and_only_takes_its_own_old_logs():
+    """F76/F75: الفحص ما يمسحش لوجات ain do ولا أي ملف مش بتاعه."""
+    import time as _time
+    h = home()
+    old = _time.time() - 100 * 24 * 3600
+    try:
+        live_dir = os.path.join(h, "live")
+        logs_dir = os.path.join(h, "logs")
+        os.makedirs(live_dir, exist_ok=True)
+        os.makedirs(logs_dir, exist_ok=True)
+        undo = os.path.join(logs_dir, "sort-2020-01-01-1-1.jsonl")
+        with open(undo, "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        os.utime(undo, (old, old))
+        old_live = os.path.join(live_dir, "log-2020-01-01.jsonl")
+        with open(old_live, "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        os.utime(old_live, (old, old))
+        keep = os.path.join(live_dir, "state.json")
+        with open(keep, "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        os.utime(keep, (old, old))
+        chunk = os.path.join(live_dir, "chunk.wav")
+        with open(chunk, "wb") as fh:
+            fh.write(b"RIFF")
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_health", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_health
+        ain_health.safe_actions()
+        check(os.path.exists(undo),
+              "the health fix deleted the undo log that ain do undo needs")
+        check(not os.path.exists(old_live),
+              "the health fix left its own 100-day-old daily log")
+        check(os.path.exists(keep),
+              "the health fix deleted a file that is not one of its own logs")
+        check(not os.path.exists(chunk),
+              "the health fix left a dead chunk behind while live was not running")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_health_fix_leaves_the_chunk_the_recorder_is_writing():
+    """F75: ain live شغال: الـchunk اللي بيكتب فيه ما يتشالش."""
+    if os.name == "nt":
+        return  # القفل على ويندوز msvcrt؛ الحالة دي بتتغطى على لينكس
+    import importlib
+    h = home()
+    helper = None
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_health", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        lock_path = ain_live._lock_handle()
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        holder = ("import fcntl, sys, time\n"
+                  "fh = open(sys.argv[1], 'w')\n"
+                  "fcntl.flock(fh, fcntl.LOCK_EX)\n"
+                  "print('locked', flush=True)\n"
+                  "time.sleep(120)\n")
+        helper = subprocess.Popen([sys.executable, "-c", holder, lock_path],
+                                  stdout=subprocess.PIPE, text=True)
+        helper.stdout.readline()
+        chunk = os.path.join(h, "live", "chunk.wav")
+        os.makedirs(os.path.dirname(chunk), exist_ok=True)
+        with open(chunk, "wb") as fh:
+            fh.write(b"RIFF")
+        import ain_health
+        importlib.reload(ain_health)
+        ain_health.safe_actions()
+        check(os.path.exists(chunk),
+              "the health fix deleted the chunk the recorder is writing right now")
+    finally:
+        if helper is not None and helper.poll() is None:
+            helper.kill()
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
