@@ -182,6 +182,8 @@ RULES = [
     (r"^  شفت (\d+) ملفات في (\d+) فولدرين\.$", r"  saw \1 files in \2 folders."),
     (r"^  الحجم الكلي: (.+)\.$", r"  total size: \1."),
     (r"^  البصمة اتحسبت لكل الملفات\.$", "  fingerprints computed for every file."),
+    (r"^  البصمة اتحسبت لـ (.+)، والباقي \((.+)\) اتساب بالاسم والحجم والتاريخ\.$",
+     r"  fingerprints computed for \1; the rest (\2) were left by name, size and date."),
     (r"^  استثنيت (\d+) فولدرات بالاسم.*$", r"  skipped \1 folders by name."),
     (r"^  كل فولدر في المسارات دي اتقرا من غير مشاكل\.$", "  every folder under those roots was read without problems."),
     (r"^  دي أول فهرسة، فمفيش حاجة تتقارن بيها لسه\.$", "  this is the first index, so there is nothing to compare with yet."),
@@ -867,6 +869,13 @@ def _units(text):
         text = text.replace(ar, en)
     for ar, en in _ORDERED:
         text = _whole(text, ar, en)
+    # أعداد بتحمل كلمة عربية: "765 ملف"، "12 فولدر"، والمثنى "ملفين"/"فولدرين".
+    # القاعدة اللي بتاخد الرقم في مجموعة بترجّع النص اللي جوه، فلو الكلمة نفسها
+    # عربية السطر بيطلع بـ[ar] — وده اللي حصل على رانر فيه 765 ملف.
+    text = re.sub(r"\b(\d+)\s*ملفات?\b", r"\1 files", text)
+    text = re.sub(r"\b(\d+)\s*فولدرات?\b", r"\1 folders", text)
+    text = text.replace("ملف واحد", "1 file").replace("ملفين", "2 files")
+    text = text.replace("فولدر واحد", "1 folder").replace("فولدرين", "2 folders")
     text = re.sub(r"(\d+)\s*سطر", r"\1 lines", text)
     text = re.sub(r"(\d+)\s*سطور", r"\1 lines", text)
     text = _plurals(text)
