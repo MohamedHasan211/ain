@@ -44,6 +44,7 @@ FREE_MIN_PCT = 10.0        # أو أقل من ١٠٪ من الدرايف
 TEMP_MAX_C = 85.0          # حرارة معالج عالية
 BATTERY_LOW = 15           # نسبة قلق
 SAMPLE_EVERY_SECS = 1800   # كل نص ساعة
+AIN_BYTES_MAX_AGE = 6 * 3600   # حجم فولدر عين نفسه: بيتقاس مرة كل ٦ ساعات، مش مع كل قياس
 
 NOTE_HEALTH = ("عين بيقيس حاجة الجهاز وبيتصرف في اللي هو عمله بس: "
                "ما بيمسحش أي ملف من ملفاتك، وما بيقفلش برنامج مش بتاعه، وما بيلمس أي حساب.")
@@ -210,8 +211,34 @@ def measure():
         row["temp_note"] = temp_note
     row["battery"] = battery()
     row["self"] = self_usage()
-    row["ain_bytes"] = tree_size(HOME)
+    row["ain_bytes"] = ain_bytes()
     return row
+
+
+def ain_bytes(max_age=None):
+    """حجم فولدر بيانات عين. المشي على الفولدر كله غالي، فالرقم بيتخزن ويتعاد كل مدة.
+
+    F77: كان بيتمشى على فولدر البيانات كله في كل قياس (كل نص ساعة من حلقة
+    الأهداف)، والقياس ده في حد ذاته كان بياكل قرص.
+    """
+    if max_age is None:
+        max_age = AIN_BYTES_MAX_AGE
+    state = read_json(STATE_PATH, {}) or {}
+    now = time.time()
+    cached = state.get("ain_bytes")
+    cached_at = state.get("ain_bytes_at") or 0
+    if isinstance(cached, int) and (now - cached_at) < max_age:
+        return cached
+    size = tree_size(HOME)
+    try:
+        state["ain_bytes"] = size
+        state["ain_bytes_at"] = now
+        health_dir()
+        guard_write(STATE_PATH)
+        write_json(STATE_PATH, state)
+    except Exception:
+        pass
+    return size
 
 
 def tree_size(path):
