@@ -1435,14 +1435,15 @@ def test_runner_install_keeps_the_working_runner_on_failure():
 
 
 @test
-def test_whisper_install_keeps_the_working_files_on_failure():
-    """فك أرشيف whisper: بينقل بعد ما يلاقي المشغّل، والفشل مابيلمسش اللي موجود."""
+def test_whisper_install_swaps_the_runner_and_keeps_the_rest():
+    """تسطيب whisper: فولدر المشغّل بيتبدّل مرة واحدة، والموديل اللي جنبه مايتلمسش."""
     sys.path.insert(0, ROOT)
     import importlib
     import zipfile
     h = home()
     os.environ["AIN_HOME"] = h
     work = tempfile.mkdtemp(prefix="ain_whisper_")
+    real_replace = os.replace
     try:
         for mod in ("ain_brain", "ain_live"):
             sys.modules.pop(mod, None)
@@ -1450,25 +1451,58 @@ def test_whisper_install_keeps_the_working_files_on_failure():
         importlib.reload(ain_live)
         target = os.path.join(h, "brain", "whisper")
         os.makedirs(target, exist_ok=True)
+        model = os.path.join(target, "ggml-base.bin")
+        with open(model, "wb") as fh:
+            fh.write(b"model bytes")
         good = os.path.join(work, "good.zip")
         with zipfile.ZipFile(good, "w") as zf:
             zf.writestr("main", "whisper binary")
             zf.writestr("libwhisper.txt", "lib")
         binary, problem = ain_live.install_whisper_archive(good, target)
         check(binary, "the good archive did not install a whisper binary: %s" % problem)
-        check(os.path.isfile(os.path.join(target, "libwhisper.txt")), "the archive contents did not land")
+        check(os.path.dirname(binary).startswith(os.path.join(target, "runner")),
+              "the runner was not installed into its own folder: %s" % binary)
+        check(os.path.isfile(os.path.join(target, "runner", "libwhisper.txt")),
+              "the archive contents did not land with the runner")
+        check(open(model, "rb").read() == b"model bytes",
+              "installing the runner touched the model file")
+        # أرشيف ناقص: مفيش مشغّل جواه، واللي شغال بيفضل
         bad = os.path.join(work, "bad.zip")
         with zipfile.ZipFile(bad, "w") as zf:
             zf.writestr("notes.txt", "not a whisper build")
         binary2, problem2 = ain_live.install_whisper_archive(bad, target)
         check(binary2 is None, "an archive without a whisper binary was accepted")
         check(problem2, "the failure was not explained")
-        check(os.path.isfile(os.path.join(target, "libwhisper.txt")),
+        check(os.path.isfile(os.path.join(target, "runner", "libwhisper.txt")),
               "a failed whisper install removed files that were already working")
-        check(not os.path.isdir(os.path.join(target, ".staging")), "the staging folder was left behind")
+        check(not os.path.isdir(os.path.join(target, "runner.new")),
+              "the staging folder was left behind")
+        # التبديل نفسه بيفشل في النص: القديم بيرجع مكانه
+        calls = {"n": 0}
+
+        def flaky(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("simulated failure while swapping the whisper runner in")
+            return real_replace(src, dst)
+
+        os.replace = flaky
+        try:
+            binary3, problem3 = ain_live.install_whisper_archive(good, target)
+        finally:
+            os.replace = real_replace
+        check(binary3 is None, "a failed whisper swap was reported as a success")
+        check(problem3, "the failed whisper swap was not explained")
+        check(os.path.isfile(os.path.join(target, "runner", "libwhisper.txt")),
+              "the working whisper runner was not put back after a failed swap")
+        check(open(model, "rb").read() == b"model bytes", "the model was touched by a failed swap")
+        check(not os.path.isdir(os.path.join(target, "runner.old")),
+              "the whisper backup folder was left behind")
     finally:
+        os.replace = real_replace
         shutil.rmtree(h, ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
+
 
 
 @test
@@ -1553,6 +1587,15 @@ def test_cuda_selection_picks_the_executable_package_not_the_runtime():
             check(too_old["asset"]["name"] == "llama-b13171-bin-ubuntu-x64.tar.gz",
                   "an ubuntu driver older than every CUDA build did not fall back: %s"
                   % too_old["asset"]["name"])
+            # المعمارية كمان: جهاز arm64 ومفيش حزمة CUDA ليه = CPU بسببه
+            only_x64 = [a for a in assets if "arm64" not in a["name"]]
+            ain_brain.platform = types.SimpleNamespace(system=lambda: "Windows",
+                                                       machine=lambda: "ARM64")
+            wrong_arch = ain_brain.plan_runner(only_x64, gpu_name="Quadro P520", driver_cuda=(12, 4))
+            check(wrong_arch["offload"] is False,
+                  "a machine whose architecture has no CUDA build still enabled offload")
+            check("architecture" in wrong_arch["reason_en"],
+                  "the architecture reason was not named: %s" % wrong_arch["reason_en"])
         finally:
             ain_brain.platform = original
     finally:
@@ -1639,6 +1682,84 @@ def test_a_failure_during_replacement_puts_the_old_runner_back():
         os.replace = real_replace
         shutil.rmtree(h, ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_cpu_fallback_reaches_flags_record_and_status():
+    """لما الكارت مش متأكد منه: الاختيار CPU، والأعلام والحالة بيقولوا CPU بسببه."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import json as _json
+    import types
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_brain", "ain_core"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        assets = [{"name": n, "size": 1, "digest": "sha256:" + "a" * 64} for n in (
+            "cudart-llama-bin-win-cuda-12.4-x64.zip",
+            "llama-b13171-bin-win-cpu-x64.zip",
+            "llama-b13171-bin-win-cuda-12.4-x64.zip")]
+        original = ain_brain.platform
+        try:
+            ain_brain.platform = types.SimpleNamespace(system=lambda: "Windows",
+                                                       machine=lambda: "AMD64")
+            ok = ain_brain.plan_runner(assets, gpu_name="Quadro P520", driver_cuda=(12, 4))
+            check(ok["offload"] is True, "a supported CUDA build did not enable offload")
+            check("12.4" in ok["reason_en"] and "Quadro P520" in ok["reason_en"],
+                  "the CUDA reason does not name the driver and the card: %s" % ok["reason_en"])
+            old_driver = ain_brain.plan_runner(assets, gpu_name="Quadro P520", driver_cuda=(12, 2))
+            check(old_driver["offload"] is False, "an old driver still enabled offload")
+            check(old_driver["asset"]["name"] == "llama-b13171-bin-win-cpu-x64.zip",
+                  "an old driver did not get the CPU package")
+            check("12.2" in old_driver["reason_en"] and "CPU" in old_driver["reason_en"],
+                  "the CPU reason does not name the driver: %s" % old_driver["reason_en"])
+            unknown = ain_brain.plan_runner(assets, gpu_name="Quadro P520", driver_cuda=None)
+            check(unknown["offload"] is False, "an unknown driver version still enabled offload")
+            check("nvidia-smi" in unknown["reason_en"],
+                  "the unknown-driver reason does not say what could not be read: %s" % unknown["reason_en"])
+            no_card = ain_brain.plan_runner(assets, gpu_name=None, driver_cuda=None)
+            check(no_card["offload"] is False, "a machine without a card enabled offload")
+            check("no NVIDIA card" in no_card["reason_en"], "the no-card reason is not clear")
+            # الأعلام: مفيش طبقات على الكارت لما الاختيار CPU
+            cpu_flags = ain_brain.launch_flags(False, 40, 1024, 4)
+            gpu_flags = ain_brain.launch_flags(True, 40, 1024, 4)
+            check(cpu_flags[cpu_flags.index("-ngl") + 1] == "0",
+                  "the CPU path still asks the runner to offload layers: %s" % cpu_flags)
+            check(gpu_flags[gpu_flags.index("-ngl") + 1] == "99",
+                  "the CUDA path lost its offload flag: %s" % gpu_flags)
+        finally:
+            ain_brain.platform = original
+        # الحالة: brain.json بيقول CPU والسبب، والأمر بيطبعه
+        brain = os.path.join(h, "brain")
+        os.makedirs(os.path.join(brain, "runner"), exist_ok=True)
+        with open(os.path.join(brain, "runner", "llama-cli"), "w") as fh:
+            fh.write("runner")
+        model = os.path.join(brain, "models", "ggml.gguf")
+        os.makedirs(os.path.dirname(model), exist_ok=True)
+        with open(model, "wb") as fh:
+            fh.write(b"x" * 32)
+        with open(os.path.join(brain, "brain.json"), "w", encoding="utf-8") as fh:
+            _json.dump({"version": 1, "installed_at": 1, "installed_at_text": "2026-01-01 10:00",
+                        "gpu": {"name": "Quadro P520", "vram_mb": 4096, "offload": False,
+                                "driver_cuda": "12.2",
+                                "reason": "CPU: الـdriver بيشيل CUDA 12.2",
+                                "reason_en": "CPU: the driver supports CUDA 12.2, so answers run on the CPU"},
+                        "runner": {"tag": "b13171", "asset": "llama-b13171-bin-win-cpu-x64.zip",
+                                   "path": os.path.join(brain, "runner", "llama-cli"), "size": 1,
+                                   "sha256": "a" * 64, "verified": "sha256"},
+                        "model": {"key": "general", "repo": "r", "file": "ggml.gguf", "params": "1.5B",
+                                  "license": "Apache-2.0", "path": model, "size": 32,
+                                  "sha256": "b" * 64, "verified": "sha256"}}, fh)
+        code, out = run(["brain", "status"], h)
+        check(code == 0, "brain status exited %d: %s" % (code, out[-300:]))
+        check("CUDA 12.2" in out, "the status line lost the CPU reason: %s" % out[-500:])
+        check("answers run on: the CPU, not the card" in out,
+              "the status line does not say answers run on the CPU: %s" % out[-500:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
 
 
 def main():
