@@ -743,6 +743,17 @@ def test_model_written_code_is_not_presented_as_safe():
     check("nobody reviewed it" in src, "running a model-written skill says nothing about review")
 
 
+@test
+def test_installer_workflow_verifies_bytes_and_commit():
+    """التحقق: كل ملف متسطّب لازم يطابق الكوميت المثبّت، والنسخة بتقول رقمها."""
+    src = open(os.path.join(ROOT, ".github", "workflows", "install.yml"), encoding="utf-8").read()
+    check("-Commit $env:GITHUB_SHA" in src, "the installer is not pinned to the workflow sha")
+    check("Get-FileHash" in src, "the installed bytes are not compared")
+    check("do not match the pinned commit" in src, "a byte mismatch does not fail the job")
+    check("does not report the pinned commit" in src, "the installed revision is not asserted")
+    check("- '*.py'" in src, "code-only changes get no install verification route")
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
