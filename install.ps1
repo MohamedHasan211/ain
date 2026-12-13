@@ -104,8 +104,24 @@ foreach ($f in $files) {
 
 # الووكر بالرست (اختياري). لو مش موجود، ain بيمشي بمسار البايثون عادي.
 try {
-    Invoke-WebRequest -Uri 'https://github.com/MohamedHasan211/ain/releases/download/walker-latest/ain_walk.exe' -OutFile (Join-Path $dir 'ain_walk.exe') -UseBasicParsing -TimeoutSec 60
-    Say-Pair "  got: ain_walk.exe (optional - ain index --walker, compare with ain bench)" "  نزل: ain_walk.exe (اختياري — ain index --walker، وقارن بـ ain bench)"
+    $walker = Join-Path $dir 'ain_walk.exe'
+    Invoke-WebRequest -Uri 'https://github.com/MohamedHasan211/ain/releases/download/walker-latest/ain_walk.exe' -OutFile $walker -UseBasicParsing -TimeoutSec 60
+    # الملف ده مش من الكوميت، فمش بنشغّله غير لو بصمته مطابقة لبصمة منشورة في الريبو.
+    $want = ''
+    $hashes = Join-Path $dir 'ain.hashes'
+    if (Test-Path $hashes) {
+        foreach ($line in Get-Content $hashes) {
+            $parts = $line -split '\s+'
+            if ($parts.Count -ge 2 -and $parts[1] -eq 'ain_walk.exe') { $want = $parts[0] }
+        }
+    }
+    $got = (Get-FileHash -Algorithm SHA256 -Path $walker).Hash.ToLower()
+    if (-not $want -or $want -ne $got) {
+        Remove-Item -Force $walker -ErrorAction SilentlyContinue
+        Say-Pair "  ain_walk.exe did not match its published hash, so it was removed and will not be used." "  ain_walk.exe مش مطابق للبصمة المنشورة، فاتشال ومش هيتستخدم." Yellow
+    } else {
+        Say-Pair "  got: ain_walk.exe (hash verified; optional - ain index --walker)" "  نزل: ain_walk.exe (البصمة اتأكدت؛ اختياري — ain index --walker)"
+    }
 } catch {
     Say-Pair "  ain_walk.exe is not available right now. Not a problem: ain uses the Python walker." "  ain_walk.exe مش متاح دلوقت. مش مشكلة: ain بيمشي بمسار البايثون." Yellow
 }
