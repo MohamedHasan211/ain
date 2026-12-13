@@ -71,7 +71,15 @@ if (-not $files -or $files.Count -lt 8) {
         $files = @($listing | Where-Object {
             $_.type -eq 'file' -and ($_.name -like '*.py' -or $_.name -eq 'ain.cmd')
         } | ForEach-Object { $_.name })
-        if ($files -and ($files -notcontains 'ain.files')) { $files += 'ain.files' }
+        # الخطة التانية (الـAPI) مابترجّعش غير ملفات .py و ain.cmd، فملفات
+        # البصمة والقايمة نفسها كانت بتغيب: النسخة المتسطّبة تبقى من غير
+        # ain.hashes، وفحص الووكر مايلاقيش بصمة يتأكد منها. بنضيفهم هنا
+        # عشان الطريقتين يوصلوا لنفس الملفات.
+        if ($files) {
+            foreach ($need in @('ain.files', 'ain.hashes')) {
+                if ($files -notcontains $need) { $files += $need }
+            }
+        }
     } catch {
         $files = @()
     }
@@ -111,7 +119,11 @@ try {
         }
     }
     $got = (Get-FileHash -Algorithm SHA256 -Path $walker).Hash.ToLower()
-    if (-not $want -or $want -ne $got) {
+    if (-not $want) {
+        # مفيش ain.hashes يعني مفيش بصمة منشورة أتأكد منها: الملف بيتشال.
+        Remove-Item -Force $walker -ErrorAction SilentlyContinue
+        Say-Pair "  No published hash for ain_walk.exe was found (ain.hashes is missing), so it was removed and will not be used." "  مفيش بصمة منشورة لـ ain_walk.exe (ملف ain.hashes مش موجود)، فاتشال ومش هيتستخدم." Yellow
+    } elseif ($want -ne $got) {
         Remove-Item -Force $walker -ErrorAction SilentlyContinue
         Say-Pair "  ain_walk.exe did not match its published hash, so it was removed and will not be used." "  ain_walk.exe مش مطابق للبصمة المنشورة، فاتشال ومش هيتستخدم." Yellow
     } else {
