@@ -371,12 +371,28 @@ def test_recycle_windows_never_passes_a_command_string():
 
 @test
 def test_whisper_model_comes_from_state():
-    """الموديل المختار بيتسجل، ولازم يتقرا، مش الافتراضي دايمًا."""
+    """الموديل المختار بيتسجل، ولازم يتقرا، مش الافتراضي دايمًا.
+
+    قبل كده كان الاختبار بيدوّر على "load_state()" في نص ain_live.py، وده
+    بيعيش حتى لو النتيجة اترمت. دلوقت بنسجّل موديل في الحالة وبنسأل الدالة.
+    """
     sys.path.insert(0, ROOT)
-    src = open(os.path.join(ROOT, "ain_live.py"), encoding="utf-8").read()
-    start = src.index("def whisper_model(")
-    body = src[start:start + 400]
-    check("load_state()" in body, "whisper_model ignores the recorded model")
+    for mod in ("ain_core", "ain_live"):
+        sys.modules.pop(mod, None)
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        import ain_live
+        ain_live.save_state({"whisper_model": "custom-small.bin"})
+        got = ain_live.whisper_model()
+        check(got.endswith(os.path.join("whisper", "custom-small.bin")),
+              "whisper_model ignored the recorded model: %r" % (got,))
+        ain_live.save_state({})
+        default = ain_live.whisper_model()
+        check(default.endswith(os.path.join("whisper", ain_live.DEFAULTS["whisper_model"])),
+              "with nothing recorded, whisper_model did not fall back to the default: %r" % (default,))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
 
 
 @test
