@@ -162,6 +162,9 @@ Check-Ain 'ain doctor (كل الوحدات)' @('doctor') | Out-Null
 Check-Ain 'ain --version' @('--version') | Out-Null
 $installed = (& $py $entry --version 2>&1) -join ' '
 Say-Pair "  installed: $installed   (repo commit $stampLabel)" "  اللي اتسطّب: $installed   (كوميت $stampLabel)"
+if ($stamp) {
+    Say-Pair "  every file came from commit $stamp" "  كل ملف جه من الكوميت $stamp"
+}
 Check-Ain 'ain health' @('health') | Out-Null
 Check-Ain 'ain goal list' @('goal', 'list') | Out-Null
 Check-Ain 'ain skills list' @('skills', 'list') | Out-Null
