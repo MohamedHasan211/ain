@@ -49,5 +49,72 @@ jobs:
           Probe 'appended-with-env-fallback' $text @('-X', 'hi')
           exit 0
 
+      - name: ain ui windows on a real Windows runner
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set +e
+          out=$(python ain.py ui windows 2>&1)
+          code=$?
+          echo "$out"
+          echo "ain ui windows -> exit $code" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "$out" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" != "0" ]; then echo "ain ui windows exited $code"; exit 1; fi
+          case "$out" in
+            *Traceback*) echo "ain ui windows printed a traceback"; exit 1 ;;
+          esac
+          if ! printf '%s' "$out" | grep -q 'windows='; then
+            echo "ain ui windows did not report a window count"; exit 1
+          fi
+      - name: ain live status on a real Windows runner
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          # ain live status ماينزّلش حاجة ومايحتاجش مايك: بيتأكد إن الموديول بيحمّل
+          # وبيقول حالته على ويندوز. المسجّل نفسه مش هنا: محتاج مايك وموديل whisper،
+          # والرانر مالوش مايك، فالاختبار هيفشل لسبب مش بتاع الكود.
+          set +e
+          out=$(python ain.py live status 2>&1)
+          code=$?
+          echo "$out"
+          echo "ain live status -> exit $code" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" != "0" ] && [ "$code" != "2" ]; then echo "ain live status exited $code"; exit 1; fi
+          case "$out" in
+            *Traceback*) echo "ain live status printed a traceback"; exit 1 ;;
+          esac
       - name: regression tests
-        run: python tests/run_tests.py
+        shell: bash
+        run: |
+          # السجل في ملف، والملخص بياخد أسماء الاختبارات اللي فشلت. الخطوة بتخرج
+          # بكود الاختبارات، فالتشخيص مايخفيش أحمر ولا بيعمل أحمر من نفسه: لو حصاد
+          # الأسماء وقع، الملخص بيقول كده.
+          set +e
+          python tests/run_tests.py > suite.log 2>&1
+          code=$?
+          cat suite.log
+          {
+            echo "### regression tests"
+            if [ "$code" = "0" ]; then
+              echo "the suite exited 0"
+            else
+              echo "the suite exited $code"
+              echo
+              echo "#### failing tests"
+              echo
+              if grep -E '^(FAIL|ERROR) ' suite.log > failures.txt; then
+                head -20 failures.txt | sed 's/^/    /'
+              else
+                echo "could not collect the failing test names from suite.log"
+              fi
+              echo
+              echo "<details><summary>last 40 lines of the run</summary>"
+              echo
+              echo '```'
+              tail -40 suite.log
+              echo '```'
+              echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          exit $code
