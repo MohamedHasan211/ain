@@ -10,7 +10,8 @@ organize / report / open / find، ومعاهم undo و logs عشان ترجع أ
 - أي أمر بيحرّك أو بيكتب محتاج --yes. من غيره بيوقف بعد الخطة وما بيلمسش حاجة.
 - استثناء قايم دلوقتي: `ain do delete` بيمسح من غير --yes (سلوك موجود من الأول،
   واتساب زي ما هو). الحماية فيه: سلة المحذوفات افتراضيًا، ورفض فولدرات النظام،
-  وفولدر المستخدم نفسه، وفولدر بيانات عين، والفولدر اللي البرنامج شغال منه.
+  وفولدر المستخدم نفسه، وفولدر بيانات عين، والفولدر اللي البرنامج شغال منه،
+  وفولدرات إعدادات البرامج نفسها (AppData) مش اللي جواها.
   سبب الاستثناء مش موثّق في السجل، فمش بنغيّره من غير قرار من محمد.
 - مفيش مسح خالص: الترتيب بينقل جوه فولدر اسمه _organized، وكل حركة بتتكتب في لوج.
 - لو حصلت مشكلة في النص، بيقول اتحرك إيه وفاضل إيه وإزاي ترجع.
@@ -191,7 +192,13 @@ def log_line(handle, record):
 
 
 def read_log(path):
-    header, moves = None, []
+    """بيرجع (الهيدر، كل السجلات اللي بعد الهيدر).
+
+    الهيدر هو السطر اللي فيه "log" (نوع الحركة). قبل كده أي سطر مفيهوش src
+    كان بيتحسب هيدر، وسجلات المسح (اللي فيها path مش src) كانت بتغطّي على
+    الهيدر، فاللوج كان بيبان من غير نوعه. دلوقتي النوع هو اللي بيحدد الهيدر.
+    """
+    header, records = None, []
     try:
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
@@ -202,14 +209,17 @@ def read_log(path):
                     rec = json.loads(line)
                 except Exception:
                     continue
-                if "src" in rec:
-                    moves.append(rec)
-                else:
-                    header = rec
+                if not isinstance(rec, dict):
+                    continue
+                if isinstance(rec.get("log"), str):
+                    if header is None:
+                        header = rec
+                    continue
+                records.append(rec)
     except OSError as e:
         say("مقدرتش أقرا اللوج: %s" % e)
         return None, []
-    return header, moves
+    return header, records
 
 
 # ------------------------------------------------------------------ organize
@@ -351,115 +361,422 @@ def _elapsed(started):
 
 
 # ------------------------------------------------------------------ undo
-def cmd_undo(args):
-    logfile = os.path.abspath(os.path.expanduser(args.log))
-    if not os.path.isfile(logfile):
-        say("مفيش لوج بالمسار ده: %s" % logfile)
-        say("اللوجات في: %s   (ain do logs)" % LOG_DIR)
-        return 2
-    header, moves = read_log(logfile)
-    if header is None:
-        say("اللوج ده مش مقروء أو مش بتاع عين.")
-        return 2
-    # مش بنثق في العلم لوحده: سجل ممكن يكون اتعلّم فشل والملف اتحرك فعلاً.
-    done = [m for m in moves
-            if m.get("ok") or (m.get("src") and m.get("dst") and os.path.exists(m["dst"]))]
-    say("عين: ترجيع حركة")
-    say("  اللوج: %s" % logfile)
-    say("  الحركة الأصلية: %s في %s" % (header.get("log", "؟"), header.get("at", "؟")))
-    say("")
-    if not done:
-        say("اللوج ده مفيهوش أي حركة ناجحة، فمفيش حاجة ترجع.")
+KIND_AR = {"organize": "ترتيب", "delete": "مسح", "close": "قفل برامج",
+           "write": "كتابة", "unknown": "حركة مش معروفة"}
+KIND_EN = {"organize": "organize", "delete": "delete", "close": "closing programs",
+           "write": "typing", "unknown": "unknown action"}
+
+
+def en_files(n):
+    return "1 file" if n == 1 else "%d files" % n
+
+
+def en_plan_moves(n):
+    return "put 1 file back where it was" if n == 1 else "put %d files back where they were" % n
+
+
+def en_plan_delete(n):
+    return ("put 1 file back in its original place" if n == 1
+            else "put %d files back in their original place" % n)
+
+
+def en_count(part, total):
+    """عدد من عدد، بصيغة تصلح لأي رقم: "1 of 1 file"، "2 of 3 files"."""
+    return "%d of %d %s" % (part, total, "file" if total == 1 else "files")
+
+
+def log_kind(header, records):
+    """نوع الحركة اللي في اللوج: من الهيدر، ومن شكل السجلات لو الهيدر قديم."""
+    kind = (header or {}).get("log")
+    if kind in KIND_AR:
+        return kind
+    if any("src" in r for r in records):
+        return "organize"
+    if any("path" in r for r in records):
+        return "delete"
+    return "unknown"
+
+
+def _trash_entries():
+    """اللي في سلة المهملات (freedesktop): (المسار الأصلي، ملف السلة، ملف الوصف)."""
+    trash = _trash_dir()
+    info_dir = os.path.join(trash, "info")
+    files_dir = os.path.join(trash, "files")
+    out = []
+    try:
+        names = os.listdir(info_dir)
+    except OSError:
+        return out
+    for name in names:
+        if not name.endswith(".trashinfo"):
+            continue
+        info = os.path.join(info_dir, name)
+        stored = os.path.join(files_dir, name[: -len(".trashinfo")])
+        if not os.path.exists(stored):
+            continue
+        original = ""
+        try:
+            with open(info, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("Path="):
+                        original = line[5:].strip()
+                        break
+        except OSError:
+            continue
+        if original:
+            out.append((original, stored, info))
+    return out
+
+
+def trash_find(path, hint=""):
+    """(ملف السلة، ملف الوصف) للحاجة اللي كانت في المسار ده، أو (None, None).
+
+    بنجرّب المسار اللي اتكتب في اللوج الأول (ده أدق حاجة)، وبعد كده بندوّر في
+    سلة المهملات على المسار الأصلي. لو نفس المسار اتمسح أكتر من مرة، بناخد
+    أحدث نسخة، وبنقول ده في التقرير.
+    """
+    if hint and os.path.exists(hint):
+        info = os.path.join(_trash_dir(), "info", os.path.basename(hint) + ".trashinfo")
+        return hint, (info if os.path.isfile(info) else "")
+    want = os.path.normcase(os.path.abspath(path))
+    found = []
+    for original, stored, info in _trash_entries():
+        if os.path.normcase(os.path.abspath(original)) != want:
+            continue
+        try:
+            stamp = os.path.getmtime(info)
+        except OSError:
+            stamp = 0.0
+        found.append((stamp, stored, info))
+    if not found:
+        return None, None
+    found.sort()
+    return found[-1][1], found[-1][2]
+
+
+def _restore_one(dst, src, size=None):
+    """بيرجّع حاجة من مكانها الحالي لمكانها الأصلي.
+
+    مفيش كتابة فوق أي حاجة: لو المسار الأصلي بقى مشغول، بترجع باسم زيادة.
+    بيرجع (المسار اللي رجعت عليه، اتغيّر اسمها؟) وبيقيس إنها رجعت فعلاً.
+    """
+    parent = os.path.dirname(src)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    target = unique_target(src)
+    shutil.move(dst, target)
+    if not os.path.lexists(target):
+        raise RuntimeError("مفيش حاجة في المسار بعد الترجيع")
+    if size is not None and os.path.isfile(target) and os.path.getsize(target) != size:
+        raise RuntimeError("الحجم بعد الترجيع مش زي الأول")
+    return target, target != src
+
+
+def _undo_moves(logfile, header, records, do_it):
+    """ترجيع حركة نقل (ترتيب)."""
+    moves = [m for m in records if m.get("src") and m.get("dst")]
+    if not moves:
+        say2("اللوج ده مفيهوش أي ملف اتحرك، فمفيش حاجة تترجع.",
+             "nothing was moved in that log, so there is nothing to put back.")
         say(READONLY_NOTE)
         return 0
+    plan, missing = [], []
+    for m in moves:
+        (plan if os.path.lexists(m["dst"]) else missing).append(m)
+    if not plan:
+        say2("مفيش أي ملف من اللي في اللوج موجود في مكانه الجديد، فمفيش حاجة تترجع.",
+             "none of the files in that log are where the log says they went, so nothing can go back.")
+        for m in missing[:5]:
+            say2("  مش لاقي: %s" % m["dst"], "  not found: %s" % m["dst"])
+        if len(missing) > 5:
+            say2("  و%d غيرهم." % (len(missing) - 5), "  and %d more." % (len(missing) - 5))
+        say2("الملفات دي مش في المكان اللي اللوج بيقوله، فمش هلمسها.",
+             "those files are not where the log says, so I will not touch anything.")
+        return 2
 
-    plan, missing, taken = [], [], []
-    for m in done:
-        src, dst = m["src"], m["dst"]
-        if not os.path.exists(dst):
-            missing.append(m)
-            continue
-        plan.append((dst, src, m))
-        if os.path.exists(src):
-            taken.append(m)
-
-    say("الخطة: %s هترجع مكانها." % files_word(len(plan)))
-    for dst, src, m in plan:
-        note = "  (الاسم الأصلي بقى مشغول، فهيرجع باسم زيادة)" if os.path.exists(src) else ""
-        say("  %s" % os.path.basename(dst))
-        say("    → %s%s" % (src, note))
+    say("")
+    say2("الخطة: ترجيع %s لمكانها." % files_word(len(plan)),
+         "the plan: %s." % en_plan_moves(len(plan)))
+    for m in plan:
+        busy = os.path.lexists(m["src"])
+        say2("  %s" % os.path.basename(m["dst"]), "  %s" % os.path.basename(m["dst"]))
+        say2("    → %s%s" % (m["src"], "  (الاسم الأصلي بقى مشغول، فهيرجع باسم زيادة)" if busy else ""),
+             "    -> %s%s" % (m["src"], "  (the original name is taken, so it goes back under another name)" if busy else ""))
     if missing:
         say("")
-        say("  %s من اللي في اللوج مش موجود في مكانه الجديد، فمش هيتلمس." % files_word(len(missing)))
+        say2("  %s من اللي في اللوج مكانهم الجديد مش موجود، فمش هيتلمسوا." % files_word(len(missing)),
+             "  %s from that log are not where the log says they went, so they stay untouched." % en_files(len(missing)))
     say("")
-    if not args.yes:
-        say("دي الخطة بس. مفيش أي ملف رجع.")
-        say("عشان ترجّع فعلاً: نفس الأمر ومعاه --yes")
+    if not do_it:
+        say2("دي الخطة بس. مفيش أي ملف رجع.",
+             "that is only the plan. nothing went back.")
+        say2("عشان ترجّع فعلاً: نفس الأمر ومعاه --yes",
+             "to actually put them back: the same command with --yes")
         say(READONLY_NOTE)
         return 0
 
-    back, failed = [], []
-    for dst, src, m in plan:
+    restored, renamed, failed = [], [], None
+    for m in plan:
         try:
-            os.makedirs(os.path.dirname(src), exist_ok=True)
-            target = unique_target(src)
-            shutil.move(dst, target)
-            if os.path.exists(target):
-                back.append((m, target))
-            else:
-                failed.append((m, "الملف مش موجود بعد الترجيع"))
-                break
+            target, changed = _restore_one(m["dst"], m["src"], m.get("s"))
+            restored.append((m, target))
+            if changed:
+                renamed.append(target)
         except Exception as e:
-            failed.append((m, str(e)))
+            failed = (m, str(e))
             break
 
     say("")
-    say("رجع مكانه: %s." % files_word(len(back)))
+    say2("رجع مكانه: %s من %s." % (files_word(len(restored)), files_word(len(plan))),
+         "put back: %s." % en_count(len(restored), len(plan)))
+    if renamed:
+        say2("  %s منهم رجع باسم زيادة، لأن الاسم الأصلي بقى مشغول (اللي مكانه ما اتلمسش):"
+             % files_word(len(renamed)),
+             "  %s of them went back under another name because the original name is taken (whatever is there now was not touched):"
+             % len(renamed))
+        for target in renamed:
+            say2("    %s" % target, "    %s" % target)
     if failed:
-        m, why = failed[0]
-        say("وقف عند: %s — %s" % (os.path.basename(m["dst"]), why))
-        say("اللي رجع: %s. اللي لسه: %s." % (files_word(len(back)), files_word(len(plan) - len(back))))
+        m, why = failed
+        say2("وقف عند: %s — %s" % (os.path.basename(m["dst"]), why),
+             "stopped at: %s - %s" % (os.path.basename(m["dst"]), why))
+        say2("اللي رجع: %s. اللي لسه: %s." % (files_word(len(restored)), files_word(len(plan) - len(restored))),
+             "put back: %s. still where they are: %s."
+             % (en_count(len(restored), len(plan)), en_count(len(plan) - len(restored), len(plan))))
         say(MOVE_NOTE)
         return 1
-    empty = [os.path.dirname(m["dst"]) for m, _ in back]
+    if missing:
+        say2("فاضل %s من اللوج مكانهم الجديد مش موجود، فمش رجعوا:" % files_word(len(missing)),
+             "%s from that log are not where the log says, so they did not go back:" % en_files(len(missing)))
+        for m in missing[:5]:
+            say2("  مش لاقي: %s" % m["dst"], "  not found: %s" % m["dst"])
+        if len(missing) > 5:
+            say2("  و%d غيرهم." % (len(missing) - 5), "  and %d more." % (len(missing) - 5))
+        say2("الترجيع مش كامل: اللي رجع هو اللي فوق بس.",
+             "this undo is not complete: only what is listed above went back.")
+        return 2
+    empty = [os.path.dirname(m["dst"]) for m, _ in restored]
     left = sorted({d for d in empty if os.path.isdir(d) and not os.listdir(d)})
     if left:
-        say("فولدرات فاضية فضلت من الترتيب (مش بتمسح لوحدها):")
+        say2("فولدرات فاضية فضلت من الترتيب (مش بتمسح لوحدها):",
+             "empty folders left behind by the sort (not deleted on their own):")
         for d in left:
-            say("  %s" % d)
-    say("كل الملفات اللي في اللوج رجعت مكانها، ونفس الأسماء.")
+            say2("  %s" % d, "  %s" % d)
+    say2("كل الملفات اللي في اللوج رجعت مكانها، ونفس الأسماء.",
+         "every file in that log went back to its place, under the same names.")
     say(MOVE_NOTE)
     return 0
 
 
+def _undo_delete(logfile, header, records, do_it):
+    """ترجيع مسح: من سلة المهملات على لينكس، ومن السلة بإيد المستخدم على ويندوز."""
+    mode = header.get("mode") or "recycle"
+    items = [r for r in records if r.get("path")]
+    deleted = [r for r in items if r.get("ok")]
+    if mode == "recycle":
+        say2("  الطريقة: سلة المحذوفات", "  method: Recycle Bin")
+    else:
+        say2("  الطريقة: مسح نهائي", "  method: permanent delete")
+    if not deleted:
+        say("")
+        say2("اللوج ده مفيهوش أي حاجة اتمسحت فعلاً، فمفيش حاجة ترجع.",
+             "nothing was actually deleted in that log, so there is nothing to put back.")
+        if items:
+            say2("  اللي في اللوج (%s) اترفض أو فشل، ومكانه زي ما هو." % files_word(len(items)),
+                 "  the %s in that log were refused or failed, and they are where they were."
+                 % en_files(len(items)))
+        return 0
+    if mode != "recycle":
+        say("")
+        say2("ده مسح نهائي: مفيش نسخة في سلة المحذوفات، فعين مش قادرة ترجّع حاجة من اللوج ده.",
+             "this was a permanent delete: there is no copy in the Recycle Bin, so ain cannot put anything from that log back.")
+        say2("  اللي اتمسح: %s." % files_word(len(deleted)),
+             "  deleted: %s." % en_files(len(deleted)))
+        return 2
+    if os.name == "nt":
+        say("")
+        say2("على ويندوز الترجيع مش من عين: النسخة في سلة المحذوفات، والترجيع من هناك.",
+             "on Windows the restore is not done by ain: the copy is in the Recycle Bin and the restore happens there.")
+        say2("  افتح سلة المحذوفات (Recycle Bin)، دوّر على المسار الأصلي، واختار Restore:",
+             "  open the Recycle Bin, find the original path below, and choose Restore:")
+        for r in deleted[:10]:
+            say("    %s" % r["path"])
+        if len(deleted) > 10:
+            say2("    و%d غيرهم." % (len(deleted) - 10), "    and %d more." % (len(deleted) - 10))
+        say2("  المسارات كلها في اللوج: %s" % logfile,
+             "  every original path is in the log: %s" % logfile)
+        return 2
+
+    plan, missing = [], []
+    for r in deleted:
+        stored, info = trash_find(r["path"], r.get("trash") or "")
+        if stored:
+            plan.append((r, stored, info))
+        else:
+            missing.append(r)
+    if not plan:
+        say("")
+        say2("مفيش أي حاجة من اللي اتمسحت لسه في سلة المهملات، فمفيش حاجة ترجع من عين.",
+             "none of the deleted items are still in the Recycle Bin, so ain cannot put anything back.")
+        for r in missing[:5]:
+            say2("  مش في السلة: %s" % r["path"], "  not in the bin: %s" % r["path"])
+        if len(missing) > 5:
+            say2("  و%d غيرهم." % (len(missing) - 5), "  and %d more." % (len(missing) - 5))
+        say2("الترجيع هنا محتاج نسخة تانية: باكاب، أو استرجاع من برنامج تاني.",
+             "recovery here needs another copy: a backup, or a restore from another tool.")
+        return 2
+
+    say("")
+    say2("الخطة: ترجيع %s لمكانها الأصلي." % files_word(len(plan)),
+         "the plan: %s." % en_plan_delete(len(plan)))
+    for r, stored, _info in plan:
+        busy = os.path.lexists(r["path"])
+        say2("  %s" % os.path.basename(stored), "  %s" % os.path.basename(stored))
+        say2("    → %s%s" % (r["path"], "  (الاسم الأصلي بقى مشغول، فهترجع باسم زيادة)" if busy else ""),
+             "    -> %s%s" % (r["path"], "  (the original name is taken, so it goes back under another name)" if busy else ""))
+    say2("  من سلة المهملات بناخد أحدث نسخة لو نفس المسار اتمسح أكتر من مرة.",
+         "  from the bin I take the newest copy if the same path was deleted more than once.")
+    if missing:
+        say("")
+        say2("  %s من اللي في اللوج مش في السلة، فمش هيتلمسوا." % files_word(len(missing)),
+             "  %s from that log are not in the bin, so they stay untouched." % en_files(len(missing)))
+    say("")
+    if not do_it:
+        say2("دي الخطة بس. مفيش أي حاجة رجعت.", "that is only the plan. nothing went back.")
+        say2("عشان ترجّع فعلاً: نفس الأمر ومعاه --yes",
+             "to actually put them back: the same command with --yes")
+        say(READONLY_NOTE)
+        return 0
+
+    restored, renamed, failed = [], [], None
+    for r, stored, info in plan:
+        try:
+            target, changed = _restore_one(stored, r["path"], r.get("size"))
+            restored.append((r, target))
+            if changed:
+                renamed.append(target)
+            if info:
+                try:
+                    os.remove(info)
+                except OSError:
+                    pass
+        except Exception as e:
+            failed = (r, str(e))
+            break
+
+    say("")
+    say2("رجع مكانه: %s من %s." % (files_word(len(restored)), files_word(len(plan))),
+         "put back: %s." % en_count(len(restored), len(plan)))
+    if renamed:
+        say2("  %s منهم رجع باسم زيادة، لأن الاسم الأصلي بقى مشغول (اللي مكانه ما اتلمسش):"
+             % files_word(len(renamed)),
+             "  %s of them went back under another name because the original name is taken (whatever is there now was not touched):"
+             % len(renamed))
+        for target in renamed:
+            say2("    %s" % target, "    %s" % target)
+    if failed:
+        r, why = failed
+        say2("وقف عند: %s — %s" % (os.path.basename(r["path"]), why),
+             "stopped at: %s - %s" % (os.path.basename(r["path"]), why))
+        say2("اللي رجع: %s. اللي لسه: %s." % (files_word(len(restored)), files_word(len(plan) - len(restored))),
+             "put back: %s. still where they are: %s."
+             % (en_count(len(restored), len(plan)), en_count(len(plan) - len(restored), len(plan))))
+        return 1
+    if missing:
+        say2("فاضل %s من اللي في اللوج مش في السلة، فمش رجعوا:" % files_word(len(missing)),
+             "%s from that log are not in the bin, so they did not go back:" % en_files(len(missing)))
+        for r in missing[:5]:
+            say2("  مش في السلة: %s" % r["path"], "  not in the bin: %s" % r["path"])
+        if len(missing) > 5:
+            say2("  و%d غيرهم." % (len(missing) - 5), "  and %d more." % (len(missing) - 5))
+        say2("الترجيع مش كامل: اللي رجع هو اللي فوق بس.",
+             "this undo is not complete: only what is listed above went back.")
+        return 2
+    say2("كل اللي في اللوج رجع مكانه من سلة المحذوفات.",
+         "everything in that log went back to its place from the Recycle Bin.")
+    return 0
+
+
+def cmd_undo(args):
+    logfile = os.path.abspath(os.path.expanduser(args.log))
+    if not os.path.isfile(logfile):
+        say2("مفيش لوج بالمسار ده: %s" % logfile, "there is no log at that path: %s" % logfile)
+        say2("اللوجات في: %s   (ain do logs)" % LOG_DIR,
+             "the logs are in: %s   (ain do logs)" % LOG_DIR)
+        return 2
+    header, records = read_log(logfile)
+    if header is None:
+        say2("اللوج ده مش مقروء أو مش بتاع عين.",
+             "that log cannot be read, or it is not one of ain's logs.")
+        return 2
+    kind = log_kind(header, records)
+    say2("عين: ترجيع حركة", "ain: undo")
+    say2("  اللوج: %s" % logfile, "  log: %s" % logfile)
+    say2("  الحركة الأصلية: %s في %s" % (KIND_AR.get(kind, KIND_AR["unknown"]), header.get("at", "؟")),
+         "  the original action: %s at %s" % (KIND_EN.get(kind, KIND_EN["unknown"]), header.get("at", "?")))
+    if kind == "delete":
+        return _undo_delete(logfile, header, records, args.yes)
+    if kind in ("close", "write"):
+        say("")
+        say2("اللوج ده مش لحركة ملفات: ده %s، ومفيش حاجة تترجع منه." % KIND_AR[kind],
+             "that log is not about files: it is %s, and there is nothing to put back." % KIND_EN[kind])
+        return 2
+    return _undo_moves(logfile, header, records, args.yes)
+
+
 # ------------------------------------------------------------------ logs
 def cmd_logs(args):
-    say("عين: لوجات الحركة")
+    say2("عين: لوجات الحركة", "ain: activity logs")
     if not os.path.isdir(LOG_DIR):
-        say("  مفيش أي حركة اتسجلت لسه. أول ترتيب بيعمل لوج هنا: %s" % LOG_DIR)
+        say2("  مفيش أي حركة اتسجلت لسه. أول ترتيب بيعمل لوج هنا: %s" % LOG_DIR,
+             "  no activity recorded yet. the first sort writes a log here: %s" % LOG_DIR)
         say(READONLY_NOTE)
         return 0
     names = sorted([n for n in os.listdir(LOG_DIR) if n.endswith(".jsonl")], reverse=True)
     if not names:
-        say("  مفيش أي حركة اتسجلت لسه.")
+        say2("  مفيش أي حركة اتسجلت لسه.", "  no activity recorded yet.")
         say(READONLY_NOTE)
         return 0
     for name in names[: args.limit]:
         path = os.path.join(LOG_DIR, name)
-        header, moves = read_log(path)
-        ok = sum(1 for m in moves if m.get("ok"))
+        header, records = read_log(path)
+        kind = log_kind(header, records)
+        ok = sum(1 for r in records if r.get("ok"))
+        at = header.get("at", "؟") if header else "؟"
+        if kind == "delete":
+            summary_ar = "اتمسح %s من %s" % (files_word(ok), files_word(len(records)))
+            summary_en = "deleted %s" % en_count(ok, len(records))
+        elif kind == "organize":
+            summary_ar = "اتحرك %s من %s" % (files_word(ok), files_word(len(records)))
+            summary_en = "moved %s" % en_count(ok, len(records))
+        else:
+            summary_ar = "اتسجل %s من %s" % (files_word(ok), files_word(len(records)))
+            summary_en = "recorded %s" % en_count(ok, len(records))
         say("")
         say("  %s" % name)
-        say("    %s — %s، اتحرك %s من %s"
-            % (header.get("log", "؟") if header else "؟",
-               header.get("at", "؟") if header else "؟",
-               files_word(ok), files_word(len(moves))))
+        say2("    %s — %s، %s" % (KIND_AR.get(kind, KIND_AR["unknown"]), at, summary_ar),
+             "    %s - %s, %s" % (KIND_EN.get(kind, KIND_EN["unknown"]), at, summary_en))
         if header and header.get("folder"):
-            say("    الفولدر: %s" % header["folder"])
-        say("    ترجيع: ain do undo \"%s\" --yes" % path)
+            say("    %s" % header["folder"])
+        # الترجيع مش واحد لكل الأنواع: المسح النهائي مفيش ترجيع، وعلى ويندوز
+        # الترجيع من سلة المحذوفات بإيد المستخدم، مش من عين.
+        if kind == "organize":
+            say2("    ترجيع: ain do undo \"%s\" --yes" % path,
+                 "    undo: ain do undo \"%s\" --yes" % path)
+        elif kind == "delete" and (header or {}).get("mode") == "recycle" and os.name != "nt":
+            say2("    ترجيع من سلة المحذوفات: ain do undo \"%s\" --yes" % path,
+                 "    restore from the Recycle Bin: ain do undo \"%s\" --yes" % path)
+        elif kind == "delete" and (header or {}).get("mode") == "recycle":
+            say2("    ترجيع: من سلة المحذوفات (Recycle Bin) بإيدك — المسارات الأصلية في اللوج ده.",
+                 "    restore: from the Recycle Bin by hand - the original paths are in this log.")
+        elif kind == "delete":
+            say2("    ده مسح نهائي: مفيش ترجيع.", "    this was a permanent delete: there is no undo.")
+        else:
+            say2("    مفيش ترجيع للحركة دي.", "    there is no undo for that action.")
     if len(names) > args.limit:
         say("")
-        say("  و%d لوج غيرهم." % (len(names) - args.limit))
+        say2("  و%d لوج غيرهم." % (len(names) - args.limit),
+             "  and %d more logs." % (len(names) - args.limit))
     say(READONLY_NOTE)
     return 0
 
@@ -862,25 +1179,49 @@ def path_size(path):
 
 
 def is_system_folder(path):
-    """فولدرات النظام وفولدر المستخدم نفسه: المسح فيها مش غرض الأداة."""
-    if os.name != "nt" and path in ("/", "/usr", "/etc", "/bin", "/boot", "/lib", "/var", "/home"):
-        return True
+    """فولدرات النظام وفولدرات عالية الأثر: المسح فيها مش غرض الأداة.
+
+    الرفض هنا للمسار نفسه في الحالات اللي جواها استخدام عادي: التنزيلات
+    والمستندات والديسكتوب لازم يفضلوا ينفعوا يتمسحوا، وكذلك فولدرات الكاش
+    جوه AppData. اللي بيتقفل هو الفولدر اللي مسحه يخرب الجهاز أو يمسح
+    إعدادات كل البرامج مرة واحدة.
+    """
+    target = os.path.normcase(os.path.abspath(path))
+    if os.name != "nt":
+        exact = {"/", "/usr", "/etc", "/bin", "/sbin", "/boot", "/lib", "/lib32",
+                 "/lib64", "/libx32", "/var", "/home", "/root", "/opt", "/srv",
+                 "/proc", "/sys", "/dev", "/run", "/tmp", "/snap", "/mnt", "/media"}
+        if target in exact:
+            return True
+    # فولدرات النظام: نفسها واللي جواها.
     roots = [os.environ.get("SystemRoot") or "C:\\Windows",
              os.environ.get("ProgramFiles") or "C:\\Program Files",
              os.environ.get("ProgramFiles(x86)") or "C:\\Program Files (x86)",
              os.environ.get("ProgramData") or "C:\\ProgramData"]
-    low = os.path.normcase(os.path.abspath(path))
     for root in roots:
         if not root:
             continue
         r = os.path.normcase(os.path.abspath(root))
-        if low == r or low.startswith(r + os.sep):
+        if target == r or target.startswith(r + os.sep):
             return True
-    # فولدر المستخدم نفسه بس (C:\Users\Fantastic)، مش اللي جواه:
-    # التنزيلات والمستندات والديسكتوب لازم يفضلوا ينفعوا يتمسحوا.
+    # فولدرات عالية الأثر: المسار نفسه بس، مش اللي جواه.
     profile = os.environ.get("USERPROFILE") or ""
-    if profile and low == os.path.normcase(os.path.abspath(profile)):
-        return True
+    appdata = os.environ.get("APPDATA") or ""            # ...\\AppData\\Roaming
+    localappdata = os.environ.get("LOCALAPPDATA") or ""   # ...\\AppData\\Local
+    appdata_dir = os.path.dirname(appdata) if appdata else ""
+    system_drive = os.environ.get("SystemDrive") or "C:"
+    high_impact = [profile,
+                   os.path.dirname(profile) if profile else "",
+                   os.path.normcase(os.path.abspath(os.path.expanduser("~"))),
+                   appdata, localappdata, appdata_dir,
+                   os.path.join(appdata_dir, "LocalLow") if appdata_dir else "",
+                   os.path.join(system_drive + os.sep, "$Recycle.Bin"),
+                   os.path.join(system_drive + os.sep, "System Volume Information")]
+    for cand in high_impact:
+        if not cand:
+            continue
+        if target == os.path.normcase(os.path.abspath(cand)):
+            return True
     return False
 
 
@@ -903,7 +1244,8 @@ def cmd_delete(args):
             failed += 1
             continue
         if is_system_folder(path):
-            say("  ده فولدر نظام، مش همسحه: %s" % path)
+            say2("  ده فولدر نظام أو فولدر إعدادات مهم، مش همسحه: %s" % path,
+                 "  that is a system folder or a folder that holds every program's settings, not deleting it: %s" % path)
             log_line(handle, {"path": path, "ok": False, "why": "فولدر نظام"})
             failed += 1
             continue
