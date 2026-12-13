@@ -1007,6 +1007,9 @@ WHISPER_MODELS = {
     "small": ("ggml-small.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"),
 }
 
+# أحجام الموديلات تقريبية (الحجم الرسمي مش منشور كرقم في الـAPI)، فبتتقال كده.
+WHISPER_MODEL_SIZES = {"base": 148 * 1024 * 1024, "small": 488 * 1024 * 1024}
+
 
 def install_whisper_archive(archive_path, target):
     """بيسطّب المشغّل كله مرة واحدة: فك في فولدر جانبي، وبعدين تبديل الفولدر.
@@ -1089,7 +1092,6 @@ def cmd_live_setup(args):
     import ain_brain
     import platform
     target = whisper_dir()
-    os.makedirs(target, exist_ok=True)
     want = getattr(args, "model", None) or DEFAULTS["whisper_model"].replace("ggml-", "").replace(".bin", "")
     lang = (getattr(args, "lang", None) or DEFAULTS["whisper_lang"]).strip() or DEFAULTS["whisper_lang"]
     if want not in WHISPER_MODELS:
@@ -1126,11 +1128,24 @@ def cmd_live_setup(args):
             return 2
         say("  %s — %s" % (asset["name"], human(asset["size"])))
         if not getattr(args, "yes", False):
-            say2("  ده اللي هيتنزّل: %s. مفيش ولا ملف اتنزّل." % human(asset["size"]),
-                 "  That is %s to download. No file has been downloaded." % human(asset["size"]))
+            # الحجم اللي بيتطبع لازم يكون الحجم اللي هيتنزّل فعلاً: الأمر ده
+            # بينزّل المشغّل والموديل مع بعض، مش الأرشيف لوحده.
+            model_missing = not os.path.isfile(os.path.join(target, model_file))
+            model_size = WHISPER_MODEL_SIZES.get(want) or 0
+            total = asset["size"] + (model_size if model_missing else 0)
+            parts_ar = "المشغّل %s" % human(asset["size"])
+            parts_en = "the runner %s" % human(asset["size"])
+            if model_missing:
+                parts_ar += " + الموديل %s (تقريبًا)" % human(model_size)
+                parts_en += " + the model %s (approximate)" % human(model_size)
+            say2("  ده اللي هيتنزّل: %s = حوالي %s. مفيش ولا ملف اتنزّل."
+                 % (parts_ar, human(total)),
+                 "  That is %s = about %s to download. No file has been downloaded."
+                 % (parts_en, human(total)))
             say2("  لو ده اللي عايزه: ain live setup --yes",
                  "  If that is what you want: ain live setup --yes")
             return 2
+        os.makedirs(target, exist_ok=True)
         archive = os.path.join(target, asset["name"])
         asset_sha = ain_brain.asset_digest(asset)
         if not asset_sha:
@@ -1159,6 +1174,7 @@ def cmd_live_setup(args):
         runner_sha_used = asset_sha
         say("  المشغّل جاهز: %s" % binary)
 
+    os.makedirs(target, exist_ok=True)
     model_path_target = os.path.join(target, model_file)
     model_sha = ain_brain.model_sha("ggerganov/whisper.cpp", model_file)
     # البصمة مش مطابقة معناها إن الملف اللي على القرص مش اللي المنشور، فبننزّل
