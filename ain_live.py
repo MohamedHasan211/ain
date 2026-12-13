@@ -1061,10 +1061,15 @@ def cmd_live_setup(args):
                      "  The old file stays where it is until the new one is verified.")
                 need_download = True
         else:
-            say2("  الموديل موجود (%s)، ومفيش بصمة منشورة أتأكد منها: مش بقول إنه سليم."
+            # ملف موجود ومفيش بصمة منشورة: ده مش نجاح. مش هنقول «جاهز» على حاجة
+            # مش متأكدين منها، ومش هنكمل كأن كل حاجة تمام.
+            say2("  الموديل موجود (%s)، بس المصدر مش ناشر بصمة أتأكد بيها: الحجم مش تأكيد."
                  % human(os.path.getsize(model_path_target)),
-                 "  The model is there (%s) and no published digest is available, so I am not calling it verified."
+                 "  The model is there (%s), but the source publishes no digest to check it against: size is not verification."
                  % human(os.path.getsize(model_path_target)))
+            say2("  مش هكمّل على موديل مش متأكد منه. اللي شغال على الجهاز زي ما هو.",
+                 "  I will not carry on with a model I cannot check. Whatever works on this machine stays as it is.")
+            return 2
     if need_download:
         if not model_sha:
             say2("  Hugging Face مش ناشر بصمة للموديل ده، فمش هنزّله: الحجم مش تأكيد.",
