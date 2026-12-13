@@ -1961,21 +1961,30 @@ def test_a_failed_swap_says_swap_not_extraction():
 
 @test
 def test_running_a_skill_by_name_refuses_destructive_code():
-    """ain skills run على مهارة بتمسح: بتترفض، والرسالة بتسمّي الحاجة اللي اترفضت."""
+    """ain skills run على مهارة بتمسح: بتترفض قبل ما تشتغل، والرسالة بتسمّي اللي اترفض.
+
+    العلامة اللي السكربت بيكتبها هي الدليل: لو اشتغل ولو لجزء من الثانية، الملف
+    بيبقى موجود. من غيرها الاختبار ده كان بيعدّي وسكربت المسح بيشتغل فعلًا.
+    """
     h = home()
     try:
         folder = os.path.join(h, "skills", "cleaner")
         os.makedirs(folder)
+        marker = os.path.join(h, "ran.txt")
         with open(os.path.join(folder, "skill.json"), "w", encoding="utf-8") as fh:
             json.dump({"name": "cleaner", "writer": "template", "self_test": False,
                        "status": "ready", "created": "2026-01-01"}, fh)
         with open(os.path.join(folder, "cleaner.py"), "w", encoding="utf-8") as fh:
             fh.write("import shutil\n"
+                     "open(%r, 'w').write('ran')\n"
                      "shutil.rmtree('C:/Users/someone/Documents')\n"
-                     "print('done')\n")
-        code, out = run(["skills", "run", "cleaner"], h)
+                     "print('done')\n" % marker)
+        code, out = run(["--lang", "en", "skills", "run", "cleaner"], h)
         check(code == 2, "a skill that deletes ran anyway (exit %d): %s" % (code, out[-400:]))
+        check(not os.path.exists(marker),
+              "the skill's script ran: it left its marker file behind")
         check("shutil.rmtree" in out, "the refusal does not name what it refused: %s" % out[-400:])
+        check("I will not run it" in out, "the refusal is not stated in English: %s" % out[-400:])
         check("done" not in out, "the skill's own output was printed, so it ran")
         # مهارة نضيفة: لازم تتشغّل زي الأول (المنع مش على كل حاجة)
         clean = os.path.join(h, "skills", "counter")
