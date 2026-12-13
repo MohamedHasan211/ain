@@ -22,6 +22,11 @@ jobs:
           python-version: "3.12"
       - name: ain version
         run: python ain.py --version
+      - name: app shell tests (node)
+        # اختبارات النافذة (app/): الحساب بالظبط، اختيار الموديل، الإعدادات،
+        # وقايمة ملفات التحديث. لو نود مش موجود على الرانر الخطوة بتفشل،
+        # وده المقصود: البيلد اللي بيشحن النافذة بيشغّلها على نود.
+        run: node app/test/run.js
       - name: how PowerShell passes values after -Command
         if: runner.os == 'Windows'
         shell: powershell
