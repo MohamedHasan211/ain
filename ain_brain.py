@@ -700,6 +700,19 @@ def is_installed():
 
 
 # ------------------------------------------------------------------ commands
+def download_footprint(runner_size, runtime_size, model_sizes):
+    """المساحة اللي لازم تكون فاضية قبل التنزيل.
+
+    قبل كده الحساب كان بيعدّي المشغّل والـruntime مرة واحدة، والفك بياخد مساحة
+    تانية جنبهم لحد ما الأرشيف يتشال بعد التسطيب. من غير المساحة دي، الفحص كان
+    بيقول «فيه مساحة» والتنزيل بيقف في النص.
+    """
+    archives = int(runner_size or 0) + int(runtime_size or 0)
+    extracted = archives
+    models = sum(int(s or 0) for s in model_sizes)
+    return archives + extracted + models
+
+
 def other_drive_with_room(need_bytes):
     """أي درايف تاني فيه مساحة تكفي. بيرجع حرفه (D:) أو None."""
     if os.name != "nt":
@@ -928,7 +941,8 @@ def cmd_setup(args):
         if not msize:
             msize = head_size(murl)
         planned.append({"key": mkey, "spec": mspec, "url": murl, "size": msize})
-    need_total = runner_size + runtime_size + sum(item["size"] for item in planned)
+    need_total = download_footprint(runner_size, runtime_size,
+                                    [item["size"] for item in planned])
     bdir = brain_dir()
     try:
         os.makedirs(bdir, exist_ok=True)
