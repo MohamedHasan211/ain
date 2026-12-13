@@ -169,10 +169,19 @@ def open_path(path):
         return False
 
 
+_LOG_SEQ = {"n": 0}
+
+
 def log_path(kind):
+    """اسم لوج فريد لكل عملية.
+
+    الثواني لوحدها كانت بتخلي عمليتين في نفس الثانية يكتبوا في نفس اللوج،
+    فالترجيع بيخلط حركتين على بعض. ضفنا الـpid ورقم متزايد.
+    """
     os.makedirs(LOG_DIR, exist_ok=True)
+    _LOG_SEQ["n"] += 1
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return os.path.join(LOG_DIR, "%s-%s.jsonl" % (kind, stamp))
+    return os.path.join(LOG_DIR, "%s-%s-%d-%d.jsonl" % (kind, stamp, os.getpid(), _LOG_SEQ["n"]))
 
 
 def log_line(handle, record):
@@ -352,7 +361,9 @@ def cmd_undo(args):
     if header is None:
         say("اللوج ده مش مقروء أو مش بتاع عين.")
         return 2
-    done = [m for m in moves if m.get("ok")]
+    # مش بنثق في العلم لوحده: سجل ممكن يكون اتعلّم فشل والملف اتحرك فعلاً.
+    done = [m for m in moves
+            if m.get("ok") or (m.get("src") and m.get("dst") and os.path.exists(m["dst"]))]
     say("عين: ترجيع حركة")
     say("  اللوج: %s" % logfile)
     say("  الحركة الأصلية: %s في %s" % (header.get("log", "؟"), header.get("at", "؟")))
