@@ -696,6 +696,18 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
     prev_error = None
     last_run = None
     ok = False
+    # لو المُدخل اللي المستخدم إدّاه مش موجود، بنجرّب فولدر المستخدم كمثال —
+    # بس بقول ده قبل ما أبدأ، ومش بسمّي النتيجة إنها عن اللي هو طلبه.
+    asked_input = str(run_args[0]) if run_args else None
+    swapped = None
+    if writer == "template" and asked_input and not os.path.exists(asked_input):
+        swapped = (asked_input, os.path.expanduser("~"))
+        run_args = [swapped[1]]
+        if not quiet:
+            say2("  المسار اللي إدّيته مش موجود: %s" % asked_input,
+                 "  the path you gave is not there: %s" % asked_input)
+            say2("  هجرّب فولدر المستخدم كمثال (%s)، والنتيجة هتبقى عنه مش عن اللي إنت طلبته." % swapped[1],
+                 "  I will try your home folder as an example (%s); the numbers will be about that, not about what you asked for." % swapped[1])
     for attempt in range(1, attempts + 1):
         changed = None
         code = None
@@ -706,13 +718,10 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
                 code = write_template(recipe)
                 changed = "أول محاولة: الوصفة زي ما هي"
             elif attempt == 2:
-                if run_args and not os.path.exists(str(run_args[0])):
-                    run_args = [os.path.expanduser("~")]
-                    changed = "غيّرت المدخل: المسار اللي إدّيته مش موجود، جرّبت فولدر المستخدم"
-                else:
-                    code = write_template(recipe)
-                    changed = "غيّرت الطريقة: جرّبت نفس الوصفة بمُدخل مختلف (فولدر المستخدم)"
-                    run_args = [os.path.expanduser("~")]
+                # المحاولة التانية بتغيّر حاجة واحدة في الكود، مش المُدخل:
+                # المُدخل بتاع المستخدم مايتغيّرش في السكوت.
+                code = write_template(recipe, variant="safe")
+                changed = "غيّرت الطريقة: نفس الكود بنسخة أبسط (من غير مشي في الفولدرات الفرعية)"
             else:
                 code = write_template(recipe, variant="safe")
                 changed = "غيّرت حاجة واحدة: بسّطت الكود (من غير مشي في الفولدرات الفرعية)"
@@ -841,6 +850,14 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
     else:
         record["verification"] = None
     record["self_test"] = bool((last_run or {}).get("self_test"))
+    if swapped:
+        # النتيجة عن فولدر تاني: بتتسجّل كده، فمش بتتقري كإجابة عن طلبه.
+        record["input_swapped"] = {"asked": swapped[0], "used": swapped[1]}
+        if not quiet:
+            say2("  ملاحظة: النتيجة اللي فوق عن %s، لأن %s مش موجود. مش إجابة عن اللي إنت طلبته."
+                 % (swapped[1], swapped[0]),
+                 "  note: the result above is about %s, because %s is not there. It is not an answer about what you asked for."
+                 % (swapped[1], swapped[0]))
     record["updated"] = datetime.now().isoformat(timespec="seconds")
     record["took"] = round(time.time() - started, 2)
     record["last"] = None if not last_run else {
