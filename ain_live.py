@@ -1158,7 +1158,7 @@ def cmd_live_setup(args):
                  "  Hugging Face publishes no digest for that model, so I will not download it: size is not verification.")
             return 2
         try:
-            size = ain_brain.head_size(model_url)
+            size = ain_brain.remote_size(model_url)
         except Exception:
             size = 0
         say("  هنزّل الموديل: %s%s" % (model_file, (" — " + human(size)) if size else ""))
