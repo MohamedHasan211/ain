@@ -54,7 +54,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:LOCALAPPDATA 'ain'
           $sha = $env:GITHUB_SHA
-          $names = @(Get-Content (Join-Path $dir 'ain.files') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          # القايمة من الشيك أوت بتاع نفس الكوميت، مش من الفولدر المتسطّب:
+          # ain.files مش من الملفات اللي المثبّت بينزّلها لما الـAPI شغال.
+          $names = @(Get-Content .\ain.files | ForEach-Object { $_.Trim() } | Where-Object { $_ })
           if ($names.Count -lt 8) { throw "the installed manifest looks wrong ($($names.Count) files)" }
           $bad = @()
           foreach ($name in $names) {
