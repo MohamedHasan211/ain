@@ -1,0 +1,11 @@
+{
+  "version": "3.12.8",
+  "note": "بايثون المضمّن في النسخة. الحجم والبصمة من ملف SBOM اللي python.org بتنشره مع نفس الإصدار، مش محسوبين هنا. لو البصمة ما طابقتش، البيلد بيفشل ومفيش حاجة بتتشحن.",
+  "file": "python-3.12.8-embed-amd64.zip",
+  "url": "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip",
+  "bytes": 11094114,
+  "sha256": "8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb",
+  "source": "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip.spdx.json",
+  "license": "PSF-2.0",
+  "why": "التطبيق مش عايز يعتمد على إن محمد مسطّب بايثون. النسخة دي portable: python.exe وجنبها المكتبة القياسية، ومفيش تسطيب ولا ريحستري."
+}
