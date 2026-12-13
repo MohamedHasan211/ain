@@ -472,6 +472,46 @@ def _restore_one(dst, src, size=None):
     return target, target != src
 
 
+def describe_occupant(path, size):
+    """اللي موجود في المسار الأصلي دلوقتي: نفس الحجم اللي اللوج مسجله، ولا حاجة تانية.
+
+    بيرجع (عربي، إنجليزي) أو None لو المسار فاضي. مايقولش إنه «الملف اللي رجع»:
+    الترجيع مش هو اللي حطه هناك، فمش من حقه يدّعي إنه هو نفسه.
+    """
+    if not os.path.lexists(path):
+        return None
+    try:
+        if os.path.isfile(path) and size is not None:
+            now = os.path.getsize(path)
+            if now == size:
+                return ("في ملف هنا بنفس الحجم اللي اللوج مسجله (%s) — عين مش اللي حطته في المرة دي، ومش قادر تأكد إنه هو نفسه." % human(size),
+                        "there is a file here with the size the log recorded (%s) - ain did not put it here in this run and cannot confirm it is the same file." % human(size))
+            return ("في ملف هنا بحجم مختلف عن اللي في اللوج (%s بدل %s) — ده مش الملف اللي كان في اللوج، وسبته زي ما هو." % (human(now), human(size)),
+                    "there is a file here with a different size than the log recorded (%s instead of %s) - that is not the file from the log, and I left it alone." % (human(now), human(size)))
+    except OSError:
+        pass
+    return ("في حاجة هنا، ومش قادر أقول إنها هي اللي كانت في اللوج — عين مش اللي رجّعتها في المرة دي.",
+            "there is something here, and I cannot say it is the one from the log - ain did not put it here in this run.")
+
+
+def say_occupants(entries, limit=5):
+    """لكل حاجة مش لاقيها: يقول المسار الأصلي فيه إيه. entries: (الأصلي، الحجم، مسار اللوج)."""
+    shown = 0
+    for src, size, where in entries:
+        if shown >= limit:
+            break
+        note = describe_occupant(src, size)
+        say2("  %s" % src, "  %s" % src)
+        if note:
+            say2("    " + note[0], "    " + note[1])
+        else:
+            say2("    مش لاقي حاجة هنا، واللوج بيقول إنها كانت في: %s" % where,
+                 "    nothing here, and the log says it was at: %s" % where)
+        shown += 1
+    if len(entries) > shown:
+        say2("  و%d غيرهم." % (len(entries) - shown), "  and %d more." % (len(entries) - shown))
+
+
 def _undo_moves(logfile, header, records, do_it):
     """ترجيع حركة نقل (ترتيب)."""
     moves = [m for m in records if m.get("src") and m.get("dst")]
@@ -484,14 +524,13 @@ def _undo_moves(logfile, header, records, do_it):
     for m in moves:
         (plan if os.path.lexists(m["dst"]) else missing).append(m)
     if not plan:
-        say2("مفيش أي ملف من اللي في اللوج موجود في مكانه الجديد، فمفيش حاجة تترجع.",
-             "none of the files in that log are where the log says they went, so nothing can go back.")
-        for m in missing[:5]:
-            say2("  مش لاقي: %s" % m["dst"], "  not found: %s" % m["dst"])
-        if len(missing) > 5:
-            say2("  و%d غيرهم." % (len(missing) - 5), "  and %d more." % (len(missing) - 5))
-        say2("الملفات دي مش في المكان اللي اللوج بيقوله، فمش هلمسها.",
-             "those files are not where the log says, so I will not touch anything.")
+        say("")
+        say2("مفيش أي ملف من اللي في اللوج موجود في مكانه الجديد، فالمرة دي مفيش حاجة هترجع.",
+             "none of the files in that log are where the log says they went, so this run puts nothing back.")
+        say2("المسار الأصلي دلوقتي فيه إيه:", "what is at each original path now:")
+        say_occupants([(m["src"], m.get("s"), m["dst"]) for m in missing])
+        say2("مش بقول إن اللي في المسار الأصلي هو الملف اللي اتحرك: عين مش اللي حطته هناك، ومش قادرة تأكد إنه هو.",
+             "I am not saying what is at the original path is the file that was moved: ain did not put it there, and cannot confirm it is the same file.")
         return 2
 
     say("")
@@ -546,12 +585,9 @@ def _undo_moves(logfile, header, records, do_it):
         say(MOVE_NOTE)
         return 1
     if missing:
-        say2("فاضل %s من اللوج مكانهم الجديد مش موجود، فمش رجعوا:" % files_word(len(missing)),
-             "%s from that log are not where the log says, so they did not go back:" % en_files(len(missing)))
-        for m in missing[:5]:
-            say2("  مش لاقي: %s" % m["dst"], "  not found: %s" % m["dst"])
-        if len(missing) > 5:
-            say2("  و%d غيرهم." % (len(missing) - 5), "  and %d more." % (len(missing) - 5))
+        say2("فاضل %s من اللوج مكانهم الجديد مش موجود، فمش رجعوا في المرة دي:" % files_word(len(missing)),
+             "%s from that log are not where the log says, so this run did not put them back:" % en_files(len(missing)))
+        say_occupants([(m["src"], m.get("s"), m["dst"]) for m in missing])
         say2("الترجيع مش كامل: اللي رجع هو اللي فوق بس.",
              "this undo is not complete: only what is listed above went back.")
         return 2
@@ -616,14 +652,14 @@ def _undo_delete(logfile, header, records, do_it):
             missing.append(r)
     if not plan:
         say("")
-        say2("مفيش أي حاجة من اللي اتمسحت لسه في سلة المهملات، فمفيش حاجة ترجع من عين.",
-             "none of the deleted items are still in the Recycle Bin, so ain cannot put anything back.")
-        for r in missing[:5]:
-            say2("  مش في السلة: %s" % r["path"], "  not in the bin: %s" % r["path"])
-        if len(missing) > 5:
-            say2("  و%d غيرهم." % (len(missing) - 5), "  and %d more." % (len(missing) - 5))
-        say2("الترجيع هنا محتاج نسخة تانية: باكاب، أو استرجاع من برنامج تاني.",
-             "recovery here needs another copy: a backup, or a restore from another tool.")
+        say2("مفيش أي حاجة من اللي اتمسحت لسه في سلة المهملات، فالمرة دي مفيش حاجة هترجع من عين.",
+             "none of the deleted items are still in the Recycle Bin, so this run puts nothing back.")
+        say2("المسار الأصلي دلوقتي فيه إيه:", "what is at each original path now:")
+        say_occupants([(r["path"], r.get("size"), r["path"]) for r in missing])
+        say2("مش بقول إن اللي في المسار الأصلي هو الملف اللي اتمسح: عين مش اللي رجّعته، ومش قادرة تأكد إنه هو.",
+             "I am not saying what is at the original path is the file that was deleted: ain did not put it there, and cannot confirm it is the same file.")
+        say2("لو مش موجود، الترجيع محتاج نسخة تانية: باكاب، أو استرجاع من برنامج تاني.",
+             "if it is not there, recovery needs another copy: a backup, or a restore from another tool.")
         return 2
 
     say("")
@@ -683,12 +719,9 @@ def _undo_delete(logfile, header, records, do_it):
              % (en_count(len(restored), len(plan)), en_count(len(plan) - len(restored), len(plan))))
         return 1
     if missing:
-        say2("فاضل %s من اللي في اللوج مش في السلة، فمش رجعوا:" % files_word(len(missing)),
-             "%s from that log are not in the bin, so they did not go back:" % en_files(len(missing)))
-        for r in missing[:5]:
-            say2("  مش في السلة: %s" % r["path"], "  not in the bin: %s" % r["path"])
-        if len(missing) > 5:
-            say2("  و%d غيرهم." % (len(missing) - 5), "  and %d more." % (len(missing) - 5))
+        say2("فاضل %s من اللي في اللوج مش في السلة، فمش رجعوا في المرة دي:" % files_word(len(missing)),
+             "%s from that log are not in the bin, so this run did not put them back:" % en_files(len(missing)))
+        say_occupants([(r["path"], r.get("size"), r["path"]) for r in missing])
         say2("الترجيع مش كامل: اللي رجع هو اللي فوق بس.",
              "this undo is not complete: only what is listed above went back.")
         return 2
