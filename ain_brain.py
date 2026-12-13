@@ -1463,6 +1463,15 @@ def _memory_dir():
     return data_dir("memory", MEM_DIR)
 
 
+def _live_running():
+    """عين live شغال دلوقت؟ بنسأل القفل نفسه، مش ملف pid."""
+    try:
+        import ain_live
+        return bool(ain_live.is_running())
+    except Exception:
+        return False
+
+
 def _tree_size(path):
     total = 0
     files = 0
@@ -1516,6 +1525,9 @@ def _move_tree(src, dst):
                 if digest(source) != digest(target):
                     return False, "النسخة مش مطابقة بالبصمة: %s" % target
     say("  اتأكدت من كل ملف (حجم، وبصمة للملفات الصغيرة).")
+    # قبل الشيل: لو عين شغال على الفولدر ده، مفيش حاجة تتشال تحت إيده.
+    if _live_running():
+        return False, "عين شغال دلوقت (ain live)، ومش هشيل القديم وهو بيكتب فيه"
     removed = 0
     for root, dirs, names in os.walk(src, topdown=False):
         for name in names:
@@ -1581,6 +1593,12 @@ def cmd_config(args):
         if os.path.abspath(current) == target:
             say("هو هو المكان الحالي: %s" % target)
             return 0
+        if key == "memory" and _live_running():
+            # العملية الشغالة مسكت المسار وقت ما بدأت، فلو نقلنا الذاكرة وهي
+            # شغالة، هتفضل تكتب في القديم وهو بيتمسح. نقف هنا.
+            say("عين شغال دلوقت (ain live). اقفله الأول، وبعدين انقل الذاكرة.")
+            say("القديم زي ما هو. مفيش حاجة اتغيرت.")
+            return 2
         ok, message = _move_tree(current, target)
         if not ok:
             say("وقف النقل: %s" % message)
