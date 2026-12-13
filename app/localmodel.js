@@ -115,6 +115,14 @@ function fetchStream(url, onRes, hops, headers) {
   });
 }
 
+/* اسم ملف المشغّل في مكان واحد: الكود بيبص عليه، والاختبار بيكتب الملف
+   بنفس الاسم. لما كان الاسم مكتوب مرتين، الاختبار على ويندوز كان بيكتب
+   llama-server والكود بيدوّر على llama-server.exe، فبقى «مفيش مشغّل» بدل
+   «مفيش موديل» — وده اللي وقّع البيلد. */
+function runnerName(platform) {
+  return 'llama-server' + ((platform || process.platform) === 'win32' ? '.exe' : '');
+}
+
 function createLocalModel(opts) {
   opts = opts || {};
   const dir = opts.dir || __dirname;
@@ -135,7 +143,7 @@ function createLocalModel(opts) {
   function fileName(m) { return (m && (m.fileName || (m.url || '').split('/').pop())) || 'model.gguf'; }
   function modelPathFor(m) { return path.join(modelDir(), fileName(m)); }
 
-  const binName = 'llama-server' + (process.platform === 'win32' ? '.exe' : '');
+  const binName = runnerName();
   function binPath() { return path.join(dir, binName); }
   function binInstalled() { return fs.existsSync(binPath()); }
 
@@ -464,7 +472,7 @@ function createLocalModel(opts) {
 
   return {
     status: status, plan: plan, fit: fit, activeModel: activeModel, listGguf: listGguf,
-    setChosen: setChosen, getChosen: getChosen, chosenPath: chosenPath, modelDir: modelDir,
+    runnerName: runnerName, setChosen: setChosen, getChosen: getChosen, chosenPath: chosenPath, modelDir: modelDir,
     start: ensureStarted, stop: stop, complete: complete,
     downloadRunner: downloadRunner, downloadModel: downloadModel,
     binInstalled: binInstalled, binPath: binPath, env: env, limits: limits, meta: meta
@@ -478,5 +486,6 @@ module.exports = {
   filled: filled,
   readManifest: readManifest,
   sha256File: sha256File,
-  freeBytes: freeBytes
+  freeBytes: freeBytes,
+  runnerName: runnerName
 };
