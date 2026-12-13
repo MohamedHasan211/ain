@@ -26,7 +26,14 @@ What this cannot see, stated plainly so nobody reads it as full coverage:
 - whether a rule is CORRECT. A rule that fires and produces bad English passes
   this gate. It proves nothing is silently uncovered, not that the English is
   right;
-- Rust (walker/src/main.rs) and any non-Python file.
+- Rust (walker/src/main.rs) and any non-Python file;
+- a string that does two jobs - a folder name on disk and a label on screen. That
+  one is checked, not ignored: see dual_use(). It follows the value through four
+  hops of locals, list appends and functions that return Arabic, and it reports at
+  the granularity of the table or function the value came from, so it can name a
+  table that holds both a path part and a label even when only one of its values is
+  the offender. Read the finding, do not trust it blind; a chain longer than four
+  hops is not seen.
 
 One limit of the tests that run this, said here so nobody assumes otherwise: the
 wrapper in the suite cannot catch this file importing the wrong ain_msg_en,
@@ -85,6 +92,9 @@ TABLES = ["ain_msg_en.py", "ain_help_en.py"]
 PAIRED_CALLS = ("t", "say2", "_pick")
 
 
+DUAL_USE_OK = {}
+
+
 def load_allowlist():
     """(exact entries by (file, text), scope entries by (file, scope))."""
     exact, scopes = {}, {}
@@ -98,6 +108,8 @@ def load_allowlist():
         exact[(item["file"], item.get("line"), item["text"])] = item.get("why") or ""
     for item in raw.get("scopes", []):
         scopes[(item["file"], item["scope"])] = (item.get("count", -1), item.get("why") or "")
+        if item.get("dual_use_ok"):
+            DUAL_USE_OK[(item["file"], item["scope"])] = item["dual_use_ok"]
     return exact, scopes
 
 
@@ -275,6 +287,248 @@ def scan_file(path):
     return found
 
 
+
+# A string that is both a folder name on disk and a label on screen is a defect, not
+# data: an English rule cannot fix it (the folder really is named in Arabic) and an
+# allowlist entry hides it. This finds that shape.
+PATH_FUNCS = ("join", "makedirs", "mkdir", "exists", "isdir", "open", "copy", "copy2",
+              "move", "rename", "rmtree", "listdir", "walk", "abspath", "normpath",
+              "splitext", "basename", "dirname", "getsize", "Path")
+PRINT_FUNCS = ("say", "print", "say2", "t", "_say")
+
+
+def _call_name(node):
+    fn = getattr(node, "func", None)
+    return getattr(fn, "id", None) or getattr(fn, "attr", None) or ""
+
+
+def _arabic_holders(tree):
+    """{name: [literals]} for a name that holds Arabic: a table, or one string."""
+    out = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        if not names:
+            continue
+        literals = [n.value for n in ast.walk(node.value)
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                    and ARABIC.search(n.value)]
+        if literals:
+            for name in names:
+                out.setdefault(name, []).extend(literals)
+    return out
+
+
+def _returns_arabic(tree, holders):
+    """{function: [literals]} for a function that hands back an Arabic string."""
+    out = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        found = []
+        for sub in ast.walk(node):
+            if not isinstance(sub, ast.Return) or sub.value is None:
+                continue
+            for inner in ast.walk(sub.value):
+                if isinstance(inner, ast.Constant) and isinstance(inner.value, str) \
+                        and ARABIC.search(inner.value):
+                    found.append(inner.value)
+                if isinstance(inner, ast.Name) and inner.id in holders:
+                    found.extend(holders[inner.id])
+                if isinstance(inner, ast.Subscript):
+                    base = inner.value
+                    name = getattr(base, "id", None) or getattr(base, "attr", None)
+                    if name in holders:
+                        found.extend(holders[name])
+                if isinstance(inner, ast.Call) and _call_name(inner) in holders:
+                    found.extend(holders[_call_name(inner)])
+        if found:
+            out[node.name] = found
+    return out
+
+
+def _source_of(node, holders, returning):
+    """Which Arabic holder this expression came from, or None."""
+    for inner in ast.walk(node):
+        if isinstance(inner, ast.Call) and _call_name(inner) in returning:
+            return _call_name(inner)
+        if isinstance(inner, ast.Subscript):
+            base = inner.value
+            name = getattr(base, "id", None) or getattr(base, "attr", None)
+            if name in holders:
+                return name
+        if isinstance(inner, ast.Name) and inner.id in holders:
+            return inner.id
+    return None
+
+
+def _local_taint(node, holders, returning):
+    """{local name: holder} for names inside this function that carry Arabic.
+
+    Runs to a fixpoint, up to four passes, because the real shape is a chain: the
+    label comes back from type_of(), goes into a list through add = out.append,
+    the list is joined into text, and text is printed. Four hops covers the chains
+    in this code; a longer one is not seen, and that limit is stated in the report
+    rather than papered over.
+    """
+    taint = {}
+    aliases = {}
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Attribute) \
+                and sub.value.attr in ("append", "add") \
+                and isinstance(sub.value.value, ast.Name):
+            for target in sub.targets:
+                if isinstance(target, ast.Name):
+                    aliases[target.id] = sub.value.value.id
+
+    def take(target, source):
+        if isinstance(target, ast.Name):
+            if target.id not in taint:
+                taint[target.id] = source
+                return True
+        elif isinstance(target, ast.Tuple):
+            changed = False
+            for element in target.elts:
+                if isinstance(element, ast.Name) and element.id not in taint:
+                    taint[element.id] = source
+                    changed = True
+            return changed
+        return False
+
+    def source_in(value):
+        if isinstance(value, ast.Call):
+            if _call_name(value) in returning:
+                return _call_name(value)
+            for arg in value.args:
+                found = _holders_in([arg], holders, returning, taint)
+                if found:
+                    return sorted(found)[0]
+        if isinstance(value, ast.Subscript):
+            base = value.value
+            name = getattr(base, "id", None) or getattr(base, "attr", None)
+            if name in holders:
+                return name
+            if name in taint:
+                return taint[name]
+        found = _holders_in([value], holders, returning, taint)
+        if found:
+            return sorted(found)[0]
+        return None
+
+    for _pass in range(4):
+        changed = False
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.For):
+                source = _source_of(sub.iter, holders, returning)
+                if source and take(sub.target, source):
+                    changed = True
+            if isinstance(sub, ast.Expr) and isinstance(sub.value, ast.Call):
+                call = sub.value
+                receiver = None
+                if isinstance(call.func, ast.Name) and call.func.id in aliases:
+                    receiver = aliases[call.func.id]
+                elif isinstance(call.func, ast.Attribute) \
+                        and call.func.attr in ("append", "add", "extend"):
+                    receiver = getattr(call.func.value, "id", None)
+                if receiver:
+                    for arg in call.args:
+                        found = _holders_in([arg], holders, returning, taint)
+                        if found and receiver not in taint:
+                            taint[receiver] = sorted(found)[0]
+                            changed = True
+            if isinstance(sub, ast.Assign):
+                source = source_in(sub.value)
+                if source:
+                    for target in sub.targets:
+                        if take(target, source):
+                            changed = True
+        if not changed:
+            break
+    return taint
+
+
+def _holders_in(args, holders, returning, taint):
+    """The Arabic holders these arguments touch, following locals one step."""
+    names = set()
+    for arg in args:
+        for inner in ast.walk(arg):
+            if isinstance(inner, ast.Name):
+                if inner.id in holders or inner.id in returning:
+                    names.add(inner.id)
+                if inner.id in taint:
+                    names.add(taint[inner.id])
+            if isinstance(inner, ast.Subscript):
+                base = inner.value
+                name = getattr(base, "id", None) or getattr(base, "attr", None)
+                if name in holders:
+                    names.add(name)
+                if name in taint:
+                    names.add(taint[name])
+            if isinstance(inner, ast.Call):
+                name = _call_name(inner)
+                if name in returning:
+                    names.add(name)
+    return names
+
+
+def _wrappers(tree):
+    """Names of functions defined here that print, and ones that build a path.
+
+    say() is often reached through a local closure (add(...) in the organize report),
+    and a path through a helper. Without this the two ends of the same string never
+    meet in the analysis.
+    """
+    printers, pathy = set(), set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                name = _call_name(sub)
+                if name in PRINT_FUNCS:
+                    printers.add(node.name)
+                if name in PATH_FUNCS:
+                    pathy.add(node.name)
+    return printers, pathy
+
+
+def dual_use(tree):
+    """[(holder, [literals], path line, print line)] for one string doing two jobs."""
+    holders = _arabic_holders(tree)
+    returning = _returns_arabic(tree, holders)
+    printers, pathy = _wrappers(tree)
+    path_sinks = set(PATH_FUNCS) | pathy
+    print_sinks = set(PRINT_FUNCS) | printers
+    as_path, as_print = {}, {}
+    scopes = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scopes.append((node, _local_taint(node, holders, returning)))
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        name = _call_name(call)
+        if name not in path_sinks and name not in print_sinks:
+            continue
+        taint = {}
+        for scope, scope_taint in scopes:
+            last = getattr(scope, "end_lineno", None) or scope.lineno
+            if scope.lineno <= call.lineno <= last:
+                taint = scope_taint
+                break
+        for holder in _holders_in(call.args, holders, returning, taint):
+            if name in path_sinks:
+                as_path.setdefault(holder, call.lineno)
+            if name in print_sinks:
+                as_print.setdefault(holder, call.lineno)
+    out = []
+    for holder in sorted(set(as_path) & set(as_print)):
+        values = holders.get(holder) or returning.get(holder) or []
+        out.append((holder, values, as_path[holder], as_print[holder]))
+    return out
+
+
 def self_check():
     """Problems that make this gate meaningless. Empty means it can be trusted.
 
@@ -308,6 +562,7 @@ def self_check():
         if not getattr(ain_help_en, "HELP_EN", None):
             problems.append("ain_help_en.HELP_EN is empty: no help line can match anything")
     scanned = 0
+    DUAL_USE[:] = []
     for name in SOURCES:
         path = os.path.join(ROOT, name)
         if not os.path.isfile(path):
@@ -337,15 +592,23 @@ def scope_problems(declared):
     return problems
 
 
+DUAL_USE = []
+
+
 def coverage():
     """(totals, per_file, gaps) over every user-facing module."""
     totals = {"translated": 0, "paired": 0, "allowed": 0, "unaccounted": 0}
     gaps = []
     per_file = []
+    DUAL_USE[:] = []
     for name in SOURCES:
         path = os.path.join(ROOT, name)
         if not os.path.isfile(path):
             continue
+        with io.open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for holder, values, path_line, print_line in dual_use(tree):
+            DUAL_USE.append((name, holder, values, path_line, print_line))
         found = scan_file(path)
         for scope, hits in (found.get("scope_hits") or {}).items():
             SCOPE_SEEN[(name, scope)] = hits
@@ -382,6 +645,24 @@ def main(argv):
                               totals["allowed"], totals["unaccounted"]))
     print("not scanned, by name: %s (the translation tables themselves)"
           % ", ".join(TABLES))
+    if DUAL_USE:
+        marked = {holder for (fname, holder) in DUAL_USE_OK}
+        print("")
+        print("one Arabic string doing two jobs - a folder name on disk and a label on "
+              "screen (%d):" % len(DUAL_USE))
+        for fname, holder, values, path_line, print_line in DUAL_USE:
+            tag = " (marked deliberate)" if holder in marked else ""
+            print("  %s: %s reaches a path at line %d and the screen at line %d%s"
+                  % (fname, holder, path_line, print_line, tag))
+            for value in values[:6]:
+                print("      %s" % value.replace("\n", " ")[:100])
+            if len(values) > 6:
+                print("      ... and %d more" % (len(values) - 6))
+        print("  the fix is to split the string: a code for the folder and a label for "
+              "the screen. An allowlist entry hides this, it does not fix it.")
+    if "--dual-use" in argv:
+        unmarked = [f for f in DUAL_USE if f[0] not in DUAL_USE_OK]
+        return 1 if unmarked else 0
     if "--scopes" in argv:
         print("")
         print("unaccounted per scope (file, scope, count):")
@@ -394,7 +675,7 @@ def main(argv):
         print("%-16s %10s %7s %7s %11s" % ("file", "translated", "paired", "data", "unaccounted"))
         for name, a, b, c, d in per_file:
             print("%-16s %10d %7d %7d %11d" % (name, a, b, c, d))
-    if not gaps:
+    if not gaps and not DUAL_USE:
         print("every arabic literal in the user-facing source is accounted for")
         return 0
     print("")
