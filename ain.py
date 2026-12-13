@@ -930,6 +930,20 @@ def build_parser():
     return p
 
 
+def commit_suffix():
+    """الكوميت اللي اتسطّبت منه النسخة، لو المثبّت كتبه. عشان نعرف بنتكلم عن إيه بالظبط."""
+    try:
+        path = os.path.join(HOME, "ain.commit")
+        if os.path.isfile(path):
+            with open(path, encoding="ascii", errors="replace") as fh:
+                sha = fh.read().strip()
+            if sha:
+                return " (commit %s)" % sha[:12]
+    except Exception:
+        pass
+    return ""
+
+
 def int_safe(value, default):
     """إعدادات الملف ممكن تكون اتعدّلت بإيد: قيمة غلط مايوقفش الأداة."""
     try:
@@ -952,7 +966,7 @@ def main(argv=None):
                 os.environ["AIN_BIDI"] = "0"
         return cmd_doctor(None)
     if argv and argv[0] in ("--version", "-v"):
-        say("ain %s" % VERSION)
+        say("ain %s%s" % (VERSION, commit_suffix()))
         return 0
     import ain_io
     argv, forced_lang, want_save = ain_io.extract_flags(argv)
