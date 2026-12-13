@@ -311,8 +311,12 @@ def cmd_resolve(args):
 
         step = "report"
         produced = None
+        # F83: كان بياخد أحدث ملف بيبدأ بالاسم، حتى لو من تشغيل قديم.
+        # دلوقتي لازم يكون اتكتب بعد ما الرندر بدأ، وإلا يبقى مش من الشغلة دي.
         try:
-            names = [n for n in os.listdir(out_dir) if n.startswith(base)]
+            cutoff = started - 2
+            names = [n for n in os.listdir(out_dir) if n.startswith(base)
+                     and os.path.getmtime(os.path.join(out_dir, n)) >= cutoff]
             if names:
                 names.sort(key=lambda n: os.path.getmtime(os.path.join(out_dir, n)))
                 produced = os.path.join(out_dir, names[-1])
