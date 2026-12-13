@@ -26,7 +26,15 @@ function Say-Pair {
 # المسار ده مختلف عن مسار main، فالـ CDN مش بيخدّم نسخة قديمة منه — وده اللي
 # بيخلّي إعادة التثبيت تجيب آخر حاجة اتدفعت، مش نسخة مخزّنة من ٥ دقايق.
 $stamp = ''
-if ($Commit) { $stamp = $Commit }   # مثبّت على كوميت بعينه (الاختبارات بتستخدم ده)
+if ($Commit) {
+    # مثبّت على كوميت بعينه (الاختبارات بتستخدم ده). بنتأكد إنه شكل كوميت قبل ما نستخدمه،
+    # وإلا الرابط بيبقى أي نص وبننزّل 404 من غير ما نعرف ليه.
+    if ($Commit -notmatch '^[0-9a-fA-F]{7,40}$') {
+        Say-Pair "The commit to install is not a commit id: $Commit" "الكوميت اللي عايز تسطّبه مش رقم كوميت: $Commit" Red
+        exit 2
+    }
+    $stamp = $Commit
+}
 try {
     if ($Commit) { throw 'pinned' }
     $head = Invoke-RestMethod -Uri 'https://api.github.com/repos/MohamedHasan211/ain/commits/main' `
@@ -37,7 +45,7 @@ try {
 if ($stamp) {
     $refName = $stamp
     $base = "https://raw.githubusercontent.com/MohamedHasan211/ain/$stamp"
-    $stampLabel = $stamp.Substring(0, 12)
+    $stampLabel = if ($stamp.Length -ge 12) { $stamp.Substring(0, 12) } else { $stamp }
 } else {
     $refName = 'main'
     $base = 'https://raw.githubusercontent.com/MohamedHasan211/ain/main'
