@@ -382,12 +382,28 @@ class UiaReader:
 
 
 # ------------------------------------------------------------------ audio
+WHISPER_NAMES = ("whisper-cli.exe", "main.exe", "whisper-cli", "main")
+
+
 def whisper_binary():
+    """المشغّل اللي بيتشغّل فعلًا: فولدر runner الأول، وبعده الملفات القديمة.
+
+    قبل كده كان بيمشي على الفولدر من فوق وبياخد أول حاجة يلاقيها، فجهاز اتسطب
+    على النظام القديم (المشغّل في وش الفولدر) كان بيفضل يشغّل القديم، والجديد
+    اللي في runner/ مايتستخدمش.
+    """
     import ain_brain
     root = os.path.join(ain_brain.brain_dir(), "whisper")
-    for base, _dirs, files in os.walk(root):
+    runner_root = os.path.join(root, "runner")
+    for base, _dirs, files in os.walk(runner_root):
         for name in files:
-            if name in ("whisper-cli.exe", "main.exe", "whisper-cli", "main"):
+            if name in WHISPER_NAMES:
+                return os.path.join(base, name)
+    for base, dirs, files in os.walk(root):
+        # runner/ اتشال فوق خلاص، مش بنرجعله
+        dirs[:] = [d for d in dirs if os.path.join(base, d) != runner_root]
+        for name in files:
+            if name in WHISPER_NAMES:
                 return os.path.join(base, name)
     return None
 
@@ -895,9 +911,14 @@ def install_whisper_archive(archive_path, target):
     runner_root = os.path.join(target, "runner")
     staging = runner_root + ".new"
     backup = runner_root + ".old"
-    for junk in (staging, backup):
-        if os.path.isdir(junk):
-            shutil.rmtree(junk, ignore_errors=True)
+    if os.path.isdir(staging):
+        shutil.rmtree(staging, ignore_errors=True)
+    # نسخة متشالة جانبًا ومفيش مشغّل: دي الوحيدة، بترجع مش تتمسح.
+    recovered = False
+    if not os.path.isdir(runner_root) and os.path.isdir(backup):
+        os.replace(backup, runner_root)
+        recovered = True
+    stage = "فك الضغط"
     try:
         ain_brain.extract_archive(archive_path, staging)
         found = None
@@ -910,8 +931,10 @@ def install_whisper_archive(archive_path, target):
                 break
         if not found:
             shutil.rmtree(staging, ignore_errors=True)
-            return None, "مفيش مشغّل whisper جوه الأرشيف، واللي كان موجود فضل زي ما هو."
+            prefix = "رجّعت مشغّل قديم كان متشال جانبًا. " if recovered else ""
+            return None, prefix + "مفيش مشغّل whisper جوه الأرشيف، واللي كان موجود فضل زي ما هو.", ""
         rel = os.path.relpath(found, staging)
+        stage = "التبديل"
         had_old = os.path.isdir(runner_root)
         if had_old:
             os.replace(runner_root, backup)
@@ -924,8 +947,26 @@ def install_whisper_archive(archive_path, target):
         shutil.rmtree(backup, ignore_errors=True)
     except Exception as exc:
         shutil.rmtree(staging, ignore_errors=True)
-        return None, "فك الضغط فشل: %s — واللي كان موجود فضل زي ما هو." % exc
-    return os.path.join(runner_root, rel), ""
+        prefix = "رجّعت مشغّل قديم كان متشال جانبًا. " if recovered else ""
+        return None, prefix + "فشل %s: %s — واللي كان موجود فضل زي ما هو." % (stage, exc), ""
+    # القاعدة: اللي بيتشغّل هو اللي في runner/. الملفات القديمة اللي كانت في وش
+    # الفولدر بتتشال بعد ما المشغّل الجديد اتسطّب، وبنقول إن ده حصل.
+    legacy = []
+    for name in WHISPER_NAMES:
+        old_flat = os.path.join(target, name)
+        if os.path.isfile(old_flat):
+            try:
+                os.remove(old_flat)
+                legacy.append(name)
+            except OSError:
+                pass
+    notes = []
+    if recovered:
+        notes.append("رجّعت مشغّل قديم كان متشال جانبًا.")
+    if legacy:
+        notes.append("شلت المشغّل القديم اللي كان في وش الفولدر (%s): اللي بيتشغّل هو اللي في runner/."
+                     % "، ".join(legacy))
+    return os.path.join(runner_root, rel), "", " ".join(notes)
 
 
 def whisper_dir():
@@ -987,11 +1028,13 @@ def cmd_live_setup(args):
         except Exception as exc:
             say("  التنزيل فشل: %s" % exc)
             return 2
-        binary, problem = install_whisper_archive(archive, target)
+        binary, problem, note = install_whisper_archive(archive, target)
         try:
             os.remove(archive)
         except OSError:
             pass
+        if note:
+            say2("  %s" % note, "  %s" % note)
         if not binary:
             say2("  %s" % problem, "  %s" % problem)
             return 2
@@ -1009,10 +1052,10 @@ def cmd_live_setup(args):
             else:
                 say2("  الموديل الموجود بصمته مش مطابقة للمنشورة، فهنزّله من جديد.",
                      "  The model on disk does not match the published digest, so it will be downloaded again.")
-                try:
-                    os.remove(model_path_target)
-                except OSError:
-                    pass
+                # مش بنمسح الموجود قبل ما الجديد يتنزّل ويتأكد: التنزيل بيكتب
+                # ملف .part وبيبدّل في الآخر، فلو فشل القديم بيفضل مكانه.
+                say2("  الملف القديم بيفضل مكانه لحد ما الجديد يتأكد.",
+                     "  The old file stays where it is until the new one is verified.")
         else:
             say2("  الموديل موجود (%s)، ومفيش بصمة منشورة أتأكد منها: مش بقول إنه سليم."
                  % human(os.path.getsize(model_path_target)),
