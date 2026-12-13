@@ -113,6 +113,75 @@ def clip_text(text, limit):
     return text[:limit], True
 
 
+# ------------------------------------------------------------------ stored codes
+# اللي بيتكتب في الملفات (لوجات، حالة، محاولات) ما يتكتبش كجملة عربية: بيتكتب كود
+# ثابت زي "system_folder"، والعرض هو اللي بيترجمه. السبب: الجملة اللي في الملف
+# بتتكتب بلغة واحدة وبعد كده تتعرض غلط في اللغة التانية، والملفات دي بتعيش.
+#
+# الجدول ده للكلام المغلق بس - سبب، حالة، نوع، طريقة - اللي ليه قايمة قيم معروفة.
+# كلام محمد نفسه (اسم هدف، مسار، سؤال، نص) ما يدخلش هنا أبدًا: بيتعرض زي ما هو.
+#
+# STORED_TEXT: الكود -> (العربي اللي بيتعرض، الإنجليزي اللي بيتعرض)
+STORED_TEXT = {
+    # حالة هدف
+    "open": ("مفتوح", "open"),
+    "done": ("خلص", "done"),
+    "stopped": ("موقوف", "stopped"),
+    # أسباب ain do delete / undo
+    "not_found": ("مش موجود", "not found"),
+    "system_folder": ("فولدر نظام", "a system folder"),
+    "program_folder": ("فولدر البرنامج", "the program's own folder"),
+    "whole_drive": ("درايف كامل", "a whole drive"),
+    "ain_data_folder": ("فولدر بيانات عين", "ain's data folder"),
+    # كتابة في نافذة (F57)
+    "no_focus": ("النافذة اللي في المقدمة مش هي اللي اتسجلت", "the window in front was not the one logged"),
+    "focus_changed": ("التركيز اتحرك في نص الكتابة", "the focus moved mid-typing"),
+    "uia_failed_keyboard_failed": ("UI Automation فشل، والكيبورد فشل", "UI Automation failed and so did the keyboard"),
+    "sent_by_keyboard": ("اتبعت بالكيبورد، ومش متأكد إنه دخل", "sent by keyboard, not verified"),
+    # ain mem crawl.log
+    "time": ("خلص الوقت", "out of time"),
+    "refused": ("الموقع رفض", "the site refused"),
+}
+
+# STORED_LEGACY: القيمة العربية القديمة اللي ممكن تكون متخزنة في ملف -> الكود.
+# ملفات موجودة بالفعل ما بتتعدلش؛ بنقراها ونعرضها صح.
+STORED_LEGACY = {
+    "مش موجود": "not_found",
+    "فولدر نظام": "system_folder",
+    "فولدر البرنامج": "program_folder",
+    "درايف كامل": "whole_drive",
+    "فولدر بيانات عين": "ain_data_folder",
+    "مفتوح": "open",
+    "خلص": "done",
+    "موقوف": "stopped",
+}
+
+# قيم فيها رقم جوه الجملة: بنطابق أول الكلام، والرقم بيفضل زي ما هو في العرض.
+STORED_LEGACY_PREFIX = (
+    ("focus_changed after ", "focus_changed"),
+)
+
+
+def stored_text(value, lang=None):
+    """بيعرض قيمة متخزنة: كود جديد، أو قيمة عربية قديمة، أو أي حاجة تانية زي ما هي.
+
+    القيمة اللي مش في الجدول بتتعرض زي ما هي - ما بتتحولش لكلمة عامة ولا لنص فاضي.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    if value in STORED_TEXT:
+        ar, en = STORED_TEXT[value]
+        return en if (lang or _OUT.get("lang")) == "en" else ar
+    code = STORED_LEGACY.get(value)
+    if code:
+        return stored_text(code, lang)
+    for prefix, code in STORED_LEGACY_PREFIX:
+        if value.startswith(prefix):
+            rest = value[len(prefix):]
+            return stored_text(code, lang) + (" " + rest if rest else "")
+    return value
+
+
 def files_word(n):
     if n == 1:
         return "ملف واحد"
