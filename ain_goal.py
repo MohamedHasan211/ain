@@ -45,7 +45,7 @@ LOG_PATH = os.path.join(GOAL_DIR, "log.jsonl")
 MAX_STEPS = 5
 MAX_SECONDS = 600
 
-NOTE_GOAL = ("عين بيمشي لوحده على أهدافك بالترتيب. "
+NOTE_GOAL = ("عين بيمشي على أهدافك بالترتيب لما اللوب يشتغل. "
              "ما بيمسحش، وما بينقلش حاجة بره فولدر سميته، وما بيلمس أي حساب، وما بيصرفش فلوس. "
              "توقفه بـ: ain goal stop")
 
@@ -457,6 +457,25 @@ def cmd_goal_add(args):
     return 0
 
 
+def loop_run_in_progress():
+    """معرّف الجولة اللي شغالة دلوقت، أو None.
+
+    run_start من غير run_end بعده = فيه جولة شغالة. ده اللي بيخلي "شغال" في
+    ain goal list كلمة حقيقية مش تمنّي.
+    """
+    current = None
+    try:
+        for row in read_log():
+            kind = row.get("kind")
+            if kind == "run_start":
+                current = row.get("run")
+            elif kind == "run_end" and row.get("run") == current:
+                current = None
+    except Exception:
+        return None
+    return current
+
+
 def cmd_goal_list(args):
     data = load_all()
     goals = sorted_goals(data)
@@ -466,7 +485,16 @@ def cmd_goal_list(args):
         say("  مفيش أهداف. زوّد واحد: ain goal add \"اتعلم وطوّر نفسك\"")
         say(NOTE_GOAL)
         return 0
-    say("  اللوب: %s" % ("متوقف" if data.get("paused") else "شغال"))
+    # MED-4: "شغال" كانت بتقول إنه بيمشي، ومفيش حاجة بتمشيه: مفيش مجدول بينادي
+    # ain goal run. السطر دلوقت بيقول الحقيقة: شغال بس لو فيه جولة مفتوحة في
+    # اللوج، ومتوقف لو اتقفل، وغير كده بيقول إنه ما بيمشيش لوحده ويسمّي الأمر.
+    open_run = loop_run_in_progress()
+    if data.get("paused"):
+        say("  اللوب: متوقف (ترجّعه: ain goal start)")
+    elif open_run:
+        say("  اللوب: شغال دلوقت (جولة %s)" % open_run)
+    else:
+        say("  اللوب: مش شغال. مفيش حاجة بتمشيه لوحده: ain goal run هو اللي بيمشيه.")
     for goal in goals:
         state_word = {"open": "مفتوح", "done": "خلص", "stopped": "موقوف"}.get(goal.get("status"), goal.get("status"))
         say("")
@@ -488,7 +516,10 @@ def cmd_goal_list(args):
     else:
         say("  آخر ساعة: مفيش أي خطوة")
     say("")
-    say("  تشيل هدف: ain goal remove 2   |   توقف اللوب: ain goal stop   |   ترجّعه: ain goal start")
+    # MED-3: الرقم في السطر ده كان ثابت 2، والأداة نفسها بتطبع أمر بيفشل لما
+    # يكون فيه هدف واحد. بنستخدم أول هدف موجود بدل رقم مخترع.
+    say("  تشيل هدف: ain goal remove %d   |   توقف اللوب: ain goal stop   |   ترجّعه: ain goal start"
+        % goals[0]["id"])
     say(NOTE_GOAL)
     return 0
 
