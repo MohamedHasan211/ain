@@ -35,6 +35,53 @@ class StepFailed(Exception):
         self.reason = reason
 
 
+# ------------------------------------------------------------------ ملفات الرندر
+def output_snapshot(folder, base):
+    """ملفات المخرجات اللي موجودة قبل الرندر: الاسم → (الحجم، وقت التعديل)."""
+    out = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for name in names:
+        if not name.startswith(base):
+            continue
+        try:
+            st = os.stat(os.path.join(folder, name))
+        except OSError:
+            continue
+        out[name] = (st.st_size, st.st_mtime)
+    return out
+
+
+def produced_file(folder, base, before):
+    """الملف اللي الرندر ده كتبه: جديد، أو اتغير حجمه أو وقته بعد الصورة اللي قبل الرندر.
+
+    F83: الاختيار كان «أحدث ملف بيبدأ بالاسم»، فكان ممكن يقول على رندر قديم إنه
+    ناتج الشغلة دي، ويطلع الحجم والمدة بتوعه. دلوقتي لازم يكون اتغير عن اللي
+    كان موجود قبل ما الرندر يبدأ.
+    """
+    newest = None
+    newest_at = None
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith(base):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if before.get(name) == (st.st_size, st.st_mtime):
+            continue
+        if newest_at is None or st.st_mtime > newest_at:
+            newest, newest_at = path, st.st_mtime
+    return newest
+
+
 # ------------------------------------------------------------------ عملية Resolve
 def resolve_running():
     """(شغال؟, السطر اللي رجع من ويندوز)"""
@@ -272,6 +319,7 @@ def cmd_resolve(args):
         except Exception:
             fmt_ok = False
         os.makedirs(out_dir, exist_ok=True)
+        before_render = output_snapshot(out_dir, base)
         settings = {"TargetDir": out_dir, "CustomName": base,
                     "SelectAllFrames": True, "ExportVideo": True, "ExportAudio": True}
         set_ok = None
@@ -310,18 +358,8 @@ def cmd_resolve(args):
                                        % (job_state, status.get("Error") or ""))
 
         step = "report"
-        produced = None
-        # F83: كان بياخد أحدث ملف بيبدأ بالاسم، حتى لو من تشغيل قديم.
-        # دلوقتي لازم يكون اتكتب بعد ما الرندر بدأ، وإلا يبقى مش من الشغلة دي.
-        try:
-            cutoff = started - 2
-            names = [n for n in os.listdir(out_dir) if n.startswith(base)
-                     and os.path.getmtime(os.path.join(out_dir, n)) >= cutoff]
-            if names:
-                names.sort(key=lambda n: os.path.getmtime(os.path.join(out_dir, n)))
-                produced = os.path.join(out_dir, names[-1])
-        except Exception:
-            produced = None
+        # F83: لازم الملف يكون الرندر ده اللي كتبه، مش ملف من تشغيل قديم.
+        produced = produced_file(out_dir, base, before_render)
         if not produced or not os.path.isfile(produced):
             raise StepFailed("report", "الرندر خلص بس مفيش ملف في %s يبدأ بـ «%s»" % (out_dir, base))
         out_size = os.path.getsize(produced)
