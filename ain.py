@@ -642,6 +642,7 @@ def cmd_dup(args):
     skipped_hash = []
     new_cache = dict(cache)
     hashed_now = 0
+    cloud_skipped = 0
     started = time.time()
     by_hash = {}
     last_report = started
@@ -653,6 +654,15 @@ def cmd_dup(args):
             progress("  ... بيبصم %d من %d" % (done, total_candidates),
                      "  ... hashing %d of %d" % (done, total_candidates))
         info = files[path]
+        # F89: نفس حكاية الفهرس. الفهرس القديم ممكن يكون فيه ملفات على السحابة،
+        # وحتى من غيره: الحارس هنا مش معتمد على إن الفهرس اتعاد بناؤه.
+        try:
+            st_now = os.stat(path)
+        except OSError:
+            st_now = None
+        if st_now is not None and is_cloud_placeholder(st_now):
+            cloud_skipped += 1
+            continue
         cached = cache.get(path)
         digest = None
         if cached and cached[0] == info["s"] and cached[1] == info["m"]:
@@ -694,6 +704,11 @@ def cmd_dup(args):
         if len(groups) > args.limit:
             say("")
             say("  و%s غيرهم (استخدم --limit)." % groups_word(len(groups) - args.limit))
+    if cloud_skipped:
+        say(_pick("  وسيبت %s على السحابة زي ما هو: مش موجود على القرص، وقرايته بتنزّله."
+                  % files_word(cloud_skipped),
+                  "  Left %d cloud file%s alone: not on this disk, and reading one would download it."
+                  % (cloud_skipped, "" if cloud_skipped == 1 else "s")))
     if skipped_hash:
         say("")
         say("%s مقدرتش أبصمهم (صلاحيات):" % files_word(len(skipped_hash)))
