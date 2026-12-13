@@ -150,7 +150,8 @@ function createLocalModel(opts) {
   function activeModel() {
     if (chosen && chosen.fileName) {
       const known = (meta.models || {})[chosen.id] || {};
-      const rec = { id: chosen.id || 'chosen', label: chosen.label || chosen.fileName, fileName: chosen.fileName,
+      const rec = { id: chosen.id || 'chosen', label: chosen.label || chosen.fileName,
+        label_en: chosen.label_en || known.label_en || '', fileName: chosen.fileName,
         path: path.join(modelDir(), chosen.fileName), bytes: Number(chosen.bytes || 0), chosen: true,
         minRamGb: Number(known.minRamGb || 0) };
       return { model: rec, reason: 'chosen' };
@@ -158,7 +159,7 @@ function createLocalModel(opts) {
     const f = fit();
     if (!f.model) return { model: null, reason: f.reason, need: f.need };
     const m = f.model;
-    return { model: { id: m.id, label: m.label, fileName: fileName(m), path: modelPathFor(m), bytes: Number(m.bytes), chosen: false, minRamGb: Number(m.minRamGb || 0) }, reason: f.reason };
+    return { model: { id: m.id, label: m.label, label_en: m.label_en || '', fileName: fileName(m), path: modelPathFor(m), bytes: Number(m.bytes), chosen: false, minRamGb: Number(m.minRamGb || 0) }, reason: f.reason };
   }
 
   function listGguf() {
@@ -293,7 +294,13 @@ function createLocalModel(opts) {
     o = o || {};
     if (opts.stub) return { text: String(opts.stub(prompt, o) || '') };
     const up = await ensureStarted();
-    if (!up.ok) throw new Error(up.message || up.code);
+    if (!up.ok) {
+      /* الكود بيمشي مع الخطأ، عشان اللي فوق يترجمه للغة الشاشة بدل ما يرمي
+         جملة عربية في وش إنجليزي. */
+      const err = new Error(up.message || up.code);
+      err.code = up.code;
+      throw err;
+    }
     const body = {
       model: 'local',
       temperature: o.temperature === undefined ? 0 : Number(o.temperature),
