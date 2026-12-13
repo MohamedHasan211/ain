@@ -786,6 +786,18 @@ def test_optional_binary_is_pinned_and_verified():
     check("ain.hashes" in manifest, "the hash file is not installed")
 
 
+@test
+def test_installer_uses_the_manifest_as_the_list():
+    """القايمة من ain.files الأول (مصدر واحد)، والـAPI خطة تانية بس."""
+    src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
+    manifest_at = src.index("ain.files")
+    api_at = src.index("api.github.com/repos/MohamedHasan211/ain/contents")
+    check(manifest_at < api_at, "the installer still asks the API before the manifest")
+    manifest = open(os.path.join(ROOT, "ain.files"), encoding="utf-8").read().split()
+    check("ain.files" in manifest, "the manifest does not list itself")
+    check("ain.hashes" in manifest, "the manifest does not list the hash file")
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
