@@ -425,10 +425,16 @@ def compute_capability():
 
 
 def cuda_build_runs_on(major, cap):
-    """هل حزمة CUDA بالإصدار الكبير ده تشتغل على كارت بقدرة حسابية cap؟"""
-    need = CUDA_MIN_COMPUTE.get(int(major))
-    if need is None or cap is None:
+    """هل حزمة CUDA بالإصدار الكبير ده تشتغل على كارت بقدرة حسابية cap؟
+
+    إصدار كبير مش في الجدول بيترفض: مش عارفينه، وفي المجهول القرار إن الحزمة
+    ماتتعرضش، مش إنها تتعرض وتفشل عند محمد.
+    """
+    if cap is None:
         return None
+    need = CUDA_MIN_COMPUTE.get(int(major))
+    if need is None:
+        return False
     return tuple(cap) >= tuple(need)
 
 
@@ -474,6 +480,7 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None, compute_cap=None):
         best = None
         too_new = []
         too_weak = []
+        unknown_major = []
         for asset in main:
             match = re.search(pattern, asset["name"])
             if not match or match.group(3) != arch:
@@ -484,8 +491,12 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None, compute_cap=None):
                 continue
             runs = cuda_build_runs_on(version[0], compute_cap)
             if runs is False:
-                # الكارت أقدم من إصدار CUDA ده: الحزمة مش هتشتغل عليه.
-                too_weak.append(version)
+                if version[0] not in CUDA_MIN_COMPUTE:
+                    # إصدار كبير مش في جدول القدرات: مش بنعرضه.
+                    unknown_major.append(version)
+                else:
+                    # الكارت أقدم من إصدار CUDA ده: الحزمة مش هتشتغل عليه.
+                    too_weak.append(version)
                 continue
             if best is None or version > best[0]:
                 best = (version, asset)
@@ -503,6 +514,12 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None, compute_cap=None):
         if driver_cuda is None:
             why = "مقدرتش أقرا إصدار CUDA بتاع الـdriver من nvidia-smi"
             why_en = "could not read the driver's CUDA version from nvidia-smi"
+        elif unknown_major:
+            why = ("في حزمة CUDA %d.%d منشورة، والإصدار الكبير ده مش في جدول القدرات "
+                   "اللي عندي، فمش بعرضها" % (min(unknown_major)[0], min(unknown_major)[1]))
+            why_en = ("a CUDA %d.%d build is published and that major version is not in my "
+                      "capability table, so I am not offering it"
+                      % (min(unknown_major)[0], min(unknown_major)[1]))
         elif too_weak:
             need = CUDA_MIN_COMPUTE.get(min(too_weak)[0], ("?", "?"))
             why = ("قدرة الكارت الحسابية %d.%d، وأقل حزمة CUDA منشورة محتاجة %d.%d"
@@ -1139,8 +1156,11 @@ def cmd_status(args):
     say("  المشغّل: llama.cpp %s (%s)" % (runner.get("tag", "؟"), runner.get("asset", "؟")))
     gpu = data.get("gpu") or {}
     offload, note_ar, note_en = effective_gpu(data)
-    say2("  المشغّل اللي اتختار: %s" % (gpu.get("reason") or "مش مسجّل"),
-         "  the build that was chosen: %s" % (gpu.get("reason_en") or gpu.get("reason") or "not recorded"))
+    if not note_ar:
+        # السبب المسجّل بيتطبع بس لما يكون لسه صح. لو السجل مختلف مع المتسطّب،
+        # السبب القديم بيتشال والملاحظة هي اللي بتشرح.
+        say2("  المشغّل اللي اتختار: %s" % (gpu.get("reason") or "مش مسجّل"),
+             "  the build that was chosen: %s" % (gpu.get("reason_en") or gpu.get("reason") or "not recorded"))
     say2("  الرد على: %s" % ("الكارت" if offload else "المعالج (مش الكارت)"),
          "  answers run on: %s" % ("the graphics card" if offload else "the CPU, not the card"))
     if note_ar:
