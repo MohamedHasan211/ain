@@ -2,6 +2,8 @@
 # لازم يتحفظ UTF-8 بعلامة BOM: PowerShell 5.1 بيقرا الملف من غير BOM كـANSI،
 # وبايتات العربي بتتحوّل لعلامات تنصيص، فالسكربت كله بيفشل في القراءة.
 #   irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 | iex
+param([string]$Commit = '')
+
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
@@ -24,7 +26,9 @@ function Say-Pair {
 # المسار ده مختلف عن مسار main، فالـ CDN مش بيخدّم نسخة قديمة منه — وده اللي
 # بيخلّي إعادة التثبيت تجيب آخر حاجة اتدفعت، مش نسخة مخزّنة من ٥ دقايق.
 $stamp = ''
+if ($Commit) { $stamp = $Commit }   # مثبّت على كوميت بعينه (الاختبارات بتستخدم ده)
 try {
+    if ($Commit) { throw 'pinned' }
     $head = Invoke-RestMethod -Uri 'https://api.github.com/repos/MohamedHasan211/ain/commits/main' `
                               -Headers @{ 'User-Agent' = 'ain-installer' } -UseBasicParsing -TimeoutSec 30
     if ($head.sha) { $stamp = $head.sha }
@@ -124,6 +128,9 @@ $env:Path = $env:Path + ';' + $dir
 # ------------------------------------------------------------------ تحقق حقيقي
 # كل فحص بيتشغّل على النسخة المتسطّبة نفسها، من الفولدر اللي فيه الملفات.
 # لو أي واحد فيهم فشل، التثبيت بيتقال إنه فشل — مفيش «اتثبت» وهو مش بيفتح.
+if ($stamp) {
+    try { Set-Content -Path (Join-Path $dir 'ain.commit') -Value $stamp -Encoding ascii -NoNewline } catch {}
+}
 $entry = Join-Path $dir 'ain.py'
 $failed = @()
 
