@@ -22,7 +22,7 @@ import time
 import urllib.request
 
 import ain_core
-from ain_core import HOME, READONLY_NOTE, say, say2, human
+from ain_core import HOME, READONLY_NOTE, soft_exit, say, say2, human
 
 # التلات ردود الممكنة. كل سطر بيقول واحد منهم، مفيش نجاح صامت.
 WORKS = "works"
@@ -195,13 +195,40 @@ def check_write():
                     "needs a focused field: open Notepad, click in the field, and run the check again")
 
 
-def check_microphone():
-    """الميكروفون: موجود؟ بيسجل ثانيتين؟"""
+def check_microphone(with_mic=False):
+    """الميكروفون: موجود؟ بيسجل ثانيتين؟
+
+    الافتراضي إنه ما بيفتحش الميكروفون: الفحص بيقول اللي هيعمله وبيقف. مع
+    --with-mic بيسجل ثانيتين فعلًا، وبيقول قبلها إنه هيسجل.
+    """
     if os.name != "nt":
         return _verdict(UNTESTED, "التسجيل مبني على ويندوز هنا",
                         "the recorder is Windows only here")
-    return _verdict(UNTESTED, "محتاج أفتح الميكروفون وأسجل: ما بختبرهوش من غير ما تقول",
-                    "it would open the microphone and record: not doing that without your say")
+    if not with_mic:
+        return _verdict(UNTESTED,
+                        "بيسجل ثانيتين لو قلت: ain doctor --with-mic",
+                        "it records two seconds if you say so: ain doctor --with-mic")
+    import subprocess
+    tmp = tempfile.mkdtemp(prefix="ain_doctor_mic_")
+    wav = os.path.join(tmp, "mic.wav")
+    try:
+        import ain_live
+        _pair("    بسجل ثانيتين من الميكروفون دلوقت...",
+             "    recording two seconds from the microphone now...")
+        args, env = ain_live.record_call(wav, 2)
+        subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=60, env=env)
+        size = os.path.getsize(wav) if os.path.exists(wav) else 0
+    except Exception as exc:
+        return _verdict(BROKEN, "التسجيل وقع (%s)" % str(exc)[:80],
+                        "the recording raised (%s)" % str(exc)[:80])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if size <= 44:
+        return _verdict(BROKEN, "مفيش صوت اتسجل. الميكروفون مش شغال أو مفيش إذن",
+                        "no sound was recorded. The microphone is not working or there is no permission")
+    return _verdict(WORKS, "اتسجل %s في ثانيتين" % human(size),
+                    "recorded %s in two seconds" % human(size))
 
 
 def check_whisper():
@@ -347,8 +374,16 @@ CHECKS = (
 )
 
 
-def run():
+def wants_mic(argv=None):
+    """--with-mic جت على سطر الأوامر؟ ain.py بيعدّي doctor قبل البارسر، فبنقراه هنا."""
+    import sys
+    words = list(sys.argv[1:] if argv is None else argv)
+    return "--with-mic" in words
+
+
+def run(argv=None):
     """بيفحص الجهاز وبيطبع سطر لكل جزء. بيرجع عدد الحاجات اللي مش شغالة."""
+    with_mic = wants_mic(argv)
     global _LANG
     # ain.py بينده doctor قبل البارسر، فإعداد اللغة ما اتعملش لسه: بنقرا نفس اللي
     # ain.py بيقراه. --lang ar بيحط AIN_BIDI=1، وغير كده الإنجليزي.
@@ -363,7 +398,7 @@ def run():
     broken = 0
     for name_ar, name_en, fn in CHECKS:
         try:
-            code, ar, en = fn()
+            code, ar, en = fn(with_mic) if fn is check_microphone else fn()
         except Exception as exc:
             code, ar, en = (BROKEN, "الفحص نفسه وقع (%s)" % str(exc)[:80],
                             "the check itself raised (%s)" % str(exc)[:80])
@@ -380,4 +415,8 @@ def run():
          % (counts[WORKS], counts[BROKEN], counts[UNTESTED]))
     _pair("  " + NOTES["readonly"][0], "  " + NOTES["readonly"][1])
     _pair(READONLY_NOTE, _readonly_note_en())
+    # كود الخروج هو عدد اللي مش شغال، عشان سكربت يقدر يعتمد عليه. الفحص نفسه
+    # ما وقعش، فالكلمة "FAILED" مش مكانها هنا: السطور فوق هي الحكم.
+    if broken:
+        soft_exit()
     return broken
