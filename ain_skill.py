@@ -352,6 +352,11 @@ def request_number(need):
 RISKY_CALLS = ("os.remove", "os.unlink", "os.rmdir", "shutil.rmtree", "os.rename",
                 "os.replace", "subprocess.", "os.system", "shutil.move", "os.chmod")
 
+# الحاجات اللي مش بنشغّل كود فيها أبدًا: مسح، أوامر نظام، شبكة، صلاحيات.
+# نفس القايمة بتتطبّق على المسار التلقائي وعلى التشغيل بالاسم.
+BLOCKED_ACTIONS = ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir",
+                   "os.system", "subprocess", "network", "os.chmod")
+
 
 def code_actions(script):
     """إيه اللي الكود المتولّد بيعمله فعلاً: كتابة، مسح، تشغيل أوامر، شبكة."""
@@ -705,9 +710,7 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         if actions and not quiet:
             say2("  الكود ده بيعمل: %s. بيشتغل بصلاحياتك انت." % "، ".join(actions),
                  "  this code does: %s. It runs with your own permissions." % ", ".join(actions))
-        blocked = [a for a in actions
-                   if a in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir",
-                            "os.system", "subprocess", "network", "os.chmod")]
+        blocked = [a for a in actions if a in BLOCKED_ACTIONS]
         if blocked:
             # مش بنقدر نحبس الكود (نفس المستخدم، نفس الملفات، نفس الشبكة)،
             # فالقرار: مانشغّلوش. ده منع فعلي، مش تحذير.
@@ -809,13 +812,26 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
 
 
 def run_skill(name, args, timeout=RUN_TIMEOUT):
+    """بيشغّل مهارة بالاسم. بيرجع (النتيجة أو None، رسالة عربي، رسالة إنجليزي).
+
+    نفس المنع اللي المسار التلقائي بيعمله بيتطبّق هنا كمان: الكود اللي بيمسح أو
+    بيشغّل أوامر أو بيوصل للشبكة مايتشغّلش لمجرد إن حد طلبه بالاسم. إحنا مش
+    قادرين نحبس الكود، فالقرار رفض، وبنسمّي الحاجة اللي اترفضت.
+    """
     meta = load_meta(name)
     if not meta:
-        return None, "مفيش مهارة بالاسم ده"
+        return None, "مفيش مهارة بالاسم ده", "there is no skill with that name"
     script = code_path(name)
     if not os.path.isfile(script):
-        return None, "الملف مش موجود: %s" % script
-    return run_script(script, args, timeout=timeout), ""
+        return None, "الملف مش موجود: %s" % script, "the file is not there: %s" % script
+    blocked = [a for a in code_actions(script) if a in BLOCKED_ACTIONS]
+    if blocked:
+        return None, (
+            "مش هشغّلها: الكود بتاعها بيعمل %s، وأنا مش قادر أحدّد هي تلمس إيه. "
+            "الكود زي ما هو في %s" % ("، ".join(blocked), script)), (
+            "I will not run it: its code does %s, and I cannot limit what it can touch. "
+            "The code is unchanged in %s" % (", ".join(blocked), script))
+    return run_script(script, args, timeout=timeout), "", ""
 
 
 # ------------------------------------------------------------------ الأوامر
@@ -967,9 +983,9 @@ def cmd_skills(args):
             return 2
         name = args.name
         extra = [a for a in (args.rest or []) if a != "--"]
-        run, why = run_skill(name, extra)
+        run, why, why_en = run_skill(name, extra)
         if run is None:
-            say(why)
+            say2("  %s" % why, "  %s" % why_en)
             return 2
         if run.get("out"):
             for line in run["out"].splitlines():
