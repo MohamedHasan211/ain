@@ -27,6 +27,13 @@ ARABIC = re.compile(r"[\u0600-\u06ff]")
 #    strips the Arabic words, the line comes out wrong, and there is no "[ar]"
 #    prefix to tell you a rule was missing. Grep the source, copy the literal.
 RULES = [
+    # أضيق شكل الأول: "(0.1 ثانية)" بتتطابق كمان مع قاعدة عامة، والقاعدة العامة
+    # بتلتقط "أقل من" وتسيبه عربي.
+    # --- the do report's timing line
+    (r"^\(أقل من 0\.1 ثانية\)$", "(under 0.1 s)"),
+    (r"^\((\d+\.\d+) ثانية\)$", r"(\1 s)"),
+    (r"^\((\d+) دقيقة\)$", r"(\1 min)"),
+    (r"^\((\d+) دقيقة و(\d+) ثانية\)$", r"(\1 min \2 s)"),
     (r"^عين:\ موديل\ البحث\ بالمعنى$", "ain: the search-by-meaning model"),
     (r"^\ \ الملف:\ مش\ متسطّب\.\ شغّل:\ ain\ vec\ setup$", "  file: not installed. Run: ain vec setup"),
     (r"^\ \ المشغّل:\ مش\ موجود\ \(شغّل\ ain\ brain\ setup\)$", "  runner: not there (run ain brain setup)"),
@@ -190,7 +197,7 @@ RULES = [
 
     # --- health
     (r"^عين: صحة الجهاز$", "ain: machine health"),
-    (r"^  (.+) فاضي (.+)، المعالج (.+)$", r"  \1 free \2, CPU \3"),
+    (r"^  القرص (.+) فاضي (.+)، المعالج (.+)$", r"  disk \1 free \2, CPU \3"),
     (r"^  (.+) فاضي (.+) من (.+) \((.+)\)$", r"  \1 free \2 of \3 (\4)"),
     (r"^  حرارة المعالج: الحرارة مش متاحة على النظام ده$",
      "  CPU temperature: not available on this system"),
@@ -431,7 +438,7 @@ RULES = [
      "this searches the text I hold; it is not an answer. No model here reads and replies."),
     (r"^بدوّر على: (.+) في (.+) مستند\.$", r"looking for: \1 in \2 documents."),
     (r"^لقيت (\d+) مقطع في (.+) مستند\. النص اللي اتقرا: (.+) حرف\.$",
-     r"found \1 passages in \2 documents. Text read: \3 characters."),
+     r"found \1 passages in \2 documents. Text read: \3."),
     (r"^  و(\d+) مقطع غيرهم \(استخدم --limit\)\.$",
      r"  and \1 more passages (use --limit)."),
     (r"^  الملف: (.+)$", r"  file: \1"),
@@ -464,8 +471,8 @@ RULES = [
      "no numeric cap: I read and watch how the site answers. If it refuses or slows down, I slow down and say why."),
     (r"^بين كل صفحة والتانية (.+)، والاسم اللي بقدّم بيه نفسه: (.+)\.$",
      r"between one page and the next \1, and the name I present: \2."),
-    (r"^أقصى وقت للجولة: (.+) و(\d+) ثانية، ولو الموقع رفض (\d+) مرات ورا بعض بوقف\.$",
-     r"max time for the round: \1 and \2 s, and if the site refuses \3 times in a row I stop."),
+    (r"^أقصى وقت للجولة: (.+)، ولو الموقع رفض (\d+) مرات ورا بعض بوقف\.$",
+     r"max time for the round: \1, and if the site refuses \2 times in a row I stop."),
     (r"^هجيب بـ HTTP عادي الأول\. لو الموقع رفض، بغيّر الطريقة وأجيب بمتصفح (.+) الحقيقي وأقولك\.$",
      r"I fetch with plain HTTP first. If the site refuses, I change method and fetch with the real \1 browser, and tell you."),
     (r"^خلصت الجولة في (.+): صفحة واحدة اتقروا دلوقت\.$",
@@ -473,7 +480,7 @@ RULES = [
     (r"^خلصت الجولة في (.+): (\d+) صفحات? اتقروا دلوقت\.$",
      r"the round finished in \1: \2 pages read now."),
     (r"^  يعني (.+) صفحة في الثانية، والوسط (.+) ثانية للصفحة\.$",
-     r"  that is \1 pages per second, \2 per page on average."),
+     r"  that is \1 pages per second, \2 s per page."),
     (r"^الذاكرة دلوقت: (.+) مستند، (.+) حرف\.$", r"memory now: \1 documents, \2 characters."),
     # --- ain roots
     (r"^اتزوّد: (.+)$", r"added: \1"),
@@ -612,6 +619,20 @@ RULES = [
     (r"^إجمالي الحجم: (.+)$", r"total size: \1"),
     (r"^  و(.+) غيرهم \(استخدم --limit عشان تشوف أكتر\)\.$",
      r"  and \1 more (use --limit to see more)."),
+    (r"^الصفحة دي مش من اللي اتقروا قبل كده، فهقراها لوحدها\.$",
+     "this page was not one of the ones read before, so I will read it on its own."),
+    # --- ain read: robots.txt could not be read at all
+    (r"^مقدرتش أقرا robots\.txt \((.+)\)\. مش هكمّل من غير ما أعرف القواعد\.$",
+     r"could not read robots.txt (\1). I will not go on without knowing the rules."),
+    (r"^مفيش حاجة اتقرت، والطابور ماتلمسش\.$", "nothing was read, and the queue was not touched."),
+    # --- ain read: the "already read this one" path
+    (r"^robots\.txt: مفيش، فمفيش قواعد تمنع\.$", "robots.txt: not there, so no rules to respect."),
+    (r"^الموقع ده اتقري قبل كده لآخره، والصفحة دي كمان: (.+) محفوظة في الذاكرة\.$",
+     r"this site was read to the end before, and so was this page: \1 saved in memory."),
+    (r"^مفيش حاجة مستنية في الطابور، فمش هطلب من الموقع حاجة تاني\.$",
+     "nothing is waiting in the queue, so I will not ask the site for anything again."),
+    (r"^لو عايز تعيد القراءة من الأول: ain read (.+) --fresh$",
+     r"to read it again from the start: ain read \1 --fresh"),
     # --- do open: the success path (the miss path had rules already)
     (r"^هفتح: (.+)$", r"opening: \1"),
     (r"^اتفتح بالبرنامج الافتراضي\. مفيش أي تعديل حصل مني\.$",
@@ -740,7 +761,8 @@ _ORDERED = sorted(WORDS.items(), key=lambda kv: -len(kv[0]))
 PHRASES = [
     ("ملفات تانية", "other files"), ("files تانية", "other files"),
     ("احمي اللابتوب: المساحة والحرارة والبطارية", "protect the laptop: space, heat and battery"),
-    ("من أقل من دقيقة", "less than a minute"), ("أقل من دقيقة", "less than a minute"),
+    ("من أقل من دقيقة", "less than a minute"),
+    ("أقل من 0.1 ثانية", "under 0.1 s"), ("أقل من دقيقة", "less than a minute"),
     ("مجموعتين", "2 groups"), ("اتضافوا", "added"), ("اتضاف", "added"),
     ("زيادة على الديسك", "extra on disk"), ("مجموعة واحدة", "1 group"),
     ("وده بيسيب", "wasting"), ("بيكبر بسرعة", "growing fast"),
