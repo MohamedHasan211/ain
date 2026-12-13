@@ -106,7 +106,11 @@ def flush(cmd, code, facts=None, save=False, can_arabic=None):
     print(head)
     for key, value in (facts or []):
         print("  %s=%s" % (key, value))
-    if path and not long_output:
+    if path and long_output:
+        # قبل كده الأمر الطويل كان بيطلع سطر واحد بس على الشاشة، وماكانش بيقول
+        # إن في كلام كتير مش معروض. دلوقتي بيقول.
+        print("  (%d lines in total: all of them are in that file)" % len(lines))
+    elif path:
         print("  (full Arabic text is in that file; open it in Notepad or VS Code)")
     sys.stdout.flush()
     return path
