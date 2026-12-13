@@ -434,6 +434,9 @@ def cmd_win(args):
         import ain_io
         print("ain win: cannot open the window: %s: %s" % (type(exc).__name__, exc))
         print("(needs a desktop session; on a server use the commands instead)")
+        # النافذة اختيارية: مفيش داعي "FAILED" لما تكون هي بس الناقصة.
+        from ain_core import soft_exit
+        soft_exit()
         return 2
 
 
