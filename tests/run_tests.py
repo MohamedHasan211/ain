@@ -740,7 +740,7 @@ def test_model_written_code_is_not_presented_as_safe():
     src = open(os.path.join(ROOT, "ain_skill.py"), encoding="utf-8").read()
     check("Run it yourself" not in src, "the builder still tells him to run model code")
     check("not saying it is safe" in src, "the builder does not say the code is not vouched for")
-    check("nobody reviewed it" in src, "running a model-written skill says nothing about review")
+    check("I will not run it" in src, "a model-written skill is still executed by ain")
 
 
 @test
@@ -752,6 +752,38 @@ def test_installer_workflow_verifies_bytes_and_commit():
     check("do not match the pinned commit" in src, "a byte mismatch does not fail the job")
     check("does not report the pinned commit" in src, "the installed revision is not asserted")
     check("- '*.py'" in src, "code-only changes get no install verification route")
+
+
+@test
+def test_undo_logs_are_unique_per_operation():
+    """عمليتين في نفس الثانية مايكتبوش في نفس لوج الترجيع."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_do"):
+            sys.modules.pop(mod, None)
+        import ain_do
+        a = ain_do.log_path("move")
+        b = ain_do.log_path("move")
+        check(a != b, "two operations in the same second share one undo log")
+        check(os.path.basename(a).startswith("move-"), "the log name lost its kind prefix")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_optional_binary_is_pinned_and_verified():
+    """ain_walk.exe مش من الكوميت: لازم بصمة منشورة، ومش بيتشغّل من غيرها."""
+    hashes = os.path.join(ROOT, "ain.hashes")
+    check(os.path.isfile(hashes), "there is no published hash file for the optional binary")
+    text = open(hashes, encoding="utf-8").read()
+    check("ain_walk.exe" in text, "the optional binary has no published hash")
+    src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
+    check("Get-FileHash" in src and "ain.hashes" in src, "the installer does not verify the optional binary")
+    check("Remove-Item -Force $walker" in src, "an unverified binary is kept instead of removed")
+    manifest = open(os.path.join(ROOT, "ain.files"), encoding="utf-8").read()
+    check("ain.hashes" in manifest, "the hash file is not installed")
 
 
 def main():
