@@ -141,6 +141,15 @@ STORED_TEXT = {
     # ain mem crawl.log
     "time": ("خلص الوقت", "out of time"),
     "refused": ("الموقع رفض", "the site refused"),
+    # طريقة الكتابة (ain do write): الطريقة اللي النص دخل بيها
+    "uia_value": ("UI Automation (ValuePattern)", "UI Automation (ValuePattern)"),
+    "keyboard": ("كيبورد (SendInput)", "keyboard (SendInput)"),
+    "none": ("ولا واحد", "neither"),
+    # تفاصيل الكتابة: اللي حصل فعلًا، مش اللي كان المفروض يحصل
+    "value_ok": ("قريت النص تاني زي ما كتبته", "read back as written"),
+    "no_text": ("النص وصل فاضي", "the text arrived empty"),
+    "no_value_pattern": ("الخانة مش بتقبل كتابة بالطريقة دي", "the field does not take text that way"),
+    "value_mismatch": ("اللي في الخانة مش اللي بعته", "what is in the field is not what I sent"),
 }
 
 # STORED_LEGACY: القيمة العربية القديمة اللي ممكن تكون متخزنة في ملف -> الكود.
@@ -154,11 +163,24 @@ STORED_LEGACY = {
     "مفتوح": "open",
     "خلص": "done",
     "موقوف": "stopped",
+    # لوجات ain do write القديمة: الطريقة كانت بتتكتب عربي أو نص إنجليزي
+    "UI Automation (ValuePattern)": "uia_value",
+    "كيبورد (SendInput)": "keyboard",
+    "ولا واحد": "none",
+    "اتأكدت إني قريت النص تاني زي ما كتبته": "value_ok",
+    "sent by keyboard, not verified": "sent_by_keyboard",
+    # ردود سكربت الكتابة زي ما كانت بتتكتب في اللوج
+    "no-text": "no_text",
+    "nofocus": "no_focus",
 }
 
 # قيم فيها رقم جوه الجملة: بنطابق أول الكلام، والرقم بيفضل زي ما هو في العرض.
 STORED_LEGACY_PREFIX = (
     ("focus_changed after ", "focus_changed"),
+    ("value_mismatch:", "value_mismatch"),
+    ("value-mismatch:", "value_mismatch"),
+    ("no_value_pattern:", "no_value_pattern"),
+    ("no-value-pattern:", "no_value_pattern"),
 )
 
 
