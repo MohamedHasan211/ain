@@ -467,7 +467,12 @@ def whisper_model():
 
 
 RECORD_SCRIPT = r"""
-param([string]$Out, [int]$Seconds = 30)
+# F89: المسار والمدة بييجوا من البيئة. أي حاجة بعد -Command بتتحسب جزء من نص
+# الأمر، فـparam() مايتعباش و$Out كان بيبقى فاضي فمفيش WAV بيتكتب.
+$Out = $env:AIN_REC_OUT
+$Seconds = 30
+if ($env:AIN_REC_SECONDS) { $Seconds = [int]$env:AIN_REC_SECONDS }
+if (-not $Out) { Write-Error 'no output path'; exit 2 }
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 using System;
@@ -513,6 +518,17 @@ public class Rec {
 """
 
 
+def record_call(wav, seconds):
+    """(الأمر، البيئة) لتسجيل قطعة صوت.
+
+    المسار والمدة بيمشوا في البيئة، مش بعد -Command.
+    """
+    env = dict(os.environ)
+    env["AIN_REC_OUT"] = wav
+    env["AIN_REC_SECONDS"] = str(int(seconds))
+    return (["powershell", "-NoProfile", "-NonInteractive", "-Command", RECORD_SCRIPT], env)
+
+
 class AudioTap:
     """بيسجّل قطع قصيرة ويفرّغها على الجهاز. لو مفيش مايك أو مشغّل، بيقول وبيقف."""
 
@@ -537,9 +553,8 @@ class AudioTap:
     def chunk(self):
         wav = os.path.join(live_dir(), "chunk.wav")
         try:
-            res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                                  RECORD_SCRIPT, "-Out", wav, "-Seconds", str(self.chunk_secs)],
-                                 capture_output=True, timeout=self.chunk_secs + 30)
+            args, env = record_call(wav, self.chunk_secs)
+            res = subprocess.run(args, capture_output=True, timeout=self.chunk_secs + 30, env=env)
             if res.returncode != 0 or not os.path.isfile(wav):
                 return None, (res.stderr or b"").decode("utf-8", "replace")[:200]
         except Exception as exc:
