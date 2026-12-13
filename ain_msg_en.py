@@ -144,8 +144,9 @@ RULES = [
      r"  to install: ain brain setup (downloads a runner + a model into \1)"),
     (r"^  الووكر بالرست: (.+)  \((.+)\)$", r"  rust walker: \1 (\2)"),
     (r"^  آخر فهرسة مشت بـ: (.+)$", r"  last index ran with: \1"),
-    (r"^لقيت (\d+) ملفات في فهرسة (.+)\.$", r"Found \1 files in the index of \2."),
+    (r"^لقيت (\d+) (?:ملفات|ملف) في فهرسة (.+)\.$", r"Found \1 files in the index of \2."),
     (r"^لقيت ملف واحد في فهرسة (.+)\.$", r"Found 1 file in the index of \1."),
+    (r"^لقيت ملفين في فهرسة (.+)\.$", r"Found 2 files in the index of \1."),
     (r"^مفيش أي ملف في المسارات المفهرسة فيه: (.+)$", r"No file under the indexed roots contains: \1"),
     (r"^جرّب كلمة أقصر، أو زوّد مسار: (.+)$", r"Try a shorter word, or add a root: \1"),
     (r"^  اللي اتفهرس آخر مرة: (.+)$", r"  indexed last time: \1"),
@@ -419,8 +420,18 @@ RULES = [
     (r"^لقيت مجموعتين متكررة، والمساحة الضايعة (.+)\.$",
      r"found 2 duplicate groups, wasting \1."),
     (r"^  (.+) × (\d+)  \(ضايع (.+)\)$", r"  \1 × \2  (wasting \3)"),
-    (r"^بصمت دلوقت (\d+) ملفات، والباقي كان محفوظ من قبل\.$",
+    (r"^بصمت دلوقت (\d+) (?:ملفات|ملف)، والباقي كان محفوظ من قبل\.$",
      r"hashed \1 files now; the rest were already on record."),
+    (r"^بصمت دلوقت ملف واحد، والباقي كان محفوظ من قبل\.$",
+     "hashed 1 file now; the rest were already on record."),
+    (r"^بصمت دلوقت ملفين، والباقي كان محفوظ من قبل\.$",
+     "hashed 2 files now; the rest were already on record."),
+    (r"^مفيش ملفات متطابقة بالبصمة\. بصمت (\d+) (?:ملفات|ملف)\.$",
+     r"no files match by hash. I hashed \1 files."),
+    (r"^مفيش ملفات متطابقة بالبصمة\. بصمت ملف واحد\.$",
+     "no files match by hash. I hashed 1 file."),
+    (r"^مفيش ملفات متطابقة بالبصمة\. بصمت ملفين\.$",
+     "no files match by hash. I hashed 2 files."),
     (r"^عين مابيمسحش المتكرر\. بيعرضه وبس، والقرار ليك\.$",
      "ain does not delete duplicates. It shows them; the decision is yours."),
     # --- ain do report
@@ -441,13 +452,47 @@ RULES = [
     (r"^هقرا (.+) ملف وأحفظ نصهم في الذاكرة\. الملفات نفسها مش هتتلمس\.$",
      r"about to read \1 files and keep their text in memory. The files themselves are not touched."),
     (r"^Finished in (.+): (.+) files اتضافوا\.$", r"Finished in \1: \2 files added."),
-    (r"^الذاكرة دلوقت: (.+) مستند \((.+) صفحات، (.+) ملفات\)، (.+) حرف\.$",
+    (r"^الذاكرة دلوقت: (.+) (?:مستند|مستندات) \((.+) صفحات، (.+) ملفات\)، (.+) حرف\.$",
      r"memory now: \1 documents (\2 pages, \3 files), \4 characters."),
+    (r"^الذاكرة دلوقت: مستند واحد \((.+) صفحات، (.+) ملفات\)، (.+) حرف\.$",
+     r"memory now: one document (\1 pages, \2 files), \3 characters."),
+    (r"^الذاكرة دلوقت: مستندين \((.+) صفحات، (.+) ملفات\)، (.+) حرف\.$",
+     r"memory now: two documents (\1 pages, \2 files), \3 characters."),
     (r"^ده بحث في النص اللي عندي، مش إجابة\. مفيش موديل هنا بيقرا ويرد\.$",
      "this searches the text I hold; it is not an answer. No model here reads and replies."),
-    (r"^بدوّر على: (.+) في (.+) مستند\.$", r"looking for: \1 in \2 documents."),
-    (r"^لقيت (\d+) مقطع في (.+) مستند\. النص اللي اتقرا: (.+) حرف\.$",
+    # العدد في العربي ليه أربع أشكال (واحد، مستندين، 3-10 مستندات، 11+ مستند)،
+    # فالقاعدة لازم تشيلهم كلهم وإلا السطر بيفضل عربي عند أرقام معيّنة.
+    (r"^بدوّر على: (.+) في (\d+) (?:مستند|مستندات)\.$",
+     r"looking for: \1 in \2 documents."),
+    (r"^بدوّر على: (.+) في مستند واحد\.$", r"looking for: \1 in one document."),
+    (r"^بدوّر على: (.+) في مستندين\.$", r"looking for: \1 in two documents."),
+    # "مقطع واحد" لازم "1 passage"، و"2 مقطع" لازم "2 passages". القواعد تحت
+    # متقسّمة على الرقم (1 لوحده، والباقي 0 أو 2+) عشان كل سطر يطابق قاعدة
+    # واحدة بس، وصيغة عدد ما تبقاش مغطاة مرتين أو ناقصة.
+    (r"^لقيت 1 مقطع في (\d+) (?:مستند|مستندات)\. النص اللي اتقرا: (.+) حرف\.$",
+     r"found 1 passage in \1 documents. Text read: \2."),
+    (r"^لقيت 1 مقطع في مستند واحد\. النص اللي اتقرا: (.+) حرف\.$",
+     r"found 1 passage in one document. Text read: \1."),
+    (r"^لقيت 1 مقطع في مستندين\. النص اللي اتقرا: (.+) حرف\.$",
+     r"found 1 passage in two documents. Text read: \1."),
+    (r"^لقيت (0|[2-9]|\d{2,}) مقطع في (\d+) (?:مستند|مستندات)\. النص اللي اتقرا: (.+) حرف\.$",
      r"found \1 passages in \2 documents. Text read: \3."),
+    (r"^لقيت (0|[2-9]|\d{2,}) مقطع في مستند واحد\. النص اللي اتقرا: (.+) حرف\.$",
+     r"found \1 passages in one document. Text read: \2."),
+    (r"^لقيت (0|[2-9]|\d{2,}) مقطع في مستندين\. النص اللي اتقرا: (.+) حرف\.$",
+     r"found \1 passages in two documents. Text read: \2."),
+    (r"^اتفتش في (\d+) (?:مستند|مستندات)\.$", r"searched \1 documents."),
+    (r"^اتفتش في مستند واحد\.$", "searched one document."),
+    (r"^اتفتش في مستندين\.$", "searched two documents."),
+    (r"^الذاكرة فاضية\. اقرا صفحة أو ضيف ملف الأول: ain read <url> / ain add <path>$",
+     "memory is empty. Read a page or add a file first: ain read <url> / ain add <path>"),
+    (r"^مفيش حاجة تتغلّف\. الذاكرة فاضية\.$",
+     "nothing to pack. Memory is empty."),
+    (r"^مفيش حاجة تتغلّف\. الذاكرة فاضية بالفلتر ده\.$",
+     "nothing to pack. Memory is empty with this filter."),
+    (r"^  العنوان: (.+)$", r"  title: \1"),
+    (r"^مفيش أي مقطع فيه كل الكلمات دي مع بعض\. جرّب كلمة أقل أو كلمة تانية\.$",
+     "no passage has all these words together. Try fewer words, or another word."),
     (r"^  و(\d+) مقطع غيرهم \(استخدم --limit\)\.$",
      r"  and \1 more passages (use --limit)."),
     (r"^  الملف: (.+)$", r"  file: \1"),
@@ -490,7 +535,10 @@ RULES = [
      r"the round finished in \1: \2 pages read now."),
     (r"^  يعني (.+) صفحة في الثانية، والوسط (.+) ثانية للصفحة\.$",
      r"  that is \1 pages per second, \2 s per page."),
-    (r"^الذاكرة دلوقت: (.+) مستند، (.+) حرف\.$", r"memory now: \1 documents, \2 characters."),
+    (r"^الذاكرة دلوقت: (\d+) (?:مستند|مستندات)، (.+) حرف\.$",
+     r"memory now: \1 documents, \2 characters."),
+    (r"^الذاكرة دلوقت: مستند واحد، (.+) حرف\.$", r"memory now: one document, \1 characters."),
+    (r"^الذاكرة دلوقت: مستندين، (.+) حرف\.$", r"memory now: two documents, \1 characters."),
     # --- ain roots
     (r"^اتزوّد: (.+)$", r"added: \1"),
     (r"^محفوظ في: (.+)$", r"saved in: \1"),
@@ -942,12 +990,50 @@ def _arabic_inside_a_name(line):
     return False
 
 
+def _arabic_only_from_captures(pattern, line, out):
+    """العربي اللي فاضل في الناتج هو نفسه اللي القاعدة لقطته؟
+
+    القاعدة نفسها عربي (ده اللي بنترجمه)، فالسؤال مش "فين العربي في السطر"
+    لكن "العربي اللي لسه باين في الناتج، هو حرف بحرف من اللي القاعدة لقطته؟"
+    لو أيوه، يبقى ده كلام محمد نفسه (كلمة بحث، اسم، نص من مستنده) والقاعدة
+    عملت شغلها: السطر بيتطبع إنجليزي والكلمة زي ما هي، من غير [ar] ومن غير
+    ما يتحسب "لسه مش إنجليزي". لو فيه عربي تاني في الناتج، يبقى ده تسريب
+    حقيقي وبيتحسب.
+    """
+    m = pattern.match(line)
+    if not m:
+        return False
+    groups = [g for g in m.groups() if g]
+    if not groups:
+        return False
+    for run in re.findall(r"[\u0600-\u06FF][\u0600-\u06FF\s\u064B-\u0652]*", out):
+        run = run.strip()
+        if not run:
+            continue
+        if not any(run in g for g in groups):
+            return False
+    return True
+
+
+# اسم ملف من غير مسار: "مستندات.txt". ده برضه بيانات، ومفيش سبب نترجم جواه.
+_NAME_TOKEN = re.compile(r"[^\s\"'«»\u060c\u061b\u061f]*\.[A-Za-z]{1,5}\b")
+
+
 def _protect_paths(text, hold):
     def stash(m):
         key = "\x00%d\x00" % len(hold)
         hold[key] = m.group(0)
         return key
-    return _PATH_TOKEN.sub(stash, text)
+
+    def stash_name(m):
+        # الاسم العربي بيتساب زي ما هو: "مستندات.txt" كان بيطلع
+        # "documents.txt" - اسم ملف مش موجود على الديسك.
+        if ARABIC.search(m.group(0)):
+            return stash(m)
+        return m.group(0)
+
+    text = _PATH_TOKEN.sub(stash, text)
+    return _NAME_TOKEN.sub(stash_name, text)
 
 
 def _units(text):
@@ -1005,10 +1091,12 @@ def translate(line):
         if pattern.match(line):
             out = _units(pattern.sub(repl, line))
             if ARABIC.search(out):
-                # القاعدة اتطابقت بس النتيجة لسه فيها عربي: ده اسم أو تصنيف من
-                # بيانات محمد اتلقّط في القاعدة. السطر النص-نص اللي بيطلع كده
-                # (زي "أكواد: 8 files, 224 B") بيبان مترجم وهو مش مترجم،
-                # وأخطر من سطر عربي معاه [ar] بيقول الحقيقة.
+                # القاعدة اتطابقت بس النتيجة لسه فيها عربي. لو العربي كله جاي
+                # من اللي القاعدة لقطته، يبقى ده كلام محمد نفسه والسطر خلاص
+                # إنجليزي: بيتطبع زي ما هو من غير علامة ومن غير ما يتحسب.
+                if _arabic_only_from_captures(pattern, line, out):
+                    return out
+                # غير كده العربي في نص القاعدة نفسها: ده تسريب حقيقي.
                 return None
             return out
     stripped = line.strip()
@@ -1018,6 +1106,8 @@ def translate(line):
             if pattern.match(stripped):
                 out = lead + _units(pattern.sub(repl, stripped))
                 if ARABIC.search(out):
+                    if _arabic_only_from_captures(pattern, stripped, out):
+                        return out
                     return None
                 return out
     if not ARABIC.search(line):
