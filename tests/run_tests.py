@@ -2396,6 +2396,126 @@ def test_a_skill_that_renames_or_moves_files_is_refused():
         shutil.rmtree(h, ignore_errors=True)
 
 
+# --------------------------------- الدفعة الأولى من المخزون (F41، F48، F37)
+@test
+def test_answer_extraction_keeps_markers_that_belong_to_the_answer():
+    """الجواب بيتقرا بشيل السؤال اللي بعتناه، مش بالقطع عند «الإجابة:» أو «[ Prompt:»."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        prompt = ("السؤال: إيه الإجابة: الصح في الحالة دي؟\n\n"
+                  "المقاطع:\n[1] (المصدر: x، السطر 1)\nنص\n\nالإجابة:")
+        answer = ("الإجابة: ٤٢. وده جواب فيه [ Prompt: جزء من الجواب نفسه] "
+                  "وكمان الإجابة: مكتوبة تاني جوه الجواب.")
+        out = prompt + "\n" + answer + "\nllama_perf_context_print: total time = 1.2s\n"
+        got = ain_brain.extract_answer(out, prompt)
+        check(got.startswith("الإجابة: ٤٢"), "the answer was cut at its start: %r" % got[:80])
+        check("[ Prompt: جزء من الجواب نفسه]" in got,
+              "the answer was cut at a prompt marker that belongs to the answer: %r" % got)
+        check("مكتوبة تاني جوه الجواب" in got,
+              "the answer was cut at a marker inside the answer: %r" % got)
+        check("llama_perf" not in got, "the runner's stats line leaked into the answer: %r" % got)
+        # مشغّل مش بيطبع السؤال: بنشيل الرد التفاعلي وبعدين الإحصائيات
+        plain = "\n> الإجابة: تمام\nllama_perf_context_print: x\n"
+        got2 = ain_brain.extract_answer(plain, "سؤال مش في المخرجات")
+        check(got2 == "تمام", "the fallback lost the answer: %r" % got2)
+        check("llama_perf" not in got2, "the stats line leaked in the fallback path: %r" % got2)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_missing_input_is_said_out_loud_instead_of_swapped_in_silence():
+    """مسار مش موجود: بيتقال قبل ما يبدأ، والنتيجة بتتسجل إنها عن فولدر تاني."""
+    h = home()
+    try:
+        missing = os.path.join(h, "no_such_dir")
+        code, out = run(["--lang", "en", "skills", "build",
+                         "count files larger than 1 mb in " + missing,
+                         "--writer", "template", "--args", missing], h)
+        check("the path you gave is not there" in out,
+              "the missing path was not said out loud: %s" % out[-500:])
+        check(missing in out, "the message does not name the path that is missing: %s" % out[-500:])
+        check("as an example" in out, "the message does not say the input was changed: %s" % out[-500:])
+        check("not an answer about what you asked for" in out,
+              "the result is not marked as being about a different folder: %s" % out[-500:])
+        found = []
+        root = os.path.join(h, "skills")
+        for name in os.listdir(root) if os.path.isdir(root) else []:
+            meta = os.path.join(root, name, "skill.json")
+            if os.path.isfile(meta):
+                found.append(json.load(open(meta, encoding="utf-8")))
+        check(found, "no skill record was written")
+        swapped = [m.get("input_swapped") for m in found if m.get("input_swapped")]
+        check(swapped, "the record does not say the input was swapped: %s" % found[0].get("name"))
+        check(swapped[0].get("asked") == missing,
+              "the record does not keep the path that was asked for: %s" % swapped[0])
+        # ومسار موجود: مفيش تبديل، ومفيش كلام عن فولدر تاني
+        real = tempfile.mkdtemp(prefix="ain_real_")
+        try:
+            code2, out2 = run(["--lang", "en", "skills", "build",
+                               "count files larger than 1 mb in " + real,
+                               "--writer", "template", "--args", real], h)
+            check("the path you gave is not there" not in out2,
+                  "a path that exists was reported as missing: %s" % out2[-400:])
+        finally:
+            shutil.rmtree(real, ignore_errors=True)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_relative_model_path_that_escapes_the_data_folder_is_refused():
+    """مسار نسبي فيه «..» يطلع بره فولدر البيانات: مش بيتحمّل على إنه الموديل."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import json as _json
+    h = home()
+    os.environ["AIN_HOME"] = h
+    escaped = os.path.join(os.path.dirname(h), "ain_escape_%d.gguf" % os.getpid())
+    try:
+        with open(escaped, "wb") as fh:
+            fh.write(b"y" * 64)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        brain = os.path.join(h, "brain")
+        os.makedirs(os.path.join(brain, "runner"), exist_ok=True)
+        with open(os.path.join(brain, "runner", "llama-cli"), "w") as fh:
+            fh.write("runner")
+        with open(os.path.join(brain, "brain.json"), "w", encoding="utf-8") as fh:
+            _json.dump({"version": 1, "installed_at": 1, "installed_at_text": "2026-01-01 10:00",
+                        "gpu": {"offload": False, "reason": "CPU", "reason_en": "CPU"},
+                        "runner": {"tag": "b", "asset": "a.zip",
+                                   "path": os.path.join(brain, "runner", "llama-cli")},
+                        "model": {"key": "1.5b", "repo": "r", "file": "m.gguf", "params": "1.5B",
+                                  "license": "x", "path": os.path.relpath(escaped, h),
+                                  "size": 64}}, fh)
+        check(ain_brain.model_path_problem() == os.path.abspath(escaped),
+              "a relative path that escapes the data folder was not flagged: %r"
+              % (ain_brain.model_path_problem(),))
+        check(ain_brain.info() is None, "a model outside the data folder was accepted as installed")
+        code, out = run(["--lang", "en", "brain", "status"], h)
+        check(code == 0, "brain status exited %d: %s" % (code, out[-300:]))
+        check("outside ain's data folder" in out,
+              "the status screen does not say the path is outside: %s" % out[-500:])
+        check("I will not load it as the model" in out,
+              "the status screen does not say it refuses to load it: %s" % out[-500:])
+    finally:
+        try:
+            os.remove(escaped)
+        except OSError:
+            pass
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
