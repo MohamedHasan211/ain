@@ -991,7 +991,9 @@ def cmd_doctor(args):
     # and the install workflow runs doctor and fails on a non-zero exit.
     try:
         import ain_doctor
-    except ImportError:
+    except ModuleNotFoundError as exc:
+        if exc.name != "ain_doctor":
+            raise
         ain_doctor = None
     if ain_doctor is not None:
         return ain_doctor.run()
