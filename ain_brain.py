@@ -171,6 +171,22 @@ def model_sha(repo, filename):
     return ""
 
 
+def asset_digest(asset):
+    """بصمة sha256 اللي جيت هب بينشرها للأصل، أو "" لو مش منشورة.
+
+    الأصل اللي مش منشور له بصمة مايتعاملش على إن حجمه تأكيد: الحجم مش بصمة.
+    """
+    digest = (asset or {}).get("digest") or ""
+    if not isinstance(digest, str):
+        return ""
+    digest = digest.strip().lower()
+    if digest.startswith("sha256:"):
+        digest = digest[len("sha256:"):]
+    if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+        return digest
+    return ""
+
+
 def sha256_of(path, chunk=1024 * 1024):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -264,6 +280,38 @@ def download(url, dest, expected=0, label="", sha256=None):
             raise RuntimeError("البصمة مش مطابقة: المتوقع %s واللي نزل %s" % (sha256[:12], real[:12]))
     os.replace(part, dest)
     return dest, got, time.time() - started
+
+
+def install_runner(archive_path, runner_dir):
+    """بيفك المشغّل في فولدر جانبي، وبيبدّل بس لما يلاقي llama-cli جواه.
+
+    بيرجع (مسار المشغّل أو None، رسالة). لو الفك فشل أو مفيش مشغّل، الفولدر
+    القديم بيفضل زي ما هو: التثبيت الشغال مايتلمسش.
+    """
+    staging = runner_dir + ".new"
+    if os.path.isdir(staging):
+        shutil.rmtree(staging, ignore_errors=True)
+    try:
+        extract_archive(archive_path, staging)
+        found = None
+        for root, _dirs, files in os.walk(staging):
+            for name in files:
+                if name in ("llama-cli.exe", "llama-cli"):
+                    found = os.path.join(root, name)
+                    break
+            if found:
+                break
+        if not found:
+            shutil.rmtree(staging, ignore_errors=True)
+            return None, "مفيش llama-cli جوه الأرشيف، والمشغّل القديم فضل مكانه زي ما هو."
+        rel = os.path.relpath(found, staging)
+        if os.path.isdir(runner_dir):
+            shutil.rmtree(runner_dir)
+        os.replace(staging, runner_dir)
+        return os.path.join(runner_dir, rel), ""
+    except Exception as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        return None, "فشل فك الضغط: %s — والمشغّل القديم فضل مكانه زي ما هو." % exc
 
 
 def extract_archive(path, dest):
@@ -680,9 +728,21 @@ def cmd_setup(args):
     say("")
     say("1) المشغّل:")
     runner_archive = os.path.join(dl_dir, asset["name"])
+    runner_sha = asset_digest(asset)
+    if not runner_sha:
+        # الحجم مش بصمة. من غير بصمة منشورة، مفيش تأكيد إن اللي نزل هو اللي المنشور،
+        # فمش بنسطّب حاجة. اللي شغال على الجهاز بيفضل زي ما هو.
+        say2("  الإصدار %s مش ناشر بصمة sha256 للأرشيف ده، فمش هسطّبه: الحجم مش تأكيد."
+             % release.get("tag_name"),
+             "  Release %s publishes no sha256 for that archive, so I will not install it: size is not verification."
+             % release.get("tag_name"))
+        say2("  اللي شغال على الجهاز زي ما هو، ومفيش حاجة اتغيرت.",
+             "  Whatever works on this machine stays as it is, and nothing was changed.")
+        return 2
+    say("  بصمة الأرشيف منشورة (%s...)، وهتتأكد بعد التنزيل." % runner_sha[:12])
     try:
         path, size, took = download(asset["browser_download_url"], runner_archive, runner_size,
-                                    "المشغّل %s" % release.get("tag_name"))
+                                    "المشغّل %s" % release.get("tag_name"), sha256=runner_sha)
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
@@ -691,34 +751,9 @@ def cmd_setup(args):
         return 2
     say("  نزل %s في %s" % (human(size), elapsed_word(took)))
     say("  بفك الضغط جوه %s" % runner_dir)
-    staging = runner_dir + ".new"
-    try:
-        if os.path.isdir(staging):
-            shutil.rmtree(staging)
-        extract_archive(path, staging)
-        found = None
-        for root, _dirs, files in os.walk(staging):
-            for name in files:
-                if name in ("llama-cli.exe", "llama-cli"):
-                    found = os.path.join(root, name)
-                    break
-            if found:
-                break
-        if not found:
-            say("  مفيش llama-cli جوه الأرشيف. المشغّل القديم فضل مكانه زي ما هو.")
-            shutil.rmtree(staging, ignore_errors=True)
-            return 2
-        # بنبدّل بس بعد ما لقينا المشغّل الجديد فعلاً، فالقديم مايضيعش لو الفك فشل.
-        if os.path.isdir(runner_dir):
-            shutil.rmtree(runner_dir)
-        os.replace(staging, runner_dir)
-    except Exception as exc:
-        say("  فشل فك الضغط: %s" % exc)
-        say("  المشغّل القديم فضل مكانه زي ما هو.")
-        return 2
-    binary = find_runner()
+    binary, problem = install_runner(path, runner_dir)
     if not binary:
-        say("  مفيش llama-cli جوه الأرشيف. ده غريب، ومش هكمّل.")
+        say2("  %s" % problem, "  %s" % problem)
         return 2
     say("  المشغّل: %s" % binary)
     try:
@@ -731,10 +766,15 @@ def cmd_setup(args):
     model_path = os.path.join(models_dir, spec["file"])
     try:
         published_sha = model_sha(spec["repo"], spec["file"])
-        if published_sha:
-            say("  بصمة الملف منشورة، وهتتأكد بعد التنزيل.")
+        if not published_sha:
+            # نفس القاعدة: من غير بصمة منشورة، الحجم مش تأكيد.
+            say2("  Hugging Face مش ناشر بصمة للملف ده، فمش هنزّله: الحجم مش تأكيد.",
+                 "  Hugging Face publishes no digest for that file, so I will not download it: size is not verification.")
+            say2("  مفيش حاجة اتغيرت على الجهاز.", "  Nothing on this machine was changed.")
+            return 2
+        say("  بصمة الملف منشورة (%s...)، وهتتأكد بعد التنزيل." % published_sha[:12])
         path, size, took = download(model_url, model_path, model_size, "الموديل",
-                                    sha256=published_sha or None)
+                                    sha256=published_sha)
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
@@ -765,11 +805,12 @@ def cmd_setup(args):
         "installed_at": time.time(),
         "installed_at_text": time.strftime("%Y-%m-%d %H:%M:%S"),
         "runner": {"tag": release.get("tag_name"), "asset": asset["name"],
-                   "path": rel_runner, "size": runner_size},
+                   "path": rel_runner, "size": runner_size,
+                   "sha256": runner_sha, "verified": "sha256"},
         "model": ({"key": key, "repo": spec["repo"], "file": spec["file"],
                    "params": spec["params"], "license": spec["license"],
                    "path": rel_model, "size": size,
-                   "sha256": (published_sha or "")} if key != "coder" else _answer_model_record()),
+                   "sha256": published_sha, "verified": "sha256"} if key != "coder" else _answer_model_record()),
     })
     # موديل الكود بيفضل جنب الموديل العام: ده بيجاوب، وده بيكتب الكود.
     if key == "coder" and old_model and old_model != rel_model:
