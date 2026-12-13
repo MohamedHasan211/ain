@@ -416,6 +416,7 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None):
     arch = "arm64" if arm else "x64"
     main, runtime = split_assets(assets)
     why = ""
+    why_en = ""
     pattern = None
     if system == "windows":
         cpu = "bin-win-cpu-arm64.zip" if arm else "bin-win-cpu-x64.zip"
@@ -448,16 +449,71 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None):
                 if (int(match.group(1)), int(match.group(2))) == version:
                     runtime_asset = cand
                     break
-            return {"asset": asset, "runtime": runtime_asset, "why": ""}
-        if driver_cuda and too_new:
+            return {"asset": asset, "runtime": runtime_asset, "why": "", "why_en": ""}
+        if driver_cuda is None:
+            why = "مقدرتش أقرا إصدار CUDA بتاع الـdriver من nvidia-smi"
+            why_en = "could not read the driver's CUDA version from nvidia-smi"
+        elif too_new:
             why = ("الـdriver بيشيل CUDA %d.%d، وأقل حزمة CUDA منشورة محتاجة %d.%d"
                    % (driver_cuda[0], driver_cuda[1], min(too_new)[0], min(too_new)[1]))
+            why_en = ("the driver supports CUDA %d.%d and the oldest published CUDA build needs %d.%d"
+                      % (driver_cuda[0], driver_cuda[1], min(too_new)[0], min(too_new)[1]))
         else:
-            why = "مفيش حزمة CUDA منشورة للنظام ده (%s/%s)" % (platform.system(), platform.machine())
+            why = ("مفيش حزمة CUDA للمعمارية دي (%s/%s)"
+                   % (platform.system(), platform.machine()))
+            why_en = ("there is no CUDA build for this architecture (%s/%s)"
+                      % (platform.system(), platform.machine()))
     for asset in main:
         if asset["name"].endswith(cpu):
-            return {"asset": asset, "runtime": None, "why": why}
-    return {"asset": None, "runtime": None, "why": why}
+            return {"asset": asset, "runtime": None, "why": why, "why_en": why_en}
+    return {"asset": None, "runtime": None, "why": why, "why_en": why_en}
+
+
+def plan_runner(assets, gpu_name=None, driver_cuda=None):
+    """قرار المشغّل كله في مكان واحد: الحزمة، الـruntime، وهل نعتمد على الكارت.
+
+    القاعدة: مفيش offload إلا لو الحزمة نفسها CUDA، وإصدار الـdriver مقروء
+    ومغطّي إصدار الحزمة، والمعمارية مدعومة. أي واحدة مش متأكد منها = CPU،
+    والسبب بيتقال صريح بدل ما يتقال «بيشغّل على الكارت» وهو مش شغال.
+
+    بيرجع dict: asset، runtime، offload، reason_ar، reason_en.
+    """
+    # من غير إصدار driver مقروء مفيش توافق نعرف نتأكد منه: CPU.
+    want_gpu = bool(gpu_name) and driver_cuda is not None
+    picked = pick_asset(assets, want_gpu=want_gpu, driver_cuda=driver_cuda)
+    asset = picked.get("asset")
+    offload = bool(asset) and bool(gpu_name) and "cuda" in (asset.get("name") or "").lower()
+    if not gpu_name:
+        reason_ar = "CPU: مفيش كارت NVIDIA على الجهاز"
+        reason_en = "CPU: there is no NVIDIA card on this machine"
+    elif offload:
+        version = ""
+        match = re.search(r"-cuda-(\d+)\.(\d+)", asset["name"])
+        if match:
+            version = " %s.%s" % (match.group(1), match.group(2))
+        reason_ar = "CUDA%s على الكارت %s (الـdriver بيشيل CUDA %d.%d)" % (
+            version, gpu_name, driver_cuda[0], driver_cuda[1])
+        reason_en = "CUDA%s on the %s card (the driver supports CUDA %d.%d)" % (
+            version, gpu_name, driver_cuda[0], driver_cuda[1])
+    elif gpu_name and driver_cuda is None:
+        reason_ar = ("CPU: مقدرتش أقرا إصدار CUDA بتاع الـdriver من nvidia-smi، "
+                     "فمش هعتمد على الكارت والرد هيبقى على المعالج")
+        reason_en = ("CPU: I could not read the driver's CUDA version from nvidia-smi, "
+                     "so I will not rely on the card and answers run on the CPU")
+    else:
+        reason_ar = "CPU: %s" % (picked.get("why") or "مفيش حزمة CUDA مناسبة")
+        reason_en = "CPU: %s" % (picked.get("why_en") or "no suitable CUDA build")
+        reason_ar += "، فالرد هيبقى على المعالج مش على الكارت"
+        reason_en += ", so answers run on the CPU, not on the card"
+    return {"asset": asset, "runtime": picked.get("runtime"), "offload": offload,
+            "reason_ar": reason_ar, "reason_en": reason_en}
+
+
+def launch_flags(offload, max_tokens, ctx, threads):
+    """أعلام التشغيل. عدد طبقات الكارت بيتبع الحزمة اللي اتسطّبت، مش وجود الكارت."""
+    return ["-st", "-n", str(max_tokens), "-c", str(ctx), "--temp", "0",
+            "-ngl", "99" if offload else "0",
+            "--no-warmup", "-t", str(threads), "--seed", "42"]
 
 
 def find_runner():
@@ -654,7 +710,8 @@ def cmd_setup(args):
                  "so much of it runs on the CPU, answers get slow (minutes, not seconds), "
                  "and the download is 3.3 GB instead of 1.0."
                  % human(vram_mb * 1024 * 1024))
-        say("بدوّر على مشغّل llama.cpp بنسخة CUDA:")
+        say2("بدوّر على مشغّل llama.cpp. بفضّل نسخة CUDA لو الـdriver بيشيلها:",
+             "Looking for a llama.cpp build. I prefer a CUDA build if the driver supports it:")
     else:
         say("مفيش كارت NVIDIA على الجهاز، فهنستخدم نسخة CPU.")
         say("بدوّر على مشغّل llama.cpp بنسخة CPU:")
@@ -679,19 +736,18 @@ def cmd_setup(args):
              "(GitHub's limit resets on its own); if it repeats, check the connection.")
         return 2
     driver_cuda = driver_cuda_version()
-    picked = pick_asset(release.get("assets", []), want_gpu=use_gpu, driver_cuda=driver_cuda)
-    asset = picked.get("asset")
-    runtime_asset = picked.get("runtime")
-    if use_gpu and driver_cuda:
+    plan = plan_runner(release.get("assets", []), gpu_name=gpu_name, driver_cuda=driver_cuda)
+    asset = plan.get("asset")
+    runtime_asset = plan.get("runtime")
+    use_gpu = bool(plan.get("offload"))
+    if gpu_name and driver_cuda:
         say2("  الـdriver بيشيل CUDA %d.%d." % (driver_cuda[0], driver_cuda[1]),
              "  The driver supports CUDA %d.%d." % (driver_cuda[0], driver_cuda[1]))
-    if use_gpu and asset is not None and "cuda" not in asset["name"].lower():
-        # الحزمة اللي هتنزل مش CUDA: لازم أقول ليه، مش أسكت وأشغّل على المعالج.
-        say2("  الحزمة اللي هتنزل مش CUDA: %s." % (picked.get("why") or "مفيش حزمة CUDA مناسبة"),
-             "  The package that will be used is not a CUDA build: %s."
-             % (picked.get("why") or "no suitable CUDA build"))
-        say2("  يعني الرد هيبقى على المعالج، مش على كارت الشاشة. ده مش خطأ في التسطيب.",
-             "  So answers run on the CPU, not the graphics card. That is not an install error.")
+    # الحزمة اللي هتنزل هي اللي بتحدد لو الرد هيمشي على الكارت ولا لأ.
+    say2("  الاختيار: %s" % plan["reason_ar"], "  Choice: %s" % plan["reason_en"])
+    if gpu_name and not use_gpu:
+        say2("  يعني مش هعتمد على الكارت في الرد. ده مش خطأ في التسطيب.",
+             "  So I will not rely on the card for answers. That is not an install error.")
     if not asset:
         names = [a.get("name", "") for a in release.get("assets", [])]
         say2("  مفيش نسخة مناسبة لنظامك (%s/%s) في الإصدار %s."
@@ -919,8 +975,8 @@ def cmd_setup(args):
     write_json(brain_json_path(), {
         "version": 1,
         "gpu": {"name": gpu_name, "vram_mb": vram_mb, "offload": use_gpu,
-                "reason": ("CUDA لأن فيه كارت NVIDIA %s بـ %s" % (gpu_name, human(vram_mb * 1024 * 1024)))
-                          if use_gpu else "CPU لأن مفيش كارت NVIDIA على الجهاز"},
+                "driver_cuda": ("%d.%d" % driver_cuda) if driver_cuda else "",
+                "reason": plan["reason_ar"], "reason_en": plan["reason_en"]},
         "installed_at": time.time(),
         "installed_at_text": time.strftime("%Y-%m-%d %H:%M:%S"),
         "runner": {"tag": release.get("tag_name"), "asset": asset["name"],
@@ -989,8 +1045,10 @@ def cmd_status(args):
     say("  حجم الموديل على القرص: %s" % human(model.get("size", 0)))
     say("  المشغّل: llama.cpp %s (%s)" % (runner.get("tag", "؟"), runner.get("asset", "؟")))
     gpu = data.get("gpu") or {}
-    say("  المشغّل اللي اتختار: %s" % (gpu.get("reason") or
-        ("CUDA لأن فيه كارت NVIDIA" if gpu.get("offload") else "CPU لأن مفيش كارت NVIDIA على الجهاز")))
+    say2("  المشغّل اللي اتختار: %s" % (gpu.get("reason") or "مش مسجّل"),
+         "  the build that was chosen: %s" % (gpu.get("reason_en") or gpu.get("reason") or "not recorded"))
+    say2("  الرد على: %s" % ("الكارت" if gpu.get("offload") else "المعالج (مش الكارت)"),
+         "  answers run on: %s" % ("the graphics card" if gpu.get("offload") else "the CPU, not the card"))
     say("  المسار: %s" % os.path.dirname(data["model_path"]))
     exists, writable, free, total = dir_report(brain_dir())
     if exists:
@@ -1035,13 +1093,11 @@ def run_model(binary, model_path, question, passages, max_tokens=160, ctx=1536):
         user = "السؤال: %s\n\nالمقاطع:\n%s\n\nالإجابة:" % (question, ctx_text)
     threads = str(max(1, min(cpu_count(), 8)))
     gpu = (read_json(brain_json_path()) or {}).get("gpu") or {}
-    ngl = "99" if gpu.get("offload") else "0"
     cmd = [binary, "-m", model_path]
     if passages is not None:
         cmd += ["-sys", SYS_PROMPT]
-    cmd += ["-p", user, "-st",
-           "-n", str(max_tokens), "-c", str(ctx), "--temp", "0", "-ngl", ngl,
-           "--no-warmup", "-t", threads, "--seed", "42"]
+    cmd += ["-p", user]
+    cmd += launch_flags(bool(gpu.get("offload")), max_tokens, ctx, threads)
     started = time.time()
     try:
         proc = subprocess.run(cmd, capture_output=True, env=env, timeout=600,
