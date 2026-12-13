@@ -1125,6 +1125,12 @@ def cmd_live_setup(args):
             say("  مفيش نسخة مناسبة من المشغّل للنظام ده. السمع مش هيشتغل هنا، والباقي شغال.")
             return 2
         say("  %s — %s" % (asset["name"], human(asset["size"])))
+        if not getattr(args, "yes", False):
+            say2("  ده اللي هيتنزّل: %s. مفيش ولا ملف اتنزّل." % human(asset["size"]),
+                 "  That is %s to download. No file has been downloaded." % human(asset["size"]))
+            say2("  لو ده اللي عايزه: ain live setup --yes",
+                 "  If that is what you want: ain live setup --yes")
+            return 2
         archive = os.path.join(target, asset["name"])
         asset_sha = ain_brain.asset_digest(asset)
         if not asset_sha:
@@ -1248,6 +1254,7 @@ def add_subcommands(sub):
     q.set_defaults(func=cmd_live_cost)
 
     q = dsub.add_parser("setup", help="ينزّل whisper.cpp وموديل التفريغ (جوه فولدر البيانات)")
+    q.add_argument("--yes", action="store_true", help="من غير سؤال قبل التنزيل")
     q.add_argument("--lang", default=None,
                    help="لغة التفريغ: ar (افتراضي)، en، أو auto للكشف التلقائي")
     q.add_argument("--model", default=None, choices=[None, "base", "small"],
