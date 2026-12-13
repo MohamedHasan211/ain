@@ -932,15 +932,16 @@ def build_parser():
 
 def commit_suffix():
     """الكوميت اللي اتسطّبت منه النسخة، لو المثبّت كتبه. عشان نعرف بنتكلم عن إيه بالظبط."""
-    try:
-        path = os.path.join(HOME, "ain.commit")
-        if os.path.isfile(path):
-            with open(path, encoding="ascii", errors="replace") as fh:
-                sha = fh.read().strip()
-            if sha:
-                return " (commit %s)" % sha[:12]
-    except Exception:
-        pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "ain.commit"), os.path.join(HOME, "ain.commit")):
+        try:
+            if os.path.isfile(path):
+                with open(path, encoding="ascii", errors="replace") as fh:
+                    sha = fh.read().strip()
+                if sha:
+                    return " (commit %s)" % sha[:12]
+        except Exception:
+            continue
     return ""
 
 
