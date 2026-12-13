@@ -529,6 +529,28 @@ def dual_use(tree):
     return out
 
 
+def unpaired_prints(tree):
+    """[(table, line, english name)] where a print call shows only the Arabic half.
+
+    Some Arabic tables have an English twin (KIND_AR and KIND_EN) and are meant to be
+    printed as a pair through say2. An allowlist entry that says "printed next to its
+    English at three sites" is a promise; this is the check that keeps it, so the
+    entry cannot quietly become an excuse when a fourth site passes only the Arabic.
+    """
+    out = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or _call_name(call) not in PRINT_FUNCS:
+            continue
+        names = {n.id for arg in call.args for n in ast.walk(arg) if isinstance(n, ast.Name)}
+        for name in sorted(names):
+            if not name.endswith("_AR"):
+                continue
+            twin = name[:-3] + "_EN"
+            if twin not in names:
+                out.append((name, call.lineno, twin))
+    return out
+
+
 def self_check():
     """Problems that make this gate meaningless. Empty means it can be trusted.
 
@@ -563,6 +585,7 @@ def self_check():
             problems.append("ain_help_en.HELP_EN is empty: no help line can match anything")
     scanned = 0
     DUAL_USE[:] = []
+    UNPAIRED[:] = []
     for name in SOURCES:
         path = os.path.join(ROOT, name)
         if not os.path.isfile(path):
@@ -593,6 +616,7 @@ def scope_problems(declared):
 
 
 DUAL_USE = []
+UNPAIRED = []
 
 
 def coverage():
@@ -601,6 +625,7 @@ def coverage():
     gaps = []
     per_file = []
     DUAL_USE[:] = []
+    UNPAIRED[:] = []
     for name in SOURCES:
         path = os.path.join(ROOT, name)
         if not os.path.isfile(path):
@@ -609,6 +634,8 @@ def coverage():
             tree = ast.parse(f.read())
         for holder, values, path_line, print_line in dual_use(tree):
             DUAL_USE.append((name, holder, values, path_line, print_line))
+        for table, line, twin in unpaired_prints(tree):
+            UNPAIRED.append((name, table, line, twin))
         found = scan_file(path)
         for scope, hits in (found.get("scope_hits") or {}).items():
             SCOPE_SEEN[(name, scope)] = hits
@@ -645,6 +672,12 @@ def main(argv):
                               totals["allowed"], totals["unaccounted"]))
     print("not scanned, by name: %s (the translation tables themselves)"
           % ", ".join(TABLES))
+    if UNPAIRED:
+        print("")
+        print("a print call shows the Arabic half of a table without its English twin (%d):"
+              % len(UNPAIRED))
+        for fname, table, line, twin in UNPAIRED:
+            print("  %s:%d  %s printed without %s" % (fname, line, table, twin))
     if DUAL_USE:
         marked = {holder for (fname, holder) in DUAL_USE_OK}
         print("")
