@@ -63,6 +63,11 @@ def load_conf():
     conf = read_json(CONF_PATH, {}) or {}
     conf.setdefault("folders", [])
     conf.setdefault("times", list(DEFAULT_TIMES))
+    # الاسم القديم pages_budget كان بيتساب، والافتراضي كان بيتحط فوقه،
+    # فالجولة تقرا ٣٠٠ والسطر يطبع حاجة تانية. بننقل الرقم القديم لاسمه
+    # الجديد مرة واحدة، وبعدها مفيش اتنين يقولوا رقمين.
+    if not conf.get("seconds_budget") and conf.get("pages_budget"):
+        conf["seconds_budget"] = conf["pages_budget"]
     conf.setdefault("seconds_budget", DEFAULT_BUDGET)
     return conf
 
@@ -160,6 +165,22 @@ def pick_subject(conf):
     return None, "كل المواضيع خلصت"
 
 
+def budget_seconds(conf):
+    """سقف التعلّم بالثواني، من مكان واحد.
+
+    `seconds_budget` هو الاسم الصح. `pages_budget` اسم قديم لسه في إعدادات
+    ناس، وبيتقري كثواني برضه عشان السطر اللي بيتطبع والجولة يتفقوا.
+    """
+    for key in ("seconds_budget", "pages_budget"):
+        try:
+            value = int(conf.get(key) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            return value
+    return DEFAULT_BUDGET
+
+
 def load_state():
     import ain_learn
     return ain_learn.load_state()
@@ -168,7 +189,7 @@ def load_state():
 def learn_once(conf, run_id):
     """بياخد موضوع واحد ويكمّل فيه لحد ما الميزانية تخلص."""
     import ain_learn
-    budget = int(conf.get("seconds_budget", conf.get("pages_budget", DEFAULT_BUDGET)))
+    budget = budget_seconds(conf)
     before = pages_by_subject()
     subject, why = pick_subject(conf)
     if not subject:
@@ -524,7 +545,7 @@ def cmd_auto_setup(args):
     if os.name != "nt":
         say("عين: الإعدادات اتحفظت (المواعيد: %s، سقف التعلّم: %s)."
             % ("، ".join(conf["times"]),
-               secs_word(int(conf.get("seconds_budget") or DEFAULT_BUDGET))))
+               secs_word(budget_seconds(conf))))
         say("تسجيل المهمة المجدولة بيحصل على ويندوز بس. الجولة نفسها شغالة في أي مكان: ain auto run")
         return 2
     xml = task_xml(conf)
@@ -536,7 +557,7 @@ def cmd_auto_setup(args):
     say("  المواعيد: %s كل يوم" % "، ".join(conf["times"]))
     say("  بتشتغل بحسابك (%s)، من غير أي باسورد محفوظ، وبأقل صلاحيات." % os.environ.get("USERNAME", "؟"))
     say("  لو الجهاز كان مقفول في الميعاد، بتشتغل أول ما يرجع (StartWhenAvailable).")
-    say("  سقف التعلّم في الجولة: %s." % secs_word(int(conf.get("seconds_budget") or DEFAULT_BUDGET)))
+    say("  سقف التعلّم في الجولة: %s." % secs_word(budget_seconds(conf)))
     res = schtasks(["/Create", "/TN", TASK_NAME, "/XML", path, "/F"])
     out = (res.stdout or "") + (res.stderr or "")
     if res.returncode != 0:
@@ -676,7 +697,7 @@ def cmd_auto_status(args):
     conf = load_conf()
     say("عين: الجولة التلقائية")
     say("  المواعيد: %s" % "، ".join(conf.get("times") or DEFAULT_TIMES))
-    say("  سقف التعلّم في الجولة: %s" % secs_word(int(conf.get("seconds_budget") or DEFAULT_BUDGET)))
+    say("  سقف التعلّم في الجولة: %s" % secs_word(budget_seconds(conf)))
     folders = conf.get("folders") or []
     say("  الفولدرات المراقبة: %s" % ("، ".join(folders) if folders else "مفيش"))
     if os.name == "nt":
