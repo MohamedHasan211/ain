@@ -128,6 +128,36 @@ jobs:
           if (-not $landed) { Write-Host "the documented line installed nothing"; exit 1 }
           if ($v -notmatch 'ain ') { Write-Host "the installed copy does not answer --version"; exit 1 }
 
+      - name: the typing check against a field that really has focus
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          # الفحص اللي كان مش ممكن يتنفّذ: عشان تشغّله لازم تكتب في الكونسول، والكونسول
+          # بياخد التركيز. هنا بنفتح Notepad وبنحط التركيز على خانته بـ UI Automation،
+          # وبعدها بنشغّل الفحص، فبياخد قراءة حقيقية بدل "مقدرتش أختبره هنا".
+          $ErrorActionPreference = 'Continue'
+          $p = Start-Process notepad -PassThru
+          Start-Sleep -Seconds 2
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          $root = [System.Windows.Automation.AutomationElement]::RootElement
+          $byPid = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+          $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $byPid)
+          if ($win -eq $null) { Write-Host "the notepad window was not found"; try { Stop-Process -Id $p.Id -Force } catch {}; exit 1 }
+          $byEdit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+          $edit = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byEdit)
+          if ($edit -eq $null) { Write-Host "the notepad text field was not found"; try { Stop-Process -Id $p.Id -Force } catch {}; exit 1 }
+          $edit.SetFocus()
+          Start-Sleep -Milliseconds 700
+          $out = (& python ain.py doctor --lang en --typing-after 0 2>&1 | Out-String)
+          Write-Host $out
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('### the typing check (Windows)', '', '```', $out, '```')
+          try { Stop-Process -Id $p.Id -Force } catch {}
+          if ($out -notmatch 'typing into a field: works') {
+            Write-Host "the typing check did not work against a field that had focus"
+            exit 1
+          }
+
       - name: ain doctor on a real Windows runner
         if: runner.os == 'Windows'
         shell: bash
@@ -161,6 +191,13 @@ jobs:
           echo "verdicts: $n"
           echo "verdicts: $n" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           if [ "$n" != "11" ]; then echo "ain doctor printed $n verdicts, expected 11"; exit 1; fi
+          # القفل مش زي باقي الأحكام: لو السجل مش عارف نسخته، الأداة مش عارفة تفرّق
+          # قفلها عن قفل حد تاني. الحكم ده لازم يكون "شغال"، مش "معلومة".
+          if ! printf '%s\n' "$out" | grep -qE 'the lock: works - '; then
+            echo "the lock check does not work on this runner:"
+            printf '%s\n' "$out" | grep -E 'the lock' || true
+            exit 1
+          fi
 
       - name: the walker asset matches its published hash
         if: runner.os == 'Linux'
