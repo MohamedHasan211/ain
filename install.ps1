@@ -1,7 +1,14 @@
 ﻿# عين (ain) - تثبيت بسطر واحد.
 # لازم يتحفظ UTF-8 بعلامة BOM: PowerShell 5.1 بيقرا الملف من غير BOM كـANSI،
 # وبايتات العربي بتتحوّل لعلامات تنصيص، فالسكربت كله بيفشل في القراءة.
-#   irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 | iex
+# السطر اللي بيتقال للناس، ونفسه في README:
+#   $p = Join-Path $env:TEMP 'ain-install.ps1'; irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
+# ليه مش irm | iex: ده اللي وقع على أول جهاز ويندوز حقيقي. المحتوى بيرجع
+# وعلامة BOM في أوله، و iex بيقراها جزء من أول سطر، فأول سطر (وهو تعليق)
+# بيتنفّذ كأمر، و param ما بتبقاش أول حاجة في البلوك فبتتقرا كأنها أمر.
+# الطريقة اللي فوق بتنزّل الملف زي ما هو وبتشغّله بـ -File: الملف بيتقرا
+# بالـ BOM بتاعه زي أي سكربت، و param بتتبني صح. و -ExecutionPolicy Bypass
+# على العملية اللي بتتشغّل دي بس، عشان جهاز فيه Restricted مايقفش.
 param([string]$Commit = '', [switch]$Register)
 
 $ErrorActionPreference = 'Stop'
@@ -267,7 +274,7 @@ try {
 }
 
 Write-Host ""
-Say-Pair "ain is installed, and the installed copy was checked and runs. Open a NEW window (important, so PATH is re-read) and type:" "عين اتثبت، والنسخة المتسطّبة اتفحصت وبتشتغل. افتح نافذة جديدة (مهم، عشان الـ PATH يتقرا من جديد) واكتب:"
+Say-Pair "ain is installed, and the installed copy was checked and runs. Open a NEW window, and a normal one (not Administrator), so PATH is re-read, then type:" "عين اتثبت، والنسخة المتسطّبة اتفحصت وبتشتغل. افتح نافذة جديدة عادية (مش Administrator) عشان الـ PATH يتقرا من جديد، وبعدها اكتب:"
 Write-Host "  ain index" -ForegroundColor Cyan
 if ($AIN_UI_LANG -eq 'ar') {
     Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (الفولدر اللي عايزه يراقبه)' -ForegroundColor Cyan
