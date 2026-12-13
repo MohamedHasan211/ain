@@ -1314,7 +1314,10 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         # بتتقال بدل ما تتخفي.
         record["scope_note"] = ("nothing in your request says whether subfolders count, so "
                                 "I counted everything under the folder")
-    record["status"] = "ok" if ok else "gave_up"
+    if record.get("status") != "written":
+        # مهارة كتبها الموديل ومتشغّلتش: «فشلت» غلط، لأن الكود اتحفظ وموجود.
+        # الحالة لازم تقول الحقيقة اللي المستخدم محتاجها: اتكتبت، ومتشغّلتش.
+        record["status"] = "ok" if ok else "gave_up"
     # الحكم اللي اتوصلنا له في آخر محاولة هو اللي بيتسجل: «اتحقق على عيّنة»
     # حاجة، و«سطر SELF-TEST متفق مع نتيجته» حاجة تانية، ومش نفس الحكم.
     if ok and verification:
@@ -1377,7 +1380,8 @@ def cmd_skills(args):
         fact("skills", len(metas))
         say("مهارات عين (%d) في %s" % (len(metas), skills_root()))
         for meta in metas:
-            state = {"ok": "شغالة", "gave_up": "فشلت", "building": "بتتبني"}.get(
+            state = {"ok": "شغالة", "gave_up": "فشلت", "building": "بتتبني",
+                     "written": "اتكتبت ومش متشغّلة"}.get(
                 meta.get("status"), meta.get("status") or "؟")
             last = meta.get("last") or {}
             tail = ""
@@ -1407,6 +1411,10 @@ def cmd_skills(args):
         say("  الطلب: %s" % meta.get("need"))
         say("  الحالة: %s" % meta.get("status"))
         say("  الكاتب: %s" % meta.get("writer"))
+        if (meta.get("writer") or "template") != "template" and not meta.get("last"):
+            # كود الموديل ماتشغّلش: الحالة لازم تقول ده، ومانقولش إنه آمن.
+            say2("  الكود ده كتبه الموديل، ومانزلش يتشغّل. أنا مش بقول إنه آمن.",
+                 "  the model wrote this code and it was not run. I am not saying it is safe.")
         checks = {
             "verified": "اتحقق على عيّنة أنا عملتها",
             "self_check_only": "سطر SELF-TEST متفق مع نتيجته بس (مش تحقق)",
