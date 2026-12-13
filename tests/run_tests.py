@@ -830,7 +830,10 @@ def test_undo_puts_an_organized_file_back():
         # نفس اللوج تاني: الملف مش في المكان اللي اللوج بيقوله، فمفيش نجاح.
         code, out = run(["do", "undo", log, "--yes"], h)
         check(code != 0, "a second undo of the same log still exited 0")
-        check("nothing can go back" in out, "the second undo did not say nothing can go back: %s" % out[-300:])
+        check("this run puts nothing back" in out,
+              "the second undo did not say this run puts nothing back: %s" % out[-300:])
+        check("cannot confirm it is the same file" in out,
+              "the second undo did not say it cannot confirm the file: %s" % out[-400:])
     finally:
         shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(h, ignore_errors=True)
@@ -917,8 +920,10 @@ def test_undo_of_a_delete_restores_from_the_bin():
             check(not left, "the bin entry was left behind after the restore: %s" % left)
             code, out = run(["do", "undo", log, "--yes"], h, env_extra=extra)
             check(code != 0, "a second undo of a delete log still exited 0")
-            check("cannot put anything back" in out,
-                  "the second undo did not say it cannot put anything back: %s" % out[-300:])
+            check("this run puts nothing back" in out,
+                  "the second undo did not say this run puts nothing back: %s" % out[-300:])
+            check("cannot confirm it is the same file" in out,
+                  "the second undo did not say it cannot confirm the file: %s" % out[-400:])
     finally:
         shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(h, ignore_errors=True)
@@ -1009,6 +1014,74 @@ def test_high_impact_folders_are_refused():
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_repeat_undo_never_calls_the_existing_file_the_original():
+    """ترجيع تاني لنفس اللوج: يقول المسار الأصلي فيه إيه، ومايدّعيش إنه رجّع حاجة."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_undo_")
+    try:
+        src = os.path.join(work, "note.txt")
+        with open(src, "w") as fh:
+            fh.write("hello")
+        code, out = run(["do", "organize", work, "--yes"], h)
+        log = log_of(out)
+        check(code == 0 and log, "the sort did not run: %s" % out[-300:])
+        run(["do", "undo", log, "--yes"], h)
+        # نفس الحجم: ممكن يكون هو، وممكن لأ. الكلام لازم يفضل مش متأكد.
+        code, out = run(["do", "undo", log, "--yes"], h)
+        check(code != 0, "a repeat undo exited 0")
+        check("puts nothing back" in out, "the repeat undo did not say it puts nothing back: %s" % out[-300:])
+        check("with the size the log recorded" in out,
+              "the repeat undo did not report what is at the path: %s" % out[-400:])
+        check("cannot confirm it is the same file" in out,
+              "the repeat undo claimed the existing file is the original: %s" % out[-400:])
+        check("went back to its place" not in out, "the repeat undo claimed a restore happened")
+        # حجم مختلف: لازم يقول إن ده مش الملف اللي كان في اللوج.
+        with open(src, "w") as fh:
+            fh.write("a different length entirely")
+        code, out = run(["do", "undo", log, "--yes"], h)
+        check("different size than the log recorded" in out,
+              "a different file at the path was not named as different: %s" % out[-400:])
+        with open(src) as fh:
+            check(fh.read() == "a different length entirely", "the file at the path was touched")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_declared_self_test_is_checked():
+    """سطر SELF-TEST اللي الوصفة بتطلبه لازم يتقارن بالنتيجة، مش يتجاهل."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        sys.modules.pop("ain_skill", None)
+        import ain_skill
+        importlib.reload(ain_skill)
+        good = {"code": 0, "result": {"ok": True, "count": 7},
+                "self_test": {"count": "7"}, "self_test_line": "SELF-TEST: count=7"}
+        ok, why = ain_skill.verify(good, require_self_test=True)
+        check(ok, "a matching self-test was rejected: %s" % why)
+        missing = {"code": 0, "result": {"ok": True, "count": 7}, "self_test": {}, "self_test_line": ""}
+        ok, why = ain_skill.verify(missing, require_self_test=True)
+        check(not ok, "a missing self-test line passed verification")
+        check("SELF-TEST" in why, "the missing self-test was not named: %s" % why)
+        wrong = {"code": 0, "result": {"ok": True, "count": 7}, "self_test": {"count": "9"}}
+        ok, why = ain_skill.verify(wrong, require_self_test=True)
+        check(not ok, "a self-test that disagrees with the result passed verification")
+        unrelated = {"code": 0, "result": {"ok": True, "other": 7}, "self_test": {"count": "7"}}
+        ok, why = ain_skill.verify(unrelated, require_self_test=True)
+        check(not ok, "a self-test key the result does not report passed verification")
+        # الوصفات نفسها لازم تطبع السطر، وإلا الفحص مالوش معنى.
+        src = open(os.path.join(ROOT, "ain_skill.py"), encoding="utf-8").read()
+        check(src.count("SELF-TEST:") >= 4, "not every bundled recipe prints a self-test line")
+        check("require_self_test=True" in src, "the build flow does not require the self-test")
+    finally:
         shutil.rmtree(h, ignore_errors=True)
 
 
