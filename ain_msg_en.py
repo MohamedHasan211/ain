@@ -371,6 +371,13 @@ RULES = [
 
 
 
+    # --- ويندوز: أسطر ما بتطلعش على لينكس، فمفيش قاعدة كانت بتغطيها.
+    (r"^  الملف المطلوب: (.+) \(بيجي مع التثبيت، أو من إصدارات الريبو\)\.$",
+     r"  file needed: \1 (it comes with the install, or from the repo releases)."),
+    (r"^  المعالج: ([\d.]+)% \(([\d.]+) ثانية معالج في ([\d.]+) ثانية، (\d+) قراية نافذة\)\.$",
+     r"  CPU: \1% (\2 s of CPU over \3 s, \4 window reads)."),
+    (r"^  المعالج: مقدرتش أقيسه على النظام ده\.$",
+     "  CPU: could not measure it on this system."),
     # --- ain index / status / find / big / dup (ain.py)
     (r"^  شفت (\d+) ملف(?:ات)? في (\d+) فولدر(?:ات)?\.$", r"  saw \1 files in \2 folders."),
     (r"^  استثنيت فولدر واحد بالاسم \(.+\)\.$",
