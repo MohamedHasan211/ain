@@ -707,6 +707,24 @@ def is_installed():
 EXTRACT_RATIO = 2.7
 
 
+def archive_uncompressed_size(path):
+    """مجموع الأحجام غير المضغوطة من قايمة الأرشيف نفسه. صفر لو مش مقروء.
+
+    ده الرقم الصح للمساحة اللي هتتفك، مش حجم الأرشيف المضغوط.
+    """
+    try:
+        if path.endswith(".zip"):
+            with zipfile.ZipFile(path) as zf:
+                return sum(int(i.file_size) for i in zf.infolist())
+        if path.endswith((".tar.gz", ".tgz", ".tar")):
+            mode = "r:gz" if path.endswith((".tar.gz", ".tgz")) else "r"
+            with tarfile.open(path, mode) as tf:
+                return sum(int(m.size) for m in tf.getmembers() if m.isfile())
+    except Exception:
+        return 0
+    return 0
+
+
 def download_footprint(runner_size, runtime_size, model_sizes):
     """المساحة اللي لازم تكون فاضية قبل التنزيل: الأرشيف + اللي بيتفك منه + الموديلات.
 
@@ -1063,6 +1081,23 @@ def cmd_setup(args):
         say("  نفس الأمر هيكمّل من الجزء اللي نزل.")
         return 2
     say("  نزل %s في %s" % (human(size), elapsed_word(took)))
+    # F39: دلوقتي الأرشيف على القرص، فبنقرا الحجم الحقيقي بعد الفك من قايمة
+    # الأرشيف نفسه بدل النسبة التقريبية، وبنقول على الشاشة الرقم جاي منين.
+    exact_unpacked = archive_uncompressed_size(path)
+    if exact_unpacked:
+        try:
+            _e, _w, free_now, _t = dir_report(bdir)
+        except Exception:
+            free_now = 0
+        need_models = sum(int(item["size"] or 0) for item in planned)
+        if free_now and free_now < exact_unpacked + need_models:
+            say2("  الأرشيف اللي نزل بيتفك لـ%s (الرقم من قايمة الأرشيف نفسه)، والموديلات محتاجة %s، والفاضي %s."
+                 % (human(exact_unpacked), human(need_models), human(free_now)),
+                 "  the archive unpacks to %s (read from the archive's own index), the models need %s, and free space is %s."
+                 % (human(exact_unpacked), human(need_models), human(free_now)))
+            say2("  مش هفك الضغط على مساحة مش كفاية. الأرشيف سايبه زي ما هو، ومفيش حاجة اتغيرت على الجهاز.",
+                 "  I will not unpack onto space that is not there. The archive is left as it is and nothing on the machine was changed.")
+            return 2
     runtime_path = None
     if runtime_asset:
         runtime_sha = asset_digest(runtime_asset)
@@ -1099,6 +1134,21 @@ def cmd_setup(args):
 
     say("")
     say("2) الموديل:")
+    # النص التاني من F39: الفحص كان بيحصل مرة واحدة قبل التنزيل، وبعد ما
+    # المشغّل اتفك المساحة اللي على القرص بقت أقل. بنعيد الفحص دلوقت، بالمقاس
+    # اللي الموديل محتاجه فعلًا، قبل ما نبدأ نزّله.
+    try:
+        _exists, _writable, free_now, _total = dir_report(bdir)
+    except Exception:
+        free_now = 0
+    if model_size and free_now and free_now < model_size:
+        say2("  بعد فك المشغّل، الفاضي بقى %s والموديل لوحده محتاج %s — ناقص %s."
+             % (human(free_now), human(model_size), human(model_size - free_now)),
+             "  after unpacking the runner, free space is %s and the model alone needs %s - short by %s."
+             % (human(free_now), human(model_size), human(model_size - free_now)))
+        say2("  مش هبدأ تنزيل الموديل. المشغّل المتسطّب فضل مكانه، وشغّل ain brain setup تاني بعد ما تفضّي مساحة.",
+             "  I will not start the model download. The runner that is installed stays, and run ain brain setup again after freeing space.")
+        return 2
     model_path = os.path.join(models_dir, spec["file"])
     try:
         published_sha = model_sha(spec["repo"], spec["file"])
