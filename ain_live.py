@@ -912,11 +912,9 @@ def install_whisper_archive(archive_path, target):
             if os.path.isdir(src):
                 shutil.copytree(src, dst, dirs_exist_ok=True)
             else:
-                if os.path.isfile(dst):
-                    os.remove(dst)
-                elif os.path.isdir(dst):
-                    shutil.rmtree(dst, ignore_errors=True)
-                shutil.move(src, dst)
+                # os.replace بيبدّل الملف مرة واحدة: مفيش لحظة الملف القديم بيتشال
+                # والجديد لسه مجاش.
+                os.replace(src, dst)
         shutil.rmtree(staging, ignore_errors=True)
     except Exception as exc:
         shutil.rmtree(staging, ignore_errors=True)
