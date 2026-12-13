@@ -278,6 +278,10 @@ def cmd_organize(args):
     new_dirs = sorted({p["dir"] for p in plan if not os.path.isdir(p["dir"])})
 
     say("الخطة: %s هتتحرك، إجمالي %s." % (files_word(len(plan)), human(total)))
+    # المسارات اللي تحت دي فيها أسماء فولدرات عربي، وده مش سطر لسه مااتترجمش:
+    # دي أسماء حقيقية على الديسك. بنقولها مرة واحدة بدل ما نسيب المستخدم يسأل.
+    say2("  أسماء الفولدرات اللي عين بتعملها عربي، لأنها مسارات حقيقية على الديسك بتاعك.",
+         "  the folder names ain creates are Arabic, because they are real paths on your disk.")
     for item in plan:
         rel = os.path.relpath(item["dir"], folder)
         say("  %s" % item["name"])
