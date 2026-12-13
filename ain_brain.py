@@ -1080,6 +1080,17 @@ def cmd_setup(args):
              "Not starting the download. Pick another folder with --dir.")
         return 2
 
+    # السؤال قبل التنزيل: الخطة فوق بالسايز، والمستخدم لازم يقول --yes.
+    # من غيره مفيش ولا بايت بيتنزّل. نفس قاعدة ain do delete: خطة، وبعدين --yes.
+    if not getattr(args, "yes", False):
+        say2("  ده اللي هيتنزّل: %s. مفيش حاجة اتنزّلت لسه، ومفيش حاجة اتغيرت."
+             % (human(total) if total else "الحجم مش معروف"),
+             "  That is %s to download. Nothing has been downloaded yet and nothing was changed."
+             % (human(total) if total else "the size is unknown"))
+        say2("  لو ده اللي عايزه: ain brain setup --yes",
+             "  If that is what you want: ain brain setup --yes")
+        return 2
+
     say("")
 
     dl_dir = os.path.join(bdir, "downloads")
