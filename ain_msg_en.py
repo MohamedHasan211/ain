@@ -21,6 +21,8 @@ RULES = [
     (r"^  مش همسح فولدر بيانات عين أو أي حاجة حواليها: (.+)$",
      r"  not deleting ain's data folder or anything around it: \1"),
     (r"^  مش همسح درايف كامل: (.+)$", r"  not deleting a whole drive: \1"),
+    (r"^  ده فولدر نظام أو فولدر إعدادات مهم، مش همسحه: (.+)$",
+     r"  that is a system folder or a folder that holds every program's settings, not deleting it: \1"),
     (r"^  ده فولدر نظام، مش همسحه: (.+)$", r"  that is a system folder, not deleting it: \1"),
     (r"^  مش موجود: (.+)$", r"  not there: \1"),
     (r"^اتمسح فعلاً: (.+)، إجمالي (.+)\.$", r"actually deleted: \1, \2 total."),
