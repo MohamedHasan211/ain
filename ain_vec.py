@@ -33,6 +33,7 @@ from ain_core import (
     elapsed_word,
     dt,
     say,
+    say2,
     read_json,
     write_json,
 )
@@ -88,6 +89,14 @@ def server_binary():
 
 
 # ------------------------------------------------------------------ server
+def gb_word(n):
+    """حجم بالإنجليزي للسطر الإنجليزي: human() بترجع وحدات عربية دايمًا."""
+    for unit, size in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if n >= size:
+            return "%.1f %s" % (n / float(size), unit)
+    return "%d bytes" % n
+
+
 def free_port():
     s = socket.socket()
     try:
@@ -99,6 +108,7 @@ def free_port():
 
 class Engine:
     START_ATTEMPTS = 3
+    SLOW_ATTEMPTS = 2
     READY_SECONDS = 180
 
     def __init__(self):
@@ -115,6 +125,7 @@ class Engine:
         # F84: البورت بيتحجز ساعة وبعدين المشغّل بيفتحه بعدين، فممكن حد ياخده
         # في النص. دلوقتي لو المشغّل وقف فورًا، بنجرّب بورت تاني مش بنستسلم.
         last = None
+        slow_tries = 0
         for _attempt in range(self.START_ATTEMPTS):
             self.port = free_port()
             args = [binary, "-m", path, "--embedding", "--port", str(self.port),
@@ -127,9 +138,17 @@ class Engine:
             last = why
             self._stop()
             if kind == "timeout":
-                # البورت مش المشكلة هنا: المشغّل نفسه شغال ومش بيرد، فبورت تاني
-                # مش هيحل حاجة، ومش هستنى الضعف تلات مرات.
-                raise RuntimeError("المشغّل مقامش في الوقت المتوقع")
+                # مشغّل شغال ومش بيرد: ده مش بورت مأخوذ، لكن ممكن يكون بداية
+                # بطيئة على جهاز تعبان. محاولة تانية واحدة بس، وبعدها رسالة
+                # بتقول اللي حصل واللي يتعمل — مش استنيا أطول ولا فشل من أول مرة.
+                slow_tries += 1
+                if slow_tries >= self.SLOW_ATTEMPTS:
+                    raise RuntimeError(
+                        "المشغّل فتح على 127.0.0.1:%d بس ماردش في %d ثانية، ومحاولتين زي كده "
+                        "مش هيزودوا حاجة. جرّب: ain vec setup (يتأكد إن الموديل كامل)، "
+                        "ولو فيه نسخة قديمة شغالة سيبها تخلص أو اقفلها."
+                        % (self.port, self.READY_SECONDS))
+                continue
         raise RuntimeError("المشغّل مقامش بعد %d محاولات: %s" % (self.START_ATTEMPTS, last))
 
     def _wait_ready(self):
@@ -287,8 +306,10 @@ def cmd_vec_setup(args):
         say("  الملف موجود خلاص، مش هعيد التنزيل.")
     else:
         if not getattr(args, "yes", False):
-            say("  ده اللي هيتنزّل: %s. مفيش ولا ملف اتنزّل." % human(MODEL["size"]))
-            say("  لو ده اللي عايزه: ain vec setup --yes")
+            say2("  ده اللي هيتنزّل: %s. مفيش ولا ملف اتنزّل." % human(MODEL["size"]),
+                 "  That is %s to download. No file has been downloaded." % gb_word(MODEL["size"]))
+            say2("  لو ده اللي عايزه: ain vec setup --yes",
+                 "  If that is what you want: ain vec setup --yes")
             return 2
         say("  بنزّل دلوقت. لو اتقطع، نفس الأمر بيكمّل من مكانه.")
         try:
