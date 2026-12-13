@@ -25,7 +25,7 @@ from ain_core import (
     open_out,
     HOME, READONLY_NOTE, say, human, files_word, dirs_word, docs_word, chars_word,
     pages_word, banned_word, failed_word, secs_word, dt, ago, elapsed_word,
-    guard_write, write_json, read_json, norm_ar,
+    guard_write, write_json, read_json, norm_ar, clip_text,
 )
 
 def _mem_root():
@@ -763,6 +763,13 @@ def cmd_read(args):
                     got = ain_fetch.fetch_http(url, timeout=TIMEOUT, max_bytes=MAX_BYTES)
                 status, ctype = got["status"], got["ctype"]
                 charset, data = got["charset"], got["data"]
+                if got.get("truncated"):
+                    # F85: الصفحة بتتقص عند حد القراية، والمحفوظ منها جزء.
+                    say2("  الصفحة أكبر من %s، فالمحفوظ منها أول جزء بس: %s"
+                         % (human(got.get("limit") or 0), url),
+                         "  the page is bigger than %s, so only its first part is saved: %s"
+                         % (human(got.get("limit") or 0), url))
+                    crawl_log("truncated", host=host, url=url, limit=got.get("limit"))
             except ain_fetch.BrowserUnavailable as exc:
                 crawl_log("method_failed", host=host, url=url, method="browser",
                           why=str(exc)[:200])
@@ -1272,7 +1279,11 @@ def cmd_ask(args):
                 say("  الملف: %s" % entry["title"])
         say("  السطر %d من نص المستند، اتجمع %s" % (hit["line"], ago(entry["at"])))
         for line in hit["passage"].split("\n"):
-            say("    | %s" % line[:300])
+            shown, cut = clip_text(line, 300)
+            say("    | %s" % shown)
+            if cut:
+                say2("      (السطر أطول من 300 حرف، واللي فوق أوله)",
+                     "      (the line is longer than 300 characters; above is its start)")
     if len(hits) > args.limit:
         say("")
         say("  و%d مقطع غيرهم (استخدم --limit)." % (len(hits) - args.limit))
