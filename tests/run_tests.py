@@ -5593,7 +5593,9 @@ def test_every_exercised_command_speaks_english_in_english_mode():
             ["vec", "status"],
             ["ui", "log"],
             ["resolve", "render", os.path.join(tree, "no-such-clip.mp4")],
-            ["do", "find", "note1"],
+            # كلمة موجودة في نص الملفات اللي اتضافت للذاكرة، عشان الأمر يوصل
+            # لسطور النتايج. "note1" مش في النص، فالأمر كان بيقف عند "مفيش".
+            ["do", "find", "alpha"],
             ["do", "open", "no-such-file-xyz.txt"],
             ["do", "delete", os.path.join(tree, "a.txt")],
             ["do", "undo", os.path.join(h, "logs", "no-such-log.jsonl")],
@@ -5899,6 +5901,104 @@ def test_live_status_does_not_describe_watching_as_happening():
               "the settings line is not labelled as settings: %r" % out[:400])
         check("audio running" not in out,
               "the settings line still reads as if it were happening: %r" % out[:400])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_the_english_table_covers_the_paths_a_test_cannot_run():
+    """MED-1: أوامر ما ينفعش تتشغّل في اختبار (بتفتح برنامج، أو بتمسح حقيقي).
+
+    بدل ما الاختبار يشغّل `ain do open` ويفتح Notepad على جهاز حد، بنسأل جدول
+    الإنجليزية عن الأسطر نفسها. ده اللي بيمنع السطور دي ترجع عربي تاني.
+    """
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    import ain_msg_en
+    pairs = [
+        ("هفتح: /tmp/a/b.txt", "opening: /tmp/a/b.txt"),
+        ("اتفتح بالبرنامج الافتراضي. مفيش أي تعديل حصل مني.",
+         "opened with the default program. I did not change anything."),
+        ("   السطر 3: alpha beta", "   line 3: alpha beta"),
+        ("عايز المقاطع كاملة؟ ain ask invoice", "want the full passages? ain ask invoice"),
+        ("  /tmp/a/b.txt  (2 بايت، ملف)", "  /tmp/a/b.txt (2 B, file)"),
+        ("    اتمسح", "    deleted"),
+        ("  ده مسح نهائي: مفيش ترجيع.", "  this was a permanent delete: there is no undo."),
+        ("  - loop: اختصار (shortcut) — سايبه زي ما هو", "  - loop: a shortcut - left as it is"),
+        ("اللوب اتوقف. الأهداف زي ما هي، مش اتشالت.",
+         "the loop is stopped. The goals are still there, nothing was removed."),
+        ("مفيش هدف بالاسم أو الرقم ده: 9", "there is no goal with that name or number: 9"),
+    ]
+    for ar, en in pairs:
+        got = ain_msg_en.translate(ar)
+        check(got == en, "%r came back as %r, expected %r" % (ar, got, en))
+
+
+@test
+def test_a_rule_never_returns_arabic_inside_an_english_line():
+    """MED-2: قاعدة بتلتقط اسم عربي ما ترجّعش سطر نص-نص كأنه إنجليزي.
+
+    السطر النص-نص أخطر من سطر عربي معاه [ar]: واحد بيقول الحقيقة، والتاني
+    بيقول إنه اتترجم وهو لسه فيه عربي.
+    """
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    import ain_msg_en
+    arabic = re.compile("[\u0600-\u06ff]")
+    lines = [
+        "  أكواد: 8 ملفات، 224 بايت (0%)",
+        "  صور: ملفين، 341.8 كيلو (5%)",
+        "  مستندات: 21 ملفات، 5.7 ميجا (83%)",
+    ]
+    for line in lines:
+        got = ain_msg_en.translate(line)
+        if got is None:
+            continue
+        check(not arabic.search(got),
+              "translate() returned Arabic inside a line it called English: %r -> %r"
+              % (line, got))
+
+@test
+def test_do_write_stops_when_the_focus_moves():
+    """F57: الكيبورد ما يكتبش لنافذة تانية لو التركيز اتحرك في نص الكتابة.
+
+    المنطق بيتجرّب هنا على لينكس بـforeground وsend محقونين: مسار SendInput
+    الحقيقي وGetForegroundWindow على ويندوز اتقروا بس، ما اشتغلوش.
+    """
+    import importlib
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_do"):
+            sys.modules.pop(mod, None)
+        import ain_do
+        importlib.reload(ain_do)
+        typed = []
+        calls = {"n": 0}
+
+        def moving_focus():
+            calls["n"] += 1
+            return 42 if calls["n"] <= 3 else 99
+
+        sent, why = ain_do.type_into_window("abcdef", 42, get_foreground=moving_focus,
+                                            send=lambda ch: typed.append(ch) or True, pause=0)
+        check(why == "focus_changed",
+              "the typing did not stop when the focus moved (%r)" % (why,))
+        check(len(typed) < 6,
+              "the whole text went to whatever had focus: %r" % (typed,))
+
+        typed[:] = []
+        sent, why = ain_do.type_into_window("abc", 42, get_foreground=lambda: 7,
+                                            send=lambda ch: typed.append(ch) or True, pause=0)
+        check(why == "no_focus" and not typed,
+              "text was typed into a window that did not have the focus: %r" % (typed,))
+
+        typed[:] = []
+        sent, why = ain_do.type_into_window("abc", 42, get_foreground=lambda: 42,
+                                            send=lambda ch: typed.append(ch) or True, pause=0)
+        check(why == "" and typed == list("abc"),
+              "the full text was not typed when the focus stayed: %r" % (typed,))
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
