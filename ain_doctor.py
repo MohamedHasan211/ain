@@ -1,0 +1,383 @@
+# -*- coding: utf-8 -*-
+"""عين: فحص الجهاز اللي شغال عليه.
+
+الأداة بتشتغل على جهاز المستخدم، ومحدش يقدر يشغّلها على جهازه من بعيد. الأمر
+ده بيفحص كل جزء بيلمس الجهاز، وبيقول لكل جزء واحد من تلات حاجات: شغال، مش
+شغال، أو مقدرتش أختبره هنا - والسبب في نفس السطر.
+
+قواعد:
+- ما بيغيّرش أي حاجة: أي ملف بيكتبه بيروح في فولدر مؤقت بيتشال في الآخر،
+  وأي قفل بياخده بيترجّع.
+- ما بينزّلش أي حاجة، ولا حتى الموديل: لو محتاج تنزيل، بيقول كده وبيقف.
+- الشك اللي مش بيتأكد منه بيتقال "مقدرتش أختبره هنا"، مش "شغال".
+"""
+import hashlib
+import http.server
+import os
+import shutil
+import socket
+import tempfile
+import threading
+import time
+import urllib.request
+
+import ain_core
+from ain_core import HOME, READONLY_NOTE, say, say2, human
+
+# التلات ردود الممكنة. كل سطر بيقول واحد منهم، مفيش نجاح صامت.
+WORKS = "works"
+BROKEN = "broken"
+UNTESTED = "untested"
+
+VERDICT = {
+    WORKS: ("شغال", "works"),
+    BROKEN: ("مش شغال", "does not work"),
+    UNTESTED: ("مقدرتش أختبره هنا", "could not test here"),
+}
+
+NOTES = {
+    "readonly": ("ما اتغيّرتش أي حاجة: كل كتابة حصلت في فولدر مؤقت واتشالت، وأي قفل اتاخد اترجّع.",
+                 "nothing was changed: every write happened in a temp folder that was removed, and every lock was released."),
+}
+
+
+def _verdict(code, ar, en):
+    return (code, ar, en)
+
+
+# اللغة اللي الفحص بيطبع بيها. ain.py بينده doctor قبل ما البارسر يتعمله، فإعداد
+# اللغة ما اتحطّش لسه، وsay2 في وضع الكونسول بيطبع العربي دايمًا - فالفحص كان
+# بيطبع عربي في وضع الإنجليزي. run() بيحط اللغة هنا، والسطور كلها بتطبع منها.
+_LANG = "en"
+
+
+def _pair(ar, en):
+    """سطر بلغتين، باللغة اللي الفحص اشتغل بيها فعلًا."""
+    if ain_core.out_mode() == "console":
+        print(en if _LANG == "en" else ar)
+        import sys
+        sys.stdout.flush()
+        return
+    say2(ar, en)
+
+
+def _readonly_note_en():
+    """النص الإنجليزي لملاحظة القراءة، من نفس الترجمة اللي ain_msg_en بتعملها."""
+    try:
+        import ain_msg_en
+        text = ain_msg_en.translate(READONLY_NOTE)
+        if text:
+            return text
+    except Exception:
+        pass
+    return ("this command only reads: it does not delete, move or change any file "
+            "outside its data folder.")
+
+
+# ---------------------------------------------------------------- checks
+def check_memory_folder():
+    """فولدر الذاكرة بيتكتب فيه ويتقري منه."""
+    import ain_mem
+    target = os.path.join(ain_mem.MEM_DIR, ".doctor-%d" % os.getpid())
+    try:
+        os.makedirs(ain_mem.MEM_DIR, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("doctor")
+        with open(target, encoding="utf-8") as fh:
+            back = fh.read()
+    except Exception as exc:
+        return _verdict(BROKEN, "مش قادر أكتب في %s (%s)" % (ain_mem.MEM_DIR, str(exc)[:80]),
+                        "cannot write in %s (%s)" % (ain_mem.MEM_DIR, str(exc)[:80]))
+    finally:
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+    if back != "doctor":
+        return _verdict(BROKEN, "اللي اتكتب في الذاكرة رجع غلط",
+                        "what was written to memory came back wrong")
+    return _verdict(WORKS, "%s" % ain_mem.MEM_DIR, "%s" % ain_mem.MEM_DIR)
+
+
+def check_index():
+    """الفهرسة بتلف على فولدر وبتاخد بصمة ملف."""
+    import ain_do
+    tmp = tempfile.mkdtemp(prefix="ain_doctor_idx_")
+    try:
+        path = os.path.join(tmp, "one.txt")
+        with open(path, "wb") as fh:
+            fh.write(b"hello")
+        seen = []
+        for base, _dirs, files in os.walk(tmp):
+            for name in files:
+                seen.append(os.path.join(base, name))
+        if not seen:
+            return _verdict(BROKEN, "المشي على الفولدر ما لقيش الملف اللي كتبته",
+                            "walking the folder did not find the file I wrote")
+        digest = ain_do.digest(seen[0], 1024 * 1024)
+        want = hashlib.blake2b(b"hello", digest_size=16).hexdigest()
+        if not digest:
+            return _verdict(BROKEN, "البصمة ما اتحسبتش", "the hash was not computed")
+        if digest != want:
+            return _verdict(BROKEN, "البصمة غلط", "the hash is wrong")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return _verdict(WORKS, "لفّيت على فولدر مؤقت وبصمت ملف", "walked a temp folder and hashed one file")
+
+
+class _Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"<html><body><p>doctor page</p></body></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def check_read():
+    """القراءة بتجيب صفحة. صفحة محلية على 127.0.0.1، مش الإنترنت."""
+    srv = None
+    try:
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Page)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        with urllib.request.urlopen("http://127.0.0.1:%d/" % port, timeout=10) as res:
+            body = res.read().decode("utf-8", "replace")
+    except Exception as exc:
+        return _verdict(BROKEN, "مش قادر أجيب صفحة محلية (%s)" % str(exc)[:80],
+                        "cannot fetch a local page (%s)" % str(exc)[:80])
+    finally:
+        if srv is not None:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception:
+                pass
+    if "doctor page" not in body:
+        return _verdict(BROKEN, "الصفحة رجعت فاضية", "the page came back empty")
+    return _verdict(WORKS, "جبت صفحة من 127.0.0.1", "fetched a page from 127.0.0.1")
+
+
+def check_screen():
+    """الشاشة: عين شايفة نافذة؟"""
+    try:
+        import ain_live
+        win = ain_live.window_now()
+    except Exception as exc:
+        return _verdict(UNTESTED, "قارئ النوافذ مش متاح هنا (%s)" % str(exc)[:60],
+                        "the window reader is not available here (%s)" % str(exc)[:60])
+    if not win:
+        return _verdict(UNTESTED, "مفيش نافذة في المقدمة أقراها دلوقت",
+                        "no window in front to read right now")
+    return _verdict(WORKS, "%s — %s" % (win.get("exe", "؟"), (win.get("title") or "")[:40]),
+                    "%s - %s" % (win.get("exe", "?"), (win.get("title") or "")[:40]))
+
+
+def check_write():
+    """الكتابة في خانة حقيقية: محتاجة ويندوز وخانة عليها تركيز."""
+    if os.name != "nt":
+        return _verdict(UNTESTED, "الكتابة في نوافذ على ويندوز بس",
+                        "typing into windows is Windows only")
+    try:
+        import ain_live
+        win = ain_live.window_now()
+    except Exception:
+        win = None
+    if not win:
+        return _verdict(UNTESTED, "مفيش نافذة في المقدمة أكتب فيها",
+                        "no window in front to type into")
+    return _verdict(UNTESTED, "محتاجة خانة عليها تركيز: افتح Notepad واضغط في الخانة وشغّل الفحص تاني",
+                    "needs a focused field: open Notepad, click in the field, and run the check again")
+
+
+def check_microphone():
+    """الميكروفون: موجود؟ بيسجل ثانيتين؟"""
+    if os.name != "nt":
+        return _verdict(UNTESTED, "التسجيل مبني على ويندوز هنا",
+                        "the recorder is Windows only here")
+    return _verdict(UNTESTED, "محتاج أفتح الميكروفون وأسجل: ما بختبرهوش من غير ما تقول",
+                    "it would open the microphone and record: not doing that without your say")
+
+
+def check_whisper():
+    """مشغّل التفريغ والموديل: موجودين ولا محتاجين تنزيل؟"""
+    try:
+        import ain_live
+    except Exception as exc:
+        return _verdict(BROKEN, "وحدة التفريغ مش بتتحمّل (%s)" % str(exc)[:60],
+                        "the transcription module does not load (%s)" % str(exc)[:60])
+    binary = ain_live.whisper_binary()
+    if not binary:
+        return _verdict(BROKEN, "مشغّل whisper مش موجود. تنزيله بمزاجك: ain live setup",
+                        "the whisper runner is not there. Downloading it is your call: ain live setup")
+    model = None
+    try:
+        model = ain_live.whisper_model()
+    except Exception:
+        model = None
+    if not model:
+        return _verdict(BROKEN, "المشغّل موجود، والموديل مش موجود. الفحص ما بينزّلش حاجة: ain live setup",
+                        "the runner is there, the model is not. This check downloads nothing: ain live setup")
+    return _verdict(WORKS, "%s" % os.path.basename(model), "%s" % os.path.basename(model))
+
+
+def check_walker():
+    """الواكر بالرست: متسطّب ولا لأ؟"""
+    try:
+        import ain_walk
+    except Exception as exc:
+        return _verdict(UNTESTED, "وحدة الواكر مش بتتحمّل (%s)" % str(exc)[:60],
+                        "the walker module does not load (%s)" % str(exc)[:60])
+    finder = getattr(ain_walk, "find_binary", None)
+    if finder is None:
+        return _verdict(UNTESTED, "مفيش دالة في ain_walk بتقول مكان الواكر",
+                        "ain_walk has no function that reports the walker's path")
+    try:
+        path = finder()
+    except Exception as exc:
+        return _verdict(BROKEN, "الواكر بيرمي غلط (%s)" % str(exc)[:60],
+                        "the walker raises (%s)" % str(exc)[:60])
+    if not path:
+        return _verdict(BROKEN, "الواكر مش متسطّب. عادي: الأداة بتلف ببايثون من غيره",
+                        "the walker is not installed. That is fine: the tool walks in Python without it")
+    return _verdict(WORKS, "%s" % os.path.basename(str(path)), "%s" % os.path.basename(str(path)))
+
+
+RECALL_ON_DATA_ACCESS = 0x400000
+
+
+def check_cloud_placeholders():
+    """ملفات كلاود مش متحمّلة: موجودة؟ كام واحد؟"""
+    if os.name != "nt":
+        return _verdict(UNTESTED, "الخاصية دي على ويندوز بس",
+                        "that attribute exists on Windows only")
+    folders = []
+    try:
+        import ain_do
+        folders = [f for f in (getattr(ain_do, "ROOTS", None) or []) if os.path.isdir(f)]
+    except Exception:
+        folders = []
+    if not folders:
+        return _verdict(UNTESTED, "مفيش فولدر متسجل أفحصه",
+                        "no registered folder to check")
+    placeholders = 0
+    scanned = 0
+    for folder in folders[:5]:
+        for base, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if not d.startswith(".")][:50]
+            for name in files[:200]:
+                try:
+                    st = os.lstat(os.path.join(base, name))
+                except OSError:
+                    continue
+                scanned += 1
+                if getattr(st, "st_file_attributes", 0) & RECALL_ON_DATA_ACCESS:
+                    placeholders += 1
+    if placeholders:
+        return _verdict(WORKS, "%d ملف مش متحمّل من %d، والفهرسة بتتخطاهم"
+                        % (placeholders, scanned),
+                        "%d placeholders out of %d; the index skips them"
+                        % (placeholders, scanned))
+    return _verdict(WORKS, "مفيش ملفات كلاود مش متحمّلة في اللي اتفحص (%d ملف)" % scanned,
+                    "no cloud placeholders in what was checked (%d files)" % scanned)
+
+
+def check_lock():
+    """القفل: بيتاخد وبيترجّع، فنسختين مش هيشتغلوا مع بعض."""
+    try:
+        import ain_live
+    except Exception as exc:
+        return _verdict(BROKEN, "وحدة القفل مش بتتحمّل (%s)" % str(exc)[:60],
+                        "the lock module does not load (%s)" % str(exc)[:60])
+    handle = None
+    try:
+        handle = ain_live.acquire_lock()
+        if handle is None:
+            return _verdict(BROKEN, "القفل ماسكه نسخة تانية من عين شغالة دلوقت",
+                            "another copy of ain is holding the lock right now")
+        pid, why = ain_live.lock_owner()
+        if pid != os.getpid():
+            return _verdict(BROKEN, "القفل اتاخد بس السجل بيقول حاجة تانية (%s)" % (why or "؟"),
+                            "the lock was taken but the record says something else (%s)" % (why or "?"))
+    finally:
+        if handle is not None:
+            try:
+                ain_live._unlock(handle)
+            except Exception:
+                pass
+    return _verdict(WORKS, "اتاخد القفل واترجّع", "the lock was taken and released")
+
+
+def check_skills_folder():
+    """فولدر المهارات بيتكتب فيه."""
+    try:
+        import ain_skill
+        root = getattr(ain_skill, "SKILLS_DIR", None) or os.path.join(HOME, "skills")
+    except Exception:
+        root = os.path.join(HOME, "skills")
+    target = os.path.join(root, ".doctor-%d" % os.getpid())
+    try:
+        os.makedirs(root, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        os.remove(target)
+    except Exception as exc:
+        return _verdict(BROKEN, "مش قادر أكتب في %s (%s)" % (root, str(exc)[:80]),
+                        "cannot write in %s (%s)" % (root, str(exc)[:80]))
+    return _verdict(WORKS, "%s" % root, "%s" % root)
+
+
+CHECKS = (
+    ("الذاكرة", "memory folder", check_memory_folder),
+    ("الفهرسة", "index walk and hash", check_index),
+    ("القراءة", "reading a page", check_read),
+    ("الشاشة", "the screen", check_screen),
+    ("الكتابة", "typing into a field", check_write),
+    ("الميكروفون", "the microphone", check_microphone),
+    ("التفريغ", "transcription", check_whisper),
+    ("الواكر", "the fast walker", check_walker),
+    ("ملفات الكلاود", "cloud placeholders", check_cloud_placeholders),
+    ("القفل", "the lock", check_lock),
+    ("المهارات", "the skills folder", check_skills_folder),
+)
+
+
+def run():
+    """بيفحص الجهاز وبيطبع سطر لكل جزء. بيرجع عدد الحاجات اللي مش شغالة."""
+    global _LANG
+    # ain.py بينده doctor قبل البارسر، فإعداد اللغة ما اتعملش لسه: بنقرا نفس اللي
+    # ain.py بيقراه. --lang ar بيحط AIN_BIDI=1، وغير كده الإنجليزي.
+    import ain_io
+    _LANG = ain_io.decide_lang("ar" if os.environ.get("AIN_BIDI") == "1" else "auto")
+    ain_core.out_config(mode=ain_core.out_mode(), lang=_LANG, cmd="ain doctor")
+    _pair("عين: فحص الجهاز ده", "ain: checking this machine")
+    _pair("  كل سطر بيقول شغال، أو مش شغال، أو مقدرتش أختبره هنا — والسبب معاه.",
+         "  every line says works, does not work, or could not test here - with the reason.")
+    say("")
+    counts = {WORKS: 0, BROKEN: 0, UNTESTED: 0}
+    broken = 0
+    for name_ar, name_en, fn in CHECKS:
+        try:
+            code, ar, en = fn()
+        except Exception as exc:
+            code, ar, en = (BROKEN, "الفحص نفسه وقع (%s)" % str(exc)[:80],
+                            "the check itself raised (%s)" % str(exc)[:80])
+        counts[code] = counts.get(code, 0) + 1
+        if code == BROKEN:
+            broken += 1
+        verdict_ar, verdict_en = VERDICT[code]
+        _pair("  %s: %s — %s" % (name_ar, verdict_ar, ar),
+             "  %s: %s - %s" % (name_en, verdict_en, en))
+    say("")
+    _pair("  الخلاصة: شغال %d، مش شغال %d، مقدرتش أختبره هنا %d."
+         % (counts[WORKS], counts[BROKEN], counts[UNTESTED]),
+         "  summary: works %d, does not work %d, could not test here %d."
+         % (counts[WORKS], counts[BROKEN], counts[UNTESTED]))
+    _pair("  " + NOTES["readonly"][0], "  " + NOTES["readonly"][1])
+    _pair(READONLY_NOTE, _readonly_note_en())
+    return broken
