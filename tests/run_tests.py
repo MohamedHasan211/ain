@@ -12,6 +12,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -28,10 +29,18 @@ def home():
     return tempfile.mkdtemp(prefix="ain_test_")
 
 
-def run(args, home_dir, timeout=180):
+def log_of(out):
+    """مسار اللوج اللي الأمر كتبه، من سطره في المخرجات."""
+    m = re.search(r"(/[^\s\"]+\.jsonl)", out)
+    return m.group(1) if m else ""
+
+
+def run(args, home_dir, timeout=180, env_extra=None):
     env = dict(os.environ)
     env["AIN_HOME"] = home_dir
     env.pop("AIN_LANG", None)
+    if env_extra:
+        env.update(env_extra)
     # ain writes UTF-8 now, so decode as UTF-8 here: on Windows the default is cp1252
     p = subprocess.run([PY, os.path.join(ROOT, "ain.py")] + args,
                        capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -796,6 +805,211 @@ def test_installer_uses_the_manifest_as_the_list():
     manifest = open(os.path.join(ROOT, "ain.files"), encoding="utf-8").read().split()
     check("ain.files" in manifest, "the manifest does not list itself")
     check("ain.hashes" in manifest, "the manifest does not list the hash file")
+
+
+@test
+def test_undo_puts_an_organized_file_back():
+    """الترجيع العادي: الملف بيرجع بنفس المسار ونفس البايتات، والمرة التانية ما بتدّعيش نجاح."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_undo_")
+    try:
+        src = os.path.join(work, "note.txt")
+        with open(src, "w") as fh:
+            fh.write("hello undo")
+        code, out = run(["do", "organize", work, "--yes"], h)
+        log = log_of(out)
+        check(code == 0, "the sort did not run: %s" % out[-300:])
+        check(log != "" and not os.path.exists(src), "the sort did not move the file")
+        code, out = run(["do", "undo", log], h)
+        check(code == 0 and not os.path.exists(src), "undo without --yes moved something")
+        code, out = run(["do", "undo", log, "--yes"], h)
+        check(code == 0, "undo exited %d: %s" % (code, out[-300:]))
+        check(os.path.exists(src), "the file did not go back to its own path")
+        with open(src) as fh:
+            check(fh.read() == "hello undo", "the restored file does not have the same bytes")
+        # نفس اللوج تاني: الملف مش في المكان اللي اللوج بيقوله، فمفيش نجاح.
+        code, out = run(["do", "undo", log, "--yes"], h)
+        check(code != 0, "a second undo of the same log still exited 0")
+        check("nothing can go back" in out, "the second undo did not say nothing can go back: %s" % out[-300:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_undo_never_overwrites_an_existing_file():
+    """لو الاسم الأصلي بقى مشغول، الترجيع بياخد اسم زيادة وما بيمسحش اللي مكانه."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_undo_")
+    try:
+        src = os.path.join(work, "taken.txt")
+        with open(src, "w") as fh:
+            fh.write("original")
+        code, out = run(["do", "organize", work, "--yes"], h)
+        log = log_of(out)
+        check(code == 0 and log, "the sort did not run: %s" % out[-300:])
+        with open(src, "w") as fh:
+            fh.write("new one")
+        code, out = run(["do", "undo", log, "--yes"], h)
+        spare = os.path.join(work, "taken (2).txt")
+        check(code == 0, "undo exited %d: %s" % (code, out[-300:]))
+        with open(src) as fh:
+            check(fh.read() == "new one", "undo overwrote the file that was already there")
+        check(os.path.exists(spare), "the file did not come back under a spare name")
+        if os.path.exists(spare):
+            with open(spare) as fh:
+                check(fh.read() == "original", "the spare copy is not the file that was moved")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_undo_identifies_a_delete_log():
+    """لوج المسح بيتقرأ بنوعه: قبل كده سجلاته كانت بتغطّي على الهيدر."""
+    h = home()
+    try:
+        os.makedirs(os.path.join(h, "logs"), exist_ok=True)
+        log = os.path.join(h, "logs", "delete-synthetic.jsonl")
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"log": "delete", "version": "1.0.0", "mode": "recycle",
+                                 "at": "2026-01-01 10:00"}) + "\n")
+            fh.write(json.dumps({"path": os.path.join(h, "gone.txt"), "ok": True,
+                                 "size": 3, "mode": "recycle", "trash": None}) + "\n")
+        code, out = run(["do", "undo", log], h)
+        check("the original action: delete" in out,
+              "the delete log was not identified by its own kind: %s" % out[-400:])
+        check("method: Recycle Bin" in out, "the delete log method was not read: %s" % out[-400:])
+        check("organize" not in out, "the delete log was read as a move log: %s" % out[-400:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_undo_of_a_delete_restores_from_the_bin():
+    """المسح لسلة المحذوفات بيترجع على لينكس؛ وعلى ويندوز بيقول إن الترجيع مش من عين."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_undo_")
+    fake_home = home()
+    try:
+        victim = os.path.join(work, "throwaway.txt")
+        with open(victim, "w") as fh:
+            fh.write("bye")
+        extra = {"HOME": fake_home}
+        code, out = run(["do", "delete", victim], h, env_extra=extra)
+        log = log_of(out)
+        check(log != "", "the delete did not write a log: %s" % out[-300:])
+        if os.name == "nt":
+            # الترجيع من سلة المحذوفات مش من عين: لازم يقولها بصراحة، أو يقول
+            # إن مفيش حاجة اتمسحت فعلاً في البيئة دي.
+            code, out = run(["do", "undo", log, "--yes"], h, env_extra=extra)
+            named = ("the restore is not done by ain" in out) or ("nothing was actually deleted" in out)
+            check(named, "the Windows undo did not say where the restore happens: %s" % out[-400:])
+            print("      coverage: Windows Recycle Bin restore is manual here (stated in the output)")
+        else:
+            code, out = run(["do", "undo", log, "--yes"], h, env_extra=extra)
+            check(code == 0, "undo of a delete exited %d: %s" % (code, out[-400:]))
+            check(os.path.exists(victim), "the deleted file did not come back from the bin")
+            with open(victim) as fh:
+                check(fh.read() == "bye", "the restored file does not have the same bytes")
+            infos = os.path.join(fake_home, ".local", "share", "Trash", "info")
+            left = os.listdir(infos) if os.path.isdir(infos) else []
+            check(not left, "the bin entry was left behind after the restore: %s" % left)
+            code, out = run(["do", "undo", log, "--yes"], h, env_extra=extra)
+            check(code != 0, "a second undo of a delete log still exited 0")
+            check("cannot put anything back" in out,
+                  "the second undo did not say it cannot put anything back: %s" % out[-300:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(fake_home, ignore_errors=True)
+
+
+@test
+def test_undo_refuses_a_permanent_delete_log():
+    """المسح النهائي: مفيش نسخة، فعين بتقولها وبتخرج بغير صفر."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_undo_")
+    try:
+        victim = os.path.join(work, "gone.txt")
+        with open(victim, "w") as fh:
+            fh.write("x")
+        code, out = run(["do", "delete", victim, "--permanent"], h)
+        log = log_of(out)
+        check(log != "" and not os.path.exists(victim), "the permanent delete did not happen")
+        code, out = run(["do", "undo", log, "--yes"], h)
+        check(code != 0, "a permanent delete log exited 0 on undo")
+        check("permanent delete" in out and "cannot put anything" in out,
+              "the permanent delete refusal was not named: %s" % out[-400:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_logs_gives_the_right_route_per_kind():
+    """ain do logs مايقولش «ترجيع» للوج مسح نهائي، ولا للوج مش ملفات."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_undo_")
+    fake_home = home()
+    try:
+        with open(os.path.join(work, "a.txt"), "w") as fh:
+            fh.write("a")
+        run(["do", "organize", work, "--yes"], h)
+        with open(os.path.join(work, "b.txt"), "w") as fh:
+            fh.write("b")
+        run(["do", "delete", os.path.join(work, "b.txt"), "--permanent"], h, env_extra={"HOME": fake_home})
+        code, out = run(["do", "logs"], h, env_extra={"HOME": fake_home})
+        check(code == 0, "logs exited %d: %s" % (code, out[-300:]))
+        check("undo: ain do undo" in out, "the organize log lost its undo line: %s" % out[-400:])
+        check("no undo" in out, "the permanent delete log does not say there is no undo: %s" % out[-400:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(fake_home, ignore_errors=True)
+
+
+@test
+def test_high_impact_folders_are_refused():
+    """فولدرات عالية الأثر بتترفض، وفولدرات الكاش جواها لسه بتنفع تتمسح."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    profile = os.path.join(h, "Users", "Fantastic")
+    os.makedirs(os.path.join(profile, "AppData", "Local", "Temp"), exist_ok=True)
+    os.makedirs(os.path.join(profile, "Downloads"), exist_ok=True)
+    saved = {k: os.environ.get(k) for k in ("USERPROFILE", "APPDATA", "LOCALAPPDATA")}
+    os.environ["USERPROFILE"] = profile
+    os.environ["APPDATA"] = os.path.join(profile, "AppData", "Roaming")
+    os.environ["LOCALAPPDATA"] = os.path.join(profile, "AppData", "Local")
+    try:
+        sys.modules.pop("ain_do", None)
+        import ain_do
+        importlib.reload(ain_do)
+        check(ain_do.is_system_folder(profile), "the profile root is deletable")
+        check(ain_do.is_system_folder(os.path.join(h, "Users")),
+              "the folder that holds every profile is deletable")
+        check(ain_do.is_system_folder(os.path.join(profile, "AppData")),
+              "AppData itself is deletable")
+        check(ain_do.is_system_folder(os.path.join(profile, "AppData", "Local")),
+              "AppData\\Local itself is deletable")
+        check(not ain_do.is_system_folder(os.path.join(profile, "AppData", "Local", "Temp")),
+              "a cache folder inside AppData is refused")
+        check(not ain_do.is_system_folder(os.path.join(profile, "Downloads", "a.txt")),
+              "a file in Downloads is refused")
+        if os.name != "nt":
+            check(ain_do.is_system_folder("/root") and ain_do.is_system_folder("/opt"),
+                  "a linux high-impact root is deletable")
+            check(not ain_do.is_system_folder("/tmp/synthetic-mine"),
+                  "an ordinary temp folder is refused")
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(h, ignore_errors=True)
 
 
 def main():
