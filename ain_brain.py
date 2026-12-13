@@ -370,22 +370,42 @@ def install_runner(archive_path, runner_dir, extra_archives=()):
         return None, prefix + "فشل %s: %s — والمشغّل القديم فضل مكانه زي ما هو." % (stage, exc), ""
 
 
+def _inside(dest, path):
+    """جوه الفولدر ولا لأ. مقارنة مش حساسة لحالة الحرف، عشان ويندوز."""
+    root = os.path.normcase(os.path.abspath(dest))
+    target = os.path.normcase(os.path.abspath(path))
+    return target == root or target.startswith(root + os.sep)
+
+
 def extract_archive(path, dest):
+    """بيفك الأرشيف جوه dest بس، ومبيرضاش أي عضو بيشاور بره.
+
+    الفحص على اسم العضو لوحده مش كفاية: عضو link (symlink/hardlink) ليه هدف،
+    وعضو تاني بيمشي من خلاله، فبيتكتب بره الفولدر من غير ما اسمه يبان غريب.
+    """
     os.makedirs(dest, exist_ok=True)
     if path.endswith(".zip"):
         with zipfile.ZipFile(path) as zf:
             for member in zf.infolist():
                 name = member.filename
                 target = os.path.abspath(os.path.join(dest, name))
-                if not target.startswith(os.path.abspath(dest) + os.sep):
+                if not _inside(dest, target):
                     raise RuntimeError("مسار غريب في الأرشيف: %s" % name)
                 zf.extract(member, dest)
     else:
         with tarfile.open(path, "r:*") as tf:
-            for member in tf.getmembers():
+            members = tf.getmembers()
+            for member in members:
                 target = os.path.abspath(os.path.join(dest, member.name))
-                if not target.startswith(os.path.abspath(dest) + os.sep):
+                if not _inside(dest, target):
                     raise RuntimeError("مسار غريب في الأرشيف: %s" % member.name)
+                if member.issym() or member.islnk():
+                    # هدف الرابط بيتحسب من مكان العضو نفسه، ولو طلع بره: مفيش فك.
+                    base = dest if member.islnk() else os.path.dirname(target)
+                    linked = os.path.abspath(os.path.join(base, member.linkname))
+                    if not _inside(dest, linked):
+                        raise RuntimeError("رابط في الأرشيف بيشاور بره الفولدر: %s -> %s"
+                                           % (member.name, member.linkname))
             tf.extractall(dest)
     for root, _dirs, files in os.walk(dest):
         for name in files:
