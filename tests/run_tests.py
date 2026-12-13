@@ -2913,6 +2913,31 @@ def test_a_dead_reader_is_restarted_and_the_log_says_so():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_the_toast_carries_the_text_instead_of_escaping_it():
+    """إشعار ويندوز: النص بيروح في متغير بيئة، مش مهروب جوه السكربت."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_auto"):
+            sys.modules.pop(mod, None)
+        import ain_auto
+        importlib.reload(ain_auto)
+        line = 'خلص: "التقرير" جاهز — ٣ ملفات'
+        script, env = ain_auto.toast_script_and_env(line)
+        check(env.get("AIN_TOAST") == line,
+              "the toast text did not reach the environment unchanged: %r" % env.get("AIN_TOAST"))
+        check("$env:AIN_TOAST" in script, "the script does not read the text from the environment")
+        check(line not in script, "the text is still pasted into the script itself")
+        check("\\u" not in script and "\\\"" not in script,
+              "the script still carries escaped text: %s" % script[:200])
+        check("json.dumps" not in script, "the script is still built with json.dumps")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
