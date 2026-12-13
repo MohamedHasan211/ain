@@ -423,7 +423,9 @@ def register(test, check, run, home):
                     fh.write(big)
             code, out = run(["index", root], h)
             check(code == 0, "index failed: %s" % out[-400:])
-            code, out = run(["dup", "--max-mb", "1"], h)
+            # --lang ar: الاختبار ده عن تخطي الفاضي والكبير، مش عن الترجمة.
+            # من غيره بيتعلق بأنهي سطور اتترجمت النهاردة.
+            code, out = run(["dup", "--max-mb", "1", "--lang", "ar"], h)
             check(code == 0, "ain dup --max-mb 1 exited %r: %s" % (code, out[-500:]))
             check("a.txt" in out and "b.txt" in out,
                   "the identical small pair was not reported: %s" % out[-500:])
@@ -440,7 +442,7 @@ def register(test, check, run, home):
             tail = out.split(marker)[1]
             check("big1.bin" in tail and "big2.bin" in tail,
                   "the skipped big files are not named: %s" % tail[:400])
-            code, out = run(["dup", "--max-mb", "0"], h)
+            code, out = run(["dup", "--max-mb", "0", "--lang", "ar"], h)
             check(code == 2,
                   "ain dup --max-mb 0 exited %r, not 2: %s" % (code, out[-300:]))
         finally:
