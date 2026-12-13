@@ -110,6 +110,18 @@
    "why": "the exact phrase the model is told to produce and that the code compares against; translating it would break the comparison"
   },
   {
+   "file": "ain_live.py",
+   "scope": "UIA_SCRIPT",
+   "count": 1,
+   "why": "the PowerShell UI Automation script itself: written and run, never printed"
+  },
+  {
+   "file": "ain_live.py",
+   "scope": "RECORD_SCRIPT",
+   "count": 1,
+   "why": "the PowerShell recording script itself, including its comment; written and run, never printed"
+  },
+  {
    "file": "ain_brain.py",
    "scope": "SYS_PROMPT",
    "count": 1,
