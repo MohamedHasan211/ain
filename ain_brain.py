@@ -201,6 +201,25 @@ def model_sha(repo, filename):
     return ""
 
 
+def safe_asset_name(name):
+    """اسم الأصل من JSON جيت هب: اسم ملف عادي بس، مش مسار.
+
+    الاسم ده بيستخدم كمسار تنزيل، فلو فيه فاصل مسار أو `..` أو حرف درايف،
+    الملف ممكن يتكتب بره فولدر التنزيل. بنرفضه بدل ما نصلّحه في السر.
+    """
+    name = (name or "").strip()
+    if not name or name in (".", ".."):
+        return ""
+    if name.startswith("."):
+        return ""
+    if os.path.basename(name) != name:
+        return ""
+    for bad in ("/", "\\", ":"):
+        if bad in name:
+            return ""
+    return name
+
+
 def asset_digest(asset):
     """بصمة sha256 اللي جيت هب بينشرها للأصل، أو "" لو مش منشورة.
 
@@ -1133,7 +1152,14 @@ def cmd_setup(args):
 
     say("")
     say("1) المشغّل:")
-    runner_archive = os.path.join(dl_dir, asset["name"])
+    archive_name = safe_asset_name(asset.get("name"))
+    if not archive_name:
+        say2("  اسم الأرشيف اللي جاي من الإصدار مش اسم ملف عادي: %r" % (asset.get("name"),),
+             "  The archive name in the release is not a plain file name: %r" % (asset.get("name"),))
+        say2("  مش هنزّل حاجة باسم مش عارف أتحقق منه. مفيش حاجة اتغيرت.",
+             "  Not downloading anything under a name I cannot check. Nothing was changed.")
+        return 2
+    runner_archive = os.path.join(dl_dir, archive_name)
     runner_sha = asset_digest(asset)
     if not runner_sha:
         # الحجم مش بصمة. من غير بصمة منشورة، مفيش تأكيد إن اللي نزل هو اللي المنشور،
@@ -1180,7 +1206,15 @@ def cmd_setup(args):
             say2("  حزمة الـruntime مش ناشرة بصمة، فمش هسطّبها: الحجم مش تأكيد.",
                  "  The runtime package publishes no digest, so I will not install it: size is not verification.")
             return 2
-        runtime_path = os.path.join(dl_dir, runtime_asset["name"])
+        runtime_name = safe_asset_name(runtime_asset.get("name"))
+        if not runtime_name:
+            say2("  اسم حزمة الـruntime في الإصدار مش اسم ملف عادي: %r" % (runtime_asset.get("name"),),
+                 "  The runtime package name in the release is not a plain file name: %r"
+                 % (runtime_asset.get("name"),))
+            say2("  مش هنزّل حاجة باسم مش عارف أتحقق منه. مفيش حاجة اتغيرت.",
+                 "  Not downloading anything under a name I cannot check. Nothing was changed.")
+            return 2
+        runtime_path = os.path.join(dl_dir, runtime_name)
         try:
             download(runtime_asset["browser_download_url"], runtime_path, runtime_size,
                      "runtime", sha256=runtime_sha)
