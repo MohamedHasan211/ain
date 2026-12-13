@@ -1043,6 +1043,9 @@ def cmd_live_setup(args):
 
     model_path_target = os.path.join(target, model_file)
     model_sha = ain_brain.model_sha("ggerganov/whisper.cpp", model_file)
+    # البصمة مش مطابقة معناها إن الملف اللي على القرص مش اللي المنشور، فبننزّل
+    # من جديد — والقديم بيفضل مكانه لحد ما الجديد يتأكد.
+    need_download = not os.path.isfile(model_path_target)
     if os.path.isfile(model_path_target):
         if model_sha:
             real = ain_brain.sha256_of(model_path_target)
@@ -1056,12 +1059,13 @@ def cmd_live_setup(args):
                 # ملف .part وبيبدّل في الآخر، فلو فشل القديم بيفضل مكانه.
                 say2("  الملف القديم بيفضل مكانه لحد ما الجديد يتأكد.",
                      "  The old file stays where it is until the new one is verified.")
+                need_download = True
         else:
             say2("  الموديل موجود (%s)، ومفيش بصمة منشورة أتأكد منها: مش بقول إنه سليم."
                  % human(os.path.getsize(model_path_target)),
                  "  The model is there (%s) and no published digest is available, so I am not calling it verified."
                  % human(os.path.getsize(model_path_target)))
-    if not os.path.isfile(model_path_target):
+    if need_download:
         if not model_sha:
             say2("  Hugging Face مش ناشر بصمة للموديل ده، فمش هنزّله: الحجم مش تأكيد.",
                  "  Hugging Face publishes no digest for that model, so I will not download it: size is not verification.")
