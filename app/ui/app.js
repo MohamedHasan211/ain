@@ -1,0 +1,475 @@
+'use strict';
+/* عين — الواجهة. مفيش فريمورك: حالة واحدة، ورسم بسيط لكل شاشة.
+   الشاشة دي بتسأل وبتعرض وبتخزن اللي اتسأل في فولدر البرنامج. مفيش حاجة
+   بتتمسح أو بتتبعت لحد من هنا: الأفعال (اللي بتغيّر ملفات أو تكلّم حد)
+   ليها شاشتها وقواعدها بعد كده، ومش مدموجة في دي. */
+
+const S = { lang: 'ar', screen: 'ask', settings: null, status: null, models: null,
+  history: [], busy: false, info: null };
+
+function $(id) { return document.getElementById(id); }
+function tr(key, vars) { return t(S.lang, key, vars); }
+function mb(bytes) { return Math.round(Number(bytes || 0) / 1048576); }
+
+/* الأرقام على الشاشة بالعربي-الهندي في الوضع العربي، زي باقي عين. الأرقام
+   المخزّنة بتفضل ASCII (الحساب والقايمة والملفات)، والتحويل للعرض بس. */
+function num(v) {
+  const s = String(v === null || v === undefined ? '' : v);
+  if (S.lang !== 'ar') return s;
+  return s.replace(/[0-9]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'[Number(d)]; });
+}
+function sizeText(bytes) {
+  /* الميجا للصغير والجيجا للكبير: «٥٠٧٤٦٧ ميجا» رقم صح بس محدش بيقراه. */
+  const m = mb(bytes);
+  if (m >= 1024) {
+    const g = Math.round(m / 1024 * 10) / 10;
+    return S.lang === 'ar' ? num(g) + ' جيجا' : g + ' GB';
+  }
+  return S.lang === 'ar' ? num(m) + ' ميجا' : m + ' MB';
+}
+function ramText(g) { return S.lang === 'ar' ? num(g) + ' جيجا' : g + ' GB'; }
+
+/* <bdi>: بيعزل الرقم عن النص حواليه، فـ«2 GB» ما تطلعش «GB 2» في سطر عربي.
+   الحاجة دي كانت ظاهرة في أول لقطة فعلية من البرنامج. */
+function setBdi(el, text) {
+  el.textContent = '';
+  const b = document.createElement('bdi');
+  b.textContent = String(text);
+  el.appendChild(b);
+}
+function bdiParts(parent, parts) {
+  parts.forEach(function (part, i) {
+    if (i) parent.appendChild(document.createTextNode(' · '));
+    const b = document.createElement('bdi');
+    b.textContent = String(part);
+    parent.appendChild(b);
+  });
+}
+
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(function () { el.hidden = true; }, 3200);
+}
+
+function applyLang() {
+  const html = document.documentElement;
+  html.lang = S.lang;
+  html.dir = S.lang === 'en' ? 'ltr' : 'rtl';
+  $('brand-name').textContent = tr('brand.name');
+  $('brand-sub').textContent = tr('brand.sub');
+  $('nav-ask').textContent = tr('nav.ask');
+  $('nav-settings').textContent = tr('nav.settings');
+  $('q').placeholder = tr('ask.placeholder');
+  $('ask-hint').textContent = tr('ask.hint');
+  $('btn-ask').textContent = S.busy ? tr('ask.working') : tr('ask.btn');
+  $('empty-title').textContent = tr('empty.title');
+  $('empty-sub').textContent = tr('empty.sub');
+  $('rail-title').textContent = tr('rail.title');
+  $('btn-clear').textContent = tr('rail.clear');
+  $('basis-head').textContent = tr('basis.head');
+  $('set-lang-h').textContent = tr('set.lang');
+  $('set-model-h').textContent = tr('set.model');
+  $('set-engine-h').textContent = tr('set.engine');
+  $('set-update-h').textContent = tr('set.update');
+  $('set-data-h').textContent = tr('set.data');
+  $('k-model').textContent = tr('k.model');
+  $('k-fit').textContent = tr('k.fit');
+  $('k-ram').textContent = tr('k.ram');
+  $('k-disk').textContent = tr('k.disk');
+  $('k-dir').textContent = tr('k.dir');
+  $('k-ver').textContent = tr('k.ver');
+  $('k-upd').textContent = tr('k.upd');
+  $('k-data').textContent = tr('k.data');
+  $('btn-download').textContent = tr('btn.download');
+  $('btn-pick-dir').textContent = tr('btn.pickDir');
+  $('btn-stop').textContent = tr('btn.stop');
+  $('btn-engine').textContent = tr('btn.engine');
+  $('btn-update').textContent = tr('btn.update');
+  $('btn-open-data').textContent = tr('btn.openData');
+  $('modal-close').textContent = tr('modal.close');
+  document.querySelectorAll('.seg').forEach(function (b) {
+    b.classList.toggle('is-on', b.getAttribute('data-lang') === S.lang);
+  });
+  renderSamples();
+  renderHistory();
+  renderChip();
+  if (S.status) renderSettings();
+}
+
+function renderSamples() {
+  const box = $('samples');
+  box.textContent = '';
+  ['sample.1', 'sample.2', 'sample.3'].forEach(function (k) {
+    const b = document.createElement('button');
+    b.className = 'sample';
+    b.type = 'button';
+    b.textContent = tr(k);
+    b.addEventListener('click', function () { $('q').value = tr(k); $('q').focus(); });
+    box.appendChild(b);
+  });
+}
+
+function go(screen) {
+  S.screen = screen;
+  $('screen-ask').hidden = screen !== 'ask';
+  $('screen-settings').hidden = screen !== 'settings';
+  document.querySelectorAll('.steps .tbtn').forEach(function (b) {
+    b.classList.toggle('is-on', b.getAttribute('data-screen') === screen);
+  });
+  if (screen === 'settings') refreshSettings();
+}
+
+function renderChip() {
+  const chip = $('status-chip');
+  const st = S.status;
+  chip.className = 'chip';
+  if (!st) { chip.textContent = '…'; return; }
+  if (st.phase === 'ready') { chip.textContent = tr('chip.ready', { v: (st.model && st.model.label) || '' }); chip.classList.add('ok'); chip.title = st.model ? st.model.path : ''; return; }
+  if (st.phase === 'ready-to-start') { chip.textContent = tr('chip.readyToStart'); chip.classList.add('ok'); return; }
+  if (st.phase === 'needs-model') { chip.textContent = tr('chip.needsModel'); chip.classList.add('warn'); return; }
+  if (st.phase === 'needs-runner') { chip.textContent = tr('chip.needsRunner'); chip.classList.add('warn'); return; }
+  if (st.phase === 'nothing-fits') { chip.textContent = tr('chip.nothingFits'); chip.classList.add('bad'); return; }
+  chip.textContent = st.phase;
+}
+
+function renderAnswer(ex) {
+  if (!ex) return;
+  $('ask-empty').hidden = true;
+  $('answer').hidden = false;
+  /* dir=auto: نص محفوظ بلغة تانية (سؤال عربي وانت في الوضع الإنجليزي) بيتعرض
+     باتجاهه هو، مش باتجاه الشاشة. */
+  $('answer-q').dir = 'auto';
+  $('answer-a').dir = 'auto';
+  /* السؤال اللي هو معادلة بس بيتعرض بنفس ترتيب اللي كتبه (شمال ليمين)،
+     عشان المعادلة ما تبانش معكوسة في السطر اللي فوق الإجابة. */
+  const onlyExpr = /^[\s0-9٠-٩۰-۹()+\-*/×÷^.,٫٬]+$/.test(String(ex.question || '')) && /[+\-*/×÷^]/.test(String(ex.question || ''));
+  $('answer-q').classList.toggle('is-expr', onlyExpr);
+  $('answer-q').textContent = ex.question;
+  $('answer-a').textContent = ex.answer;
+
+  renderBasis(ex);
+
+  const foot = $('answer-foot');
+  foot.textContent = '';
+  const when = document.createElement('span');
+  when.textContent = new Date(ex.at).toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG');
+  const model = document.createElement('span');
+  model.textContent = ex.model ? tr('answer.model', { v: ex.model }) : tr('answer.noModel');
+  foot.appendChild(when);
+  foot.appendChild(model);
+}
+
+/* الأساس: كل صف نوعه معروف بيتعرض بشكله، وأي نوع جديد (مقاطع من الذاكرة،
+   حركة حصلت) بيظهر باسمه من غير ما نلمس الشاشة. */
+function renderBasis(ex) {
+  const box = $('basis');
+  const rows = $('basis-rows');
+  const list = (ex.basis && ex.basis.length) ? ex.basis : (ex.working ? [{ kind: 'computation', detail: ex.working.expression, data: ex.working }] : []);
+  if (!list.length) { box.hidden = true; return; }
+  box.hidden = false;
+  rows.textContent = '';
+  list.forEach(function (row) {
+    const el = document.createElement('div');
+    el.className = 'basis-row';
+    const label = document.createElement('div');
+    label.className = 'basis-label';
+    const known = tr('basis.' + row.kind);
+    label.textContent = known === 'basis.' + row.kind ? (row.detail || row.kind) : known;
+    el.appendChild(label);
+    if (row.kind === 'computation' && row.data && row.data.lines) {
+      const ol = document.createElement('ol');
+      ol.className = 'working-steps';
+      row.data.lines.forEach(function (line, idx) {
+        const li = document.createElement('li');
+        /* الرقم في شيب لوحده بدل نقطة القايمة: النقطة كانت بتطلع على الشمال
+           («. ١.») في السطر العربي، والرقم لازم يبقى على يمين الخطوة. */
+        const n = document.createElement('span');
+        n.className = 'step-n';
+        n.textContent = num(idx + 1);
+        li.appendChild(n);
+        /* المعادلة نفسها بتتقري من الشمال لليمين زي الحساب العربي المكتوب
+           (٢٤٠ + ٦٠ = ٣٠٠)، والرقم في القايمة بيفضل على اليمين. من غير
+           العزل ده السطر بيتقلب ويبان «٦٠ + ٢٤٠». */
+        /* inline-block + LTR: الصندوق الذرّي بيعزل ترتيب المعادلة كلها، فالطرح
+           ما بيتقلبش («١٠٠ − ٢٥ = ٧٥» مش «٧٥ = ٢٥ − ١٠٠»). bdi لوحدها ما كفتش. */
+        const b = document.createElement('span');
+        b.className = 'step-expr';
+        b.setAttribute('dir', 'ltr');
+        b.textContent = num(line.text);
+        li.appendChild(b);
+        ol.appendChild(li);
+      });
+      el.appendChild(ol);
+      const foot = document.createElement('div');
+      foot.className = 'working-foot';
+      foot.textContent = row.data.exact
+        ? tr('work.exact', { v: num(row.data.value) })
+        : tr('work.approx', { v: num(row.data.value), f: num(row.data.fraction || '') });
+      el.appendChild(foot);
+    } else {
+      const d = document.createElement('div');
+      d.className = 'basis-detail';
+      d.dir = 'auto';
+      d.textContent = row.detail || '';
+      el.appendChild(d);
+    }
+    rows.appendChild(el);
+  });
+}
+
+function renderHistory() {
+  const list = $('rail-list');
+  if (!list) return;
+  list.textContent = '';
+  if (!S.history.length) {
+    const d = document.createElement('div');
+    d.className = 'rail-empty';
+    d.textContent = tr('rail.empty');
+    list.appendChild(d);
+    return;
+  }
+  S.history.slice().reverse().forEach(function (ex) {
+    const b = document.createElement('button');
+    b.className = 'rail-item';
+    b.type = 'button';
+    const q = document.createElement('div'); q.className = 'rq'; q.dir = 'auto'; q.textContent = ex.question;
+    const a = document.createElement('div'); a.className = 'ra'; a.dir = 'auto'; a.textContent = String(ex.answer || '').slice(0, 90);
+    const tm = document.createElement('div'); tm.className = 'rt'; tm.textContent = new Date(ex.at).toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG');
+    b.appendChild(q); b.appendChild(a); b.appendChild(tm);
+    b.addEventListener('click', function () { renderAnswer(ex); });
+    list.appendChild(b);
+  });
+}
+
+async function ask() {
+  if (S.busy) return;
+  const q = $('q').value.trim();
+  if (!q) { $('q').focus(); return; }
+  S.busy = true;
+  $('btn-ask').disabled = true;
+  $('btn-ask').textContent = tr('ask.working');
+  const slow = setTimeout(function () { toast(tr('ask.loading')); }, 2500);
+  try {
+    const r = await ain.ask(q);
+    if (!r || !r.ok) { toast(tr('toast.askFail', { v: (r && r.error) || '?' })); return; }
+    renderAnswer(r.exchange);
+    S.history.push(r.exchange);
+    renderHistory();
+    await refreshModel();
+  } catch (e) {
+    toast(tr('toast.askFail', { v: String(e && e.message || e) }));
+  } finally {
+    clearTimeout(slow);
+    S.busy = false;
+    $('btn-ask').disabled = false;
+    $('btn-ask').textContent = tr('ask.btn');
+  }
+}
+
+async function refreshModel() {
+  try { S.status = await ain.model.status(); } catch (e) { S.status = null; }
+  renderChip();
+  if (S.screen === 'settings') renderSettings();
+}
+
+async function refreshSettings() {
+  try {
+    const m = await ain.model.models();
+    S.models = m;
+    S.status = m.status;
+  } catch (e) { S.models = null; }
+  renderChip();
+  renderSettings();
+  if (S.info) {
+    setBdi($('v-ver'), S.info.version);
+    setBdi($('v-data'), S.info.userDir);
+  }
+}
+
+function renderSettings() {
+  const st = S.status || {};
+  const env = st.env || {};
+  const model = st.model;
+  $('v-model').textContent = model ? (model.label + ' · ' + sizeText(model.bytes)) : '—';
+  setBdi($('v-ram'), env.ramGb ? ramText(env.ramGb) : '—');
+  setBdi($('v-disk'), env.freeBytes ? sizeText(env.freeBytes) : '—');
+  setBdi($('v-dir'), st.modelDir || '—');
+
+  /* «بيدخل على الجهاز؟» سؤال بيتحسب، مش بيتفترض: الموديل المختار ممكن يكون
+     محتاج رام أكتر من اللي على الجهاز، والسطر ده أول مكان المفروض يقول كده. */
+  const fit = $('v-fit');
+  const needRam = Number((model && model.minRamGb) || 0);
+  if (!model) fit.textContent = tr('chip.nothingFits');
+  else if (env.ramGb && needRam > Number(env.ramGb)) fit.textContent = tr('fit.no', { g: ramText(needRam) });
+  else fit.textContent = tr('fit.yes', { g: ramText(env.ramGb || '?') });
+
+  const note = $('model-note');
+  if (!model && st.need) {
+    note.className = 'note warn';
+    note.textContent = tr('model.need', { g: num(st.need.minRamGb), mb: num(mb(st.need.bytes)), ram: num(env.ramGb || '?') });
+  } else if (!model) {
+    note.className = 'note warn';
+    note.textContent = tr('model.none');
+  } else if (!st.onDisk) {
+    note.className = 'note';
+    note.textContent = tr('model.none');
+  } else {
+    note.className = 'note';
+    note.textContent = (st.model && st.model.path) || '';
+  }
+
+  /* التنزيل اللي اتقطع بيبان: زر «كمّل» بدل «نزّل»، وكم نزل من كام. */
+  const partial = Number(st.partialBytes || 0);
+  $('btn-download').textContent = partial > 0 ? tr('btn.resume') : tr('btn.download');
+  if (partial > 0 && !st.onDisk) {
+    const pn = $('model-note');
+    pn.className = 'note warn';
+    pn.textContent = tr('model.partial', { mb: sizeText(partial), total: sizeText((model && model.bytes) || 0) });
+  }
+
+  const list = $('model-list');
+  list.textContent = '';
+  const manifest = (S.models && S.models.manifest && S.models.manifest.models) || {};
+  Object.keys(manifest).forEach(function (id) {
+    const m = manifest[id];
+    const row = document.createElement('div');
+    row.className = 'mrow' + (model && model.id === id ? ' is-chosen' : '');
+    const left = document.createElement('div');
+    const n = document.createElement('div'); n.className = 'mn'; n.textContent = m.label;
+    const s = document.createElement('div'); s.className = 'ms';
+    const fitsHere = !env.ramGb || !m.minRamGb || Number(m.minRamGb) <= Number(env.ramGb);
+    const isActive = !!(model && model.id === id);
+    bdiParts(s, [sizeText(m.bytes), m.quant || '', m.license || '', tr('row.ram', { g: ramText(m.minRamGb || 0) })]);
+    left.appendChild(n); left.appendChild(s);
+    /* «مختار» و«مش بيتحمل» ما ينفعوش مع بعض. لو ده الموديل الشغال وهو مش داخل
+       على رام الجهاز، السطر بيقول الحقيقة: ده أصغر اللي في القايمة، ولسه مش
+       داخل. */
+    if (!fitsHere) {
+      const warn = document.createElement('div');
+      warn.className = 'mwarn';
+      warn.textContent = isActive ? tr('row.activeNoFit') : tr('row.noFit');
+      left.appendChild(warn);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.disabled = !fitsHere || isActive;
+    if (!fitsHere) btn.title = tr('row.noFitTitle');
+    btn.textContent = isActive ? tr('btn.chosen') : tr('btn.choose');
+    btn.addEventListener('click', async function () {
+      const fileName = (m.url || '').split('/').pop();
+      await ain.model.choose(fileName);
+      await refreshSettings();
+      toast(tr('toast.saved'));
+    });
+    row.appendChild(left); row.appendChild(btn);
+    list.appendChild(row);
+  });
+}
+
+async function download() {
+  $('modal-title').textContent = tr('modal.download');
+  $('modal-text').textContent = tr('model.dl.start');
+  $('modal-bar').style.width = '0%';
+  $('modal').hidden = false;
+  toast(tr('model.dl.start'));
+  try {
+    const r = await ain.model.download();
+    if (!r || !r.ok) {
+      /* رسالة القطع بتيجي من الموديل نفسه وهي اللي بتقول «دوس تاني وهو بيكمّل»،
+         فبتتعرض زي ما هي بدل ما نلفّها في جملة تانية. */
+      $('modal-text').textContent = (r && r.code === 'net' && r.message)
+        ? r.message
+        : tr('model.dl.fail', { v: (r && (r.message || r.code)) || '?' });
+      await refreshModel();
+      return;
+    }
+    $('modal-bar').style.width = '100%';
+    $('modal-text').textContent = tr('model.dl.done');
+    await refreshModel();
+  } catch (e) {
+    $('modal-text').textContent = tr('model.dl.fail', { v: String(e && e.message || e) });
+  }
+}
+
+async function readEngine() {
+  const out = $('engine-out');
+  out.textContent = '…';
+  const r = await ain.engine();
+  out.textContent = ((r.out || '') + (r.err ? '\n' + r.err : '')) || (r.error || '');
+}
+
+async function checkUpdate() {
+  const r = await ain.update.check();
+  $('v-upd').textContent = new Date().toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG');
+  if (!r || !r.ok) { toast(tr('toast.updateFail', { v: (r && r.error) || '?' })); return; }
+  if (!r.update) { toast(tr('toast.updateNone', { v: r.current })); return; }
+  toast(tr('toast.updateFound', { v: r.update.version }));
+}
+
+function bind() {
+  document.querySelectorAll('.steps .tbtn').forEach(function (b) {
+    b.addEventListener('click', function () { go(b.getAttribute('data-screen')); });
+  });
+  $('btn-ask').addEventListener('click', ask);
+  $('q').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ask(); }
+  });
+  $('btn-clear').addEventListener('click', async function () {
+    await ain.clearHistory();
+    S.history = [];
+    renderHistory();
+    $('answer').hidden = true;
+    $('ask-empty').hidden = false;
+    toast(tr('toast.cleared'));
+  });
+  document.querySelectorAll('.seg').forEach(function (b) {
+    b.addEventListener('click', async function () {
+      S.lang = b.getAttribute('data-lang');
+      S.settings = await ain.setSettings({ lang: S.lang });
+      applyLang();
+      toast(tr('toast.langSet'));
+    });
+  });
+  $('btn-download').addEventListener('click', download);
+  $('btn-pick-dir').addEventListener('click', async function () { await ain.model.pickDir(); await refreshSettings(); });
+  $('btn-stop').addEventListener('click', async function () { await ain.model.stop(); await refreshModel(); });
+  $('btn-engine').addEventListener('click', readEngine);
+  $('btn-update').addEventListener('click', checkUpdate);
+  $('btn-open-data').addEventListener('click', function () { ain.openData(); });
+  $('modal-close').addEventListener('click', function () { $('modal').hidden = true; });
+
+  ain.model.onProgress(function (pr) {
+    const pct = pr.pct !== undefined ? pr.pct : Math.round((pr.received || 0) / (pr.total || 1) * 100);
+    $('modal-bar').style.width = pct + '%';
+    $('modal-text').textContent = tr('model.dl.progress', {
+      what: pr.what === 'runner' ? 'llama.cpp' : 'model',
+      pct: pct, mb: mb(pr.received), total: mb(pr.total)
+    });
+  });
+}
+
+async function boot() {
+  bind();
+  S.info = await ain.info();
+  S.settings = await ain.getSettings();
+  S.lang = S.settings.lang === 'en' ? 'en' : 'ar';
+  applyLang();
+  await refreshModel();
+  const h = await ain.history();
+  S.history = (h && h.items) || [];
+  renderHistory();
+  /* اللي اتسأل قبل كده هو اللي بيفتح: البرنامج بيفتح على آخر سؤال زي ما سابو،
+     مش على شاشة فاضية كل مرة. ده معنى إن السؤال بيتحفظ. */
+  if (S.history.length) renderAnswer(S.history[S.history.length - 1]);
+  if (S.info) {
+    setBdi($('v-ver'), S.info.version);
+    setBdi($('v-data'), S.info.userDir);
+  }
+  go('ask');
+  $('q').focus();
+}
+
+document.addEventListener('DOMContentLoaded', boot);
