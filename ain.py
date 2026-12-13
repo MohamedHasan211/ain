@@ -985,6 +985,16 @@ def cmd_doctor(args):
       "  modules: %d loaded, %d failed (of %d files)" % (ok_count, len(bad), len(files) - 1))
     for name, err in bad:
         say("  FAIL: %s - %s" % (name, err))
+    # ain_doctor is the per-subsystem report: one verdict per piece, and it returns
+    # how many things do not work, so the exit code follows from it. Guarded because
+    # ain_doctor is not on main yet: an unguarded import would break `ain doctor`,
+    # and the install workflow runs doctor and fails on a non-zero exit.
+    try:
+        import ain_doctor
+    except ImportError:
+        ain_doctor = None
+    if ain_doctor is not None:
+        return ain_doctor.run()
     optional = []
     try:
         import tkinter  # noqa: F401
