@@ -633,9 +633,31 @@ def runner_lib_dir(binary):
     return os.path.dirname(binary)
 
 
+def model_path_problem():
+    """مسار موديل نسبي بيطلع بره فولدر بيانات عين: بيرجّعه، وإلا None.
+
+    المسار المطلق مقبول: الأداة نفسها بتسجّله كده لما الموديل يبقى على درايف
+    تاني، وفيه اختبار بيحرس الحالة دي. المشكلة في المسار النسبي: «..» فيه
+    بيخلي os.path.join(HOME, p) يطلع بره فولدر البيانات، والأداة تحمّل أي ملف
+    على الجهاز على إنه الموديل.
+    """
+    data = read_json(brain_json_path()) or {}
+    raw = (data.get("model") or {}).get("path")
+    if not raw or os.path.isabs(raw):
+        return None
+    full = os.path.abspath(os.path.join(HOME, raw))
+    root = os.path.abspath(HOME)
+    if full == root or full.startswith(root + os.sep):
+        return None
+    return full
+
+
 def info(allow_damaged=False):
     data = read_json(os.path.join(brain_dir(), "brain.json"))
     if not data:
+        return None
+    if model_path_problem():
+        # مش هنقول «متسطب» ولا هنحمّل الملف ده: المسار بره فولدر بيانات عين.
         return None
     binary = find_runner()
     model_path = data.get("model", {}).get("path")
@@ -1133,6 +1155,13 @@ def cmd_status(args):
     total_ram, avail_ram = mem_info()
     say("عين: العقل")
     if not data:
+        outside = model_path_problem()
+        if outside:
+            say2("  السجل بيقول إن الموديل في %s، وده بره فولدر بيانات عين، فمش بحمّله على إنه الموديل." % outside,
+                 "  the record points the model at %s, which is outside ain's data folder, so I will not load it as the model." % outside)
+            say2("  شغّل ain brain setup من جديد.", "  Run ain brain setup again.")
+            say(READONLY_NOTE)
+            return 0
         say("  مفيش عقل متسطب. `ain ask --answer` هيرجع للبحث العادي ويقولك كده.")
         say("  التركيب: ain brain setup  (بينزّل مشغّل + موديل جوه %s)" % brain_dir())
         if total_ram:
@@ -1193,6 +1222,31 @@ def cmd_status(args):
 
 
 # ------------------------------------------------------------------ inference
+def extract_answer(out, prompt_text):
+    """الجواب من مخرجات المشغّل: بنشيل السؤال اللي إحنا بعتناه بالظبط.
+
+    قبل كده كان بيقطع عند «الإجابة:» أو «[ Prompt:» — ولو أي واحدة فيهم ظهرت
+    جوه الجواب نفسه، الجواب كان بيتقطع في نصه. السؤال اللي بعتناه إحنا عارفينه
+    بالظبط، فبنشيله هو، مش أي علامة شبهه.
+    """
+    text = (out or "").replace("\b", "")
+    if prompt_text and prompt_text in text:
+        text = text.split(prompt_text, 1)[1]
+    else:
+        # مفيش نسخة من السؤال في المخرجات (مشغّل مش بيطبع السؤال): بنشيل الرد
+        # التفاعلي لو موجود، وبعدين بنقطع عند إحصائيات المشغّل بس.
+        if "\n> " in text:
+            text = text.rsplit("\n> ", 1)[1]
+        if "الإجابة:" in text:
+            text = text.rsplit("الإجابة:", 1)[1]
+    for tail in ("\nllama_perf", "\nllama_print_timings", "\nload time:", "\nsample time:",
+                 "\nllama_", "\nggml_", "\n[ Prompt:"):
+        cut = text.find(tail)
+        if cut != -1:
+            text = text[:cut]
+    return text.strip()
+
+
 def run_model(binary, model_path, question, passages, max_tokens=160, ctx=1536):
     env = dict(os.environ)
     libdir = runner_lib_dir(binary)
@@ -1226,14 +1280,7 @@ def run_model(binary, model_path, question, passages, max_tokens=160, ctx=1536):
     took = time.time() - started
     out = (proc.stdout or b"").decode("utf-8", "replace")
     err = (proc.stderr or b"").decode("utf-8", "replace")
-    text = out.replace("\b", "")
-    if "\n> " in text:
-        text = text.rsplit("\n> ", 1)[1]
-    if "الإجابة:" in text:
-        text = text.rsplit("الإجابة:", 1)[1]
-    text = re.split(r"\[ Prompt:", text)[0]
-    text = re.split(r"\n> ", text)[0]
-    answer = text.strip()
+    answer = extract_answer(out, user)
     if not answer and proc.returncode != 0:
         return {"error": (err or out).strip()[-300:] or "المشغّل خرج بكود %d" % proc.returncode,
                 "secs": took}
