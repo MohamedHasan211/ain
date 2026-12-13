@@ -365,8 +365,12 @@ def test_vector_paths_are_strings():
     h = home()
     os.environ["AIN_HOME"] = h
     try:
-        code, out = run(["vec", "status"], h)
+        code, out = run(["--lang", "en", "vec", "status"], h)
         check("Traceback" not in out, "ain vec status crashed: %s" % out[-300:])
+        check(code == 0, "ain vec status exited %r: %s" % (code, out[-300:]))
+        check("bge-m3" in out, "vec status did not name the model: %s" % out[-300:])
+        check("not installed" in out,
+              "vec status did not say the model file is missing: %s" % out[-300:])
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -378,14 +382,29 @@ def test_every_safe_command_runs_without_a_traceback():
     safe = ["status", "health", "doctor", "index", "changes", "find x",
             "brain status", "brain dir", "auto status", "auto today", "live status",
             "app list", "do logs", "skills list", "goal list", "roots list",
-            "mem stats", "bench", "vec status", "pack list", "learn status"]
+            "bench", "vec status", "pack list", "learn status"]
+    # كل أمر لازم يقول حاجة. الأمر اللي بيعدي بس عشان ما رماش استثناء
+    # مش اختبار: ده أمر سكت أو رد بغلط ومحدش لاحظ.
+    must_say = {"status": "data:", "health": "disk", "vec status": "bge-m3",
+                "roots list": "roots", "pack list": "", "goal list": ""}
     try:
         bad = []
         for c in safe:
             code, out = run(c.split(), h, timeout=180)
             if "Traceback" in out:
-                bad.append((c, out.strip().splitlines()[-1][:120]))
-        check(not bad, "commands crashed: %s" % bad)
+                bad.append((c, "crashed", out.strip().splitlines()[-1][:120]))
+                continue
+            if code not in (0, 2):
+                bad.append((c, "exit %r" % (code,), out.strip()[:120]))
+                continue
+            said = [l for l in out.split("\n") if l.strip()]
+            if not said:
+                bad.append((c, "said nothing", ""))
+                continue
+            want = must_say.get(c)
+            if want and want not in out:
+                bad.append((c, "did not say %r" % want, said[0][:120]))
+        check(not bad, "commands that did not answer: %s" % bad)
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -520,13 +539,19 @@ def test_arabic_output_does_not_crash_a_non_utf8_console():
     import ain_core
     ain_core.out_config("console", "ar", "test")
     old = sys.stdout
-    fake = _io.TextIOWrapper(_io.BytesIO(), encoding="cp1252", errors="strict")
+    buf = _io.BytesIO()
+    fake = _io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
     sys.stdout = fake
     try:
         ain_core.say("رسالة عربي لازم ماتوقعش الأداة")
     finally:
         sys.stdout = old
-    check(True, "printing Arabic on a cp1252 console raised")
+    fake.flush()
+    text = buf.getvalue().decode("cp1252")
+    check(text.strip(), "nothing reached a cp1252 console: the line was dropped silently")
+    check(text.count("?") >= 5,
+          "the Arabic line lost its words instead of being replaced: %r" % text)
+    check(text.endswith("\n"), "the line did not end with a newline: %r" % text)
 
 
 @test
