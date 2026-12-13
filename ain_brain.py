@@ -241,6 +241,10 @@ def download(url, dest, expected=0, label="", sha256=None):
         ok = have_size > 0 and (not expected or have_size == expected)
         if ok and sha256:
             ok = sha256_of(dest) == sha256
+        elif ok and not expected:
+            # F32: حجم مش معروف ومفيش بصمة منشورة. ملف موجود بأي حجم مش تأكيد
+            # إنه الملف الصح، فبننزّله من جديد بدل ما نقول خلص.
+            ok = False
         if ok:
             return dest, have_size, 0.0
         say("  %s: الملف الموجود مش سليم (%s)، هينزل من جديد." % (label, human(have_size)))
@@ -818,9 +822,15 @@ def dir_report(path):
         probe = os.path.join(path, ".ain-write-test")
         with open_out(probe, "w", encoding="utf-8") as f:
             f.write("ok")
-        os.remove(probe)
+        try:
+            os.remove(probe)
+        except OSError:
+            pass
         writable = True
-    except OSError:
+    except Exception:
+        # F42: الفحص ده بيتنادي قبل أي تنزيل، وأي استثناء منه بيوقف الأمر كله
+        # برسالة مش مفهومة. OSError مش الوحيد الممكن: open_out ممكن ترمي
+        # RuntimeError كمان. أي فشل هنا معناه «مش قابل للكتابة»، وخلاص.
         writable = False
     try:
         usage = shutil.disk_usage(path)
