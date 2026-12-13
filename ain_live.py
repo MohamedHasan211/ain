@@ -883,15 +883,21 @@ WHISPER_MODELS = {
 
 
 def install_whisper_archive(archive_path, target):
-    """بيفك أرشيف whisper في فولدر جانبي، وبينقل الملفات بس بعد ما يلاقي المشغّل.
+    """بيسطّب المشغّل كله مرة واحدة: فك في فولدر جانبي، وبعدين تبديل الفولدر.
 
-    بيرجع (مسار المشغّل أو None، رسالة). لو الفك فشل أو مفيش مشغّل، اللي
-    موجود في الفولدر بيفضل زي ما هو.
+    المشغّل بيعيش في فولدر لوحده (target/runner)، فالتبديل rename واحد: مفيش
+    لحظة الفولدر نصّه قديم ونصّه جديد. لو التبديل نفسه فشل، القديم بيرجع مكانه.
+    الموديل ملف واحد بيتنزّل في .part وبيتبدّل بـos.replace، فهو كمان مش بيتخلط.
+
+    بيرجع (مسار المشغّل أو None، رسالة).
     """
     import ain_brain
-    staging = os.path.join(target, ".staging")
-    if os.path.isdir(staging):
-        shutil.rmtree(staging, ignore_errors=True)
+    runner_root = os.path.join(target, "runner")
+    staging = runner_root + ".new"
+    backup = runner_root + ".old"
+    for junk in (staging, backup):
+        if os.path.isdir(junk):
+            shutil.rmtree(junk, ignore_errors=True)
     try:
         ain_brain.extract_archive(archive_path, staging)
         found = None
@@ -906,20 +912,20 @@ def install_whisper_archive(archive_path, target):
             shutil.rmtree(staging, ignore_errors=True)
             return None, "مفيش مشغّل whisper جوه الأرشيف، واللي كان موجود فضل زي ما هو."
         rel = os.path.relpath(found, staging)
-        for name in os.listdir(staging):
-            src = os.path.join(staging, name)
-            dst = os.path.join(target, name)
-            if os.path.isdir(src):
-                shutil.copytree(src, dst, dirs_exist_ok=True)
-            else:
-                # os.replace بيبدّل الملف مرة واحدة: مفيش لحظة الملف القديم بيتشال
-                # والجديد لسه مجاش.
-                os.replace(src, dst)
-        shutil.rmtree(staging, ignore_errors=True)
+        had_old = os.path.isdir(runner_root)
+        if had_old:
+            os.replace(runner_root, backup)
+        try:
+            os.replace(staging, runner_root)
+        except Exception:
+            if had_old and not os.path.isdir(runner_root):
+                os.replace(backup, runner_root)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
     except Exception as exc:
         shutil.rmtree(staging, ignore_errors=True)
         return None, "فك الضغط فشل: %s — واللي كان موجود فضل زي ما هو." % exc
-    return os.path.join(target, rel), ""
+    return os.path.join(runner_root, rel), ""
 
 
 def whisper_dir():
