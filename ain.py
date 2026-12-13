@@ -25,6 +25,7 @@ from ain_core import (
     SKIP_DIR_SUFFIXES,
     HASH_DEFAULT_MB,
     READONLY_NOTE,
+    soft_exit,
     setup_stdout,
     human,
     files_word,
@@ -454,6 +455,7 @@ def cmd_changes(args):
     if not prev:
         say("مفيش فهرسة قديمة تتقارن. الفهرسة اللي عندي من %s، وشغّل `ain index` تاني "
             "وبعدها `ain changes`." % cur["scanned_at_text"])
+        soft_exit()
         return 2
 
     added, deleted, moved, grown, shrunk, touched, modified = _split_changes(
@@ -838,6 +840,7 @@ def cmd_bench(args):
         say("  الملف المطلوب: %s (بيجي مع التثبيت، أو من إصدارات الريبو)." % ain_walk.BIN_NAME)
         say("  الفهرسة شغالة عادي بمسار البايثون من غيره.")
         say(READONLY_NOTE)
+        soft_exit()
         return 2
     say("  الووكر: %s" % ain_walk.status_line())
     say("")
