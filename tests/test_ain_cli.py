@@ -50,6 +50,11 @@ def register(test, check, run, home):
         except (OSError, NotImplementedError, AttributeError):
             return False
 
+    @test
+    def test_a_deliberate_failure_proves_the_ci_runs_this_file():
+        """حارس مؤقت: بيتشال بعد ما نتأكد إن الـCI بيشغّل الملف ده فعلاً."""
+        check(False, "deliberate failure: the CI must go red on this")
+
     # ------------------------------------------------------------ F06
     @test
     def test_the_progress_line_speaks_the_interface_language():
