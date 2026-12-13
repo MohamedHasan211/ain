@@ -26,7 +26,25 @@ jobs:
         # اختبارات النافذة (app/): الحساب بالظبط، اختيار الموديل، الإعدادات،
         # وقايمة ملفات التحديث. خطوة لوحدها قبل البايثون عشان فشلها يبان
         # بمخرجاته بدل ما يتلخبط جوه خطوة بايثون.
-        run: node app/test/run.js
+        # المخرج بيتكتب في ملخص الـjob كمان: اللوج مش دايماً مقروء، والاسم
+        # لازم يبان من غير ما حد يدوّر في سطور اللوج.
+        shell: bash
+        run: |
+          set +e
+          node app/test/run.js > node.log 2>&1
+          code=$?
+          cat node.log
+          {
+            echo '### app shell tests (node)'
+            echo ''
+            echo "exit $code"
+            echo ''
+            echo '```'
+            grep -E '^(FAIL|not ok|Error|AssertionError)' node.log | head -20
+            tail -30 node.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
       - name: how PowerShell passes values after -Command
         if: runner.os == 'Windows'
         shell: powershell
