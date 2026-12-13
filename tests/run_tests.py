@@ -8,6 +8,7 @@
     python tests/run_tests.py            # كل الاختبارات
     python tests/run_tests.py brain      # اللي اسمه فيه brain بس
 """
+import inspect
 import io
 import json
 import os
@@ -6236,6 +6237,39 @@ def test_dup_and_bench_speak_english_in_every_line():
     finally:
         shutil.rmtree(h, ignore_errors=True)
         shutil.rmtree(src, ignore_errors=True)
+
+
+@test
+def test_every_word_function_has_english_count_forms():
+    """كل كلمة عدد الأداة بتطبعها لازم تتحول إنجليزي في طبقة الوحدات.
+
+    مش عيّنة: كل دالة كلمة في ain_core، وكل واحدة عند 0 و1 و2 و3 و11 - لأن
+    العربي ليه أربع صيغ، والغلط اللي اتكرر تلات مرات إن قاعدة كانت مغطية صيغة
+    واحدة. اللي بيسأل الدالة نفسها بيفشل لما دالة جديدة تيجي بصيغة جديدة.
+    """
+    sys.path.insert(0, ROOT)
+    import ain_core
+    import ain_msg_en
+    funcs = [n for n in dir(ain_core) if n.endswith("_word")]
+    check(funcs, "no word functions found in ain_core")
+    checked = 0
+    for name in funcs:
+        fn = getattr(ain_core, name)
+        try:
+            if len(inspect.signature(fn).parameters) != 1:
+                continue
+        except (TypeError, ValueError):
+            continue
+        for n in (0, 1, 2, 3, 11):
+            arabic = fn(n)
+            if not ain_msg_en.ARABIC.search(arabic):
+                continue
+            out = ain_msg_en._units(arabic)
+            checked += 1
+            check(not ain_msg_en.ARABIC.search(out),
+                  "%s(%d) stays Arabic through the units layer: %r -> %r"
+                  % (name, n, arabic, out))
+    check(checked >= 20, "only %d count words were checked" % checked)
 
 @test
 def test_a_release_asset_name_that_is_a_path_is_refused():
