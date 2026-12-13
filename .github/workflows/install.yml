@@ -18,25 +18,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: run the installer the way he does
+      - name: run the installer pinned to this exact commit
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
-          # بنطبع كل حاجة عشان لو فشل نعرف فين، مش نقفل الفحص.
-          $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 2>&1 | Out-String
+          # مثبّت على الكوميت بتاع الـworkflow نفسه: مفيش «main بيتحرك» في النص.
+          $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Commit $env:GITHUB_SHA 2>&1 | Out-String
           $code = $LASTEXITCODE
           $out | Out-File -FilePath install.log -Encoding utf8
-          Write-Host "installer exit: $code"
+          Write-Host "installer exit: $code (pinned to $env:GITHUB_SHA)"
           Write-Host $out
           if ($code -ne 0) { throw "installer exited $code" }
-      - name: the installed copy answers
+      - name: the installed copy answers and is the commit we pinned
         shell: powershell
         run: |
           $dir = Join-Path $env:LOCALAPPDATA 'ain'
           $py = (Get-Command python).Source
-          & $py (Join-Path $dir 'ain.py') --version
+          $version = (& $py (Join-Path $dir 'ain.py') --version) -join ' '
+          Write-Host "installed: $version"
           & $py (Join-Path $dir 'ain.py') doctor
           & $py (Join-Path $dir 'ain.py') status
+          # الإثبات: النسخة المتسطّبة بتقول الكوميت الصح، مش أي حاجة من main.
+          $short = $env:GITHUB_SHA.Substring(0, 12)
+          if ($version -notmatch [regex]::Escape($short)) {
+            throw "installed copy does not report the pinned commit $short (it said: $version)"
+          }
       - name: show the installer log
         if: always()
         shell: powershell
