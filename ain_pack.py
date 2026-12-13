@@ -165,7 +165,12 @@ def cmd_pack(args):
         raw = text.encode("utf-8")
         blob = encode(text, codes)
         encoded_total += len(blob)
-        name = os.path.basename(entry.get("file") or (entry["id"] + ".txt"))
+        source = str(entry.get("source") or "")
+        name = ""
+        if source and not source.lower().startswith(("http://", "https://")):
+            name = os.path.basename(source.replace("\\", "/").rstrip("/"))
+        if not name:
+            name = os.path.basename(entry.get("file") or (entry["id"] + ".txt"))
         files_meta.append({"name": name, "source": entry.get("source"),
                            "size": len(raw), "sha256": sha256_bytes(raw), "enc": len(blob)})
         payload += blob
@@ -179,7 +184,25 @@ def cmd_pack(args):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     base = args.out or os.path.join(PACK_DIR, "memory-%s.ainpack" % stamp)
     dict_path = base + ".dict.json"
-    guard_write(base)
+    # كتابة الأرشيف بره فولدر البيانات مش مسموحة، ولما ترفض لازم تقول كده
+    # كقاعدة مقصودة مع المكان المسموح، مش تتطلع كأنها انهيار في الكود.
+    outside = None
+    try:
+        guard_write(base)
+        guard_write(dict_path)
+    except RuntimeError:
+        outside = base
+    if outside:
+        say2("  مش هكتب الأرشيف هنا: %s" % outside,
+             "  not writing the archive there: %s" % outside)
+        say2("  عين بيكتب جوه فولدر بياناته بس: %s" % HOME,
+             "  ain writes inside its own data folder only: %s" % HOME)
+        say2("  ولو عايز مكان تاني: حطه في config.json في paths، أو اكتب الأرشيف في الفولدر اللي فوق.",
+             "  To use another place: add it to paths in config.json, or write the archive inside the folder above.")
+        say2("  مفيش أي ملف اتكتب، والذاكرة زي ما هي.",
+             "  No file was written and the memory is untouched.")
+        say(READONLY_NOTE)
+        return 2
     with open_out(base, "wb") as f:
         f.write(packed)
     dict_bytes = json.dumps({"version": 1, "words": words}, ensure_ascii=False).encode("utf-8")
@@ -204,6 +227,22 @@ def cmd_pack(args):
     say("النص الأصلي زي ما هو في الذاكرة، والتغليف نسخة للخزن والنقل بس.")
     say(READONLY_NOTE)
     return 0
+
+
+def original_name(meta):
+    """الاسم الأصلي للعضو: من مسار المصدر لو موجود، وإلا الاسم اللي في الهيدر.
+
+    F87: الأرشيف بيحفظ مسار المصدر جنب الاسم، وكان بيتجاهله، فالمستندات
+    بترجع بأسماء داخلية (00034e8644442c49.txt) بدل أسمائها.
+    """
+    name = str(meta.get("name") or "")
+    source = str(meta.get("source") or "")
+    if not source or source.lower().startswith(("http://", "https://")):
+        return name
+    base = os.path.basename(source.replace("\\", "/").rstrip("/"))
+    if base and "%s" not in base and not base.startswith("000"):
+        return base
+    return name
 
 
 def cmd_unpack(args):
@@ -243,6 +282,8 @@ def cmd_unpack(args):
     say("بفك %s في %s" % (files_word(len(header["files"])), target))
     ok = 0
     bad = []
+    used = {}
+    renamed = []
     for meta in header["files"]:
         blob = raw[pos:pos + meta["enc"]]
         pos += meta["enc"]
@@ -250,13 +291,26 @@ def cmd_unpack(args):
         data = text.encode("utf-8")
         digest = sha256_bytes(data)
         # اسم من هيدر الأرشيف: لازم يفضل جوه فولدر الفك، وإلا أرشيف متعمّل بيكتب بره.
-        name = str(meta.get("name") or "")
+        name = original_name(meta)
         path = os.path.abspath(os.path.join(target, name))
         if not path.startswith(os.path.abspath(target) + os.sep) or ".." in name.split("/"):
             say2("  سايب ملف اسمه غريب: %s" % name,
                  "  skipping a member whose name leaves the folder: %s" % name)
             bad.append((name, "", "outside the target folder"))
             continue
+        if name in used:
+            stem, ext = os.path.splitext(name)
+            n = used[name] + 1
+            while ("%s-%d%s" % (stem, n, ext)) in used:
+                n += 1
+            fresh = "%s-%d%s" % (stem, n, ext)
+            used[name] = n
+            used[fresh] = 1
+            renamed.append((name, fresh))
+            name = fresh
+            path = os.path.abspath(os.path.join(target, name))
+        else:
+            used[name] = 1
         with open_out(path, "wb") as f:
             f.write(data)
         if digest == meta["sha256"] and len(data) == meta["size"]:
@@ -266,6 +320,13 @@ def cmd_unpack(args):
     took = time.time() - started
     total = sum(meta["size"] for meta in header["files"])
     say("")
+    if renamed:
+        say2("  فيه %s كان هياخدوا نفس الاسم، فاتحطوا بأسماء مرقّمة:"
+             % files_word(len(renamed)),
+             "  %s would have had the same name, so they were written with a number added:"
+             % files_word(len(renamed)))
+        for old_name, new_name in renamed[:10]:
+            say("    %s → %s" % (old_name, new_name))
     say("  الملفات المطابقة بالبصمة: %s من %s" % (files_word(ok), files_word(len(header["files"]))))
     say("  الحجم اللي رجع: %s" % human(total))
     say("  الوقت: %s" % elapsed_word(took))
@@ -283,7 +344,8 @@ def cmd_unpack(args):
 
 def add_subcommands(sub):
     p = sub.add_parser("pack", help="يغلّف نص الذاكرة في كود كلمات + ضغط")
-    p.add_argument("--out", default=None, help="مسار الأرشيف")
+    p.add_argument("--out", default=None,
+                   help="مسار الأرشيف؛ لازم يكون جوه فولدر بيانات عين (%s) أو مسار متضاف في paths" % HOME)
     p.add_argument("--filter", default=None, help="يغلّف المستندات اللي مصدرها فيه الكلمة دي بس")
     p.set_defaults(func=cmd_pack)
 
