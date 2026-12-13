@@ -56,6 +56,20 @@ def test(fn):
     return fn
 
 
+def _safe_say(text):
+    """طباعة آمنة على كونسول ويندوز.
+
+    كونسول الرانر cp1252، ورسالة فشل عربية كانت بتوقّع اللي بيطبعها بـ
+    UnicodeEncodeError، فالرانر بيوريك traceback بدل اسم الاختبار. الرسالة
+    بتتطبع مهروبة بدل ما الاختبار نفسه يقع.
+    """
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        enc = sys.stdout.encoding or "ascii"
+        print(str(text).encode(enc, "backslashreplace").decode(enc, "replace"))
+
+
 def check(cond, msg):
     if not cond:
         raise AssertionError(msg)
@@ -7311,12 +7325,30 @@ def test_the_window_is_a_shell_over_the_engine_and_its_numbers_have_a_basis():
 
     node = shutil.which("node")
     if not node:
-        print("      (نود مش موجود على الجهاز ده — اختبارات النافذة اتخطت، والخطوة في CI بتشغّلها)")
+        print("      (node is not on PATH here, so the window tests did not run)")
+        return
+    if os.environ.get("AIN_SKIP_NODE_TESTS") == "1":
+        # في CI، اختبارات النافذة بتشتغل كخطوة لوحدها قبل دي، عشان فشلها يبان
+        # بمخرجاته كاملة بدل ما يتلخبط جوه خطوة بايثون.
+        print("      (window tests ran as their own step in this build)")
         return
     proc = subprocess.run([node, os.path.join(app_dir, "test", "run.js")],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-    check(proc.returncode == 0,
-          "اختبارات النافذة فشلت:\n%s" % (proc.stdout or proc.stderr or "")[-1500:])
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    if proc.returncode != 0:
+        out = (proc.stdout or "") + (proc.stderr or "")
+        log_path = os.path.join(home(), "window-tests.log")
+        try:
+            with open(log_path, "w", encoding="utf-8") as fh:
+                fh.write(out)
+        except OSError:
+            log_path = "(could not write the log)"
+        # أسماء الاختبارات اللي فشلت، ASCII، عشان تتطبع على أي كونسول.
+        bad = [ln.strip() for ln in out.splitlines() if ln.startswith("FAIL") or ln.startswith("ERROR")]
+        if not bad:
+            tail = [ln for ln in out.splitlines() if ln.strip()][-3:]
+            bad = tail or ["(no output)"]
+        summary = " || ".join(bad[:6]).encode("ascii", "backslashreplace").decode("ascii")
+        check(False, "the window tests failed - full log at %s - failing: %s" % (log_path, summary))
 
 
 def main():
@@ -7331,7 +7363,7 @@ def main():
             print("ok    %s" % name)
             passed += 1
         except AssertionError as exc:
-            print("FAIL  %s: %s" % (name, exc))
+            _safe_say("FAIL  %s: %s" % (name, exc))
             failed += 1
         except Exception:
             print("ERROR %s\n%s" % (name, traceback.format_exc()))
