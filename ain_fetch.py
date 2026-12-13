@@ -25,7 +25,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-UA = "ain/1.4 (+personal memory tool)"
+from ain_core import VERSION as _VERSION
+
+# كان مكتوب 1.4 بالثابت، والأداة 1.9.1: الموقع اللي بيقرا الاسم بيشوف نسخة غلط.
+UA = "ain/%s (+personal memory tool)" % _VERSION
 TIMEOUT = 25
 CHROME_BOOT_SECONDS = 20
 
