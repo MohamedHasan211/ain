@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 import traceback
+import time
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
@@ -3650,6 +3652,275 @@ def test_an_archive_link_cannot_write_outside_the_folder():
     finally:
         shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_quoted_path_with_spaces_is_kept_whole():
+    """F78: مسار بين تنصيص فيه مسافات بيتاخد كامل، مش بيتقطّع عند أول مسافة."""
+    sys.path.insert(0, ROOT)
+    import ain_win
+    got = ain_win.find_path('open "C:\\My Files\\a.txt"')
+    check(got == "C:\\My Files\\a.txt",
+          "a quoted path with spaces came back as %r" % (got,))
+    got = ain_win.find_path("open '/home/user/My Docs/plan.txt'")
+    check(got == "/home/user/My Docs/plan.txt",
+          "a single-quoted path with spaces came back as %r" % (got,))
+    got = ain_win.find_path("open /home/user/a.txt")
+    check(got == "/home/user/a.txt", "an unquoted path stopped working: %r" % (got,))
+
+
+@test
+def test_window_takes_one_request_at_a_time():
+    """F79: طلب واحد في الوقت. التاني بيترفض بدل ما يشتغل جنب الأول."""
+    sys.path.insert(0, ROOT)
+    import ain_win
+    ain_win.finish()
+    try:
+        check(ain_win.try_begin() is True, "the first request was refused")
+        check(ain_win.try_begin() is False,
+              "a second request started while the first one was still running")
+    finally:
+        ain_win.finish()
+    check(ain_win.try_begin() is True, "the window stayed busy after the request finished")
+    ain_win.finish()
+
+
+@test
+def test_hung_command_is_reported_in_the_window():
+    """F79: أمر علّق: الشاشة بتقول إنه اتوقف، مش تسكت ولا ترمي في الثريد."""
+    sys.path.insert(0, ROOT)
+    import ain_win
+
+    class FakeProc(object):
+        returncode = None
+        stdout = []
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("ain", timeout or 0)
+
+        def kill(self):
+            self.returncode = -9
+
+    saved = ain_win.subprocess.Popen
+    ain_win.subprocess.Popen = lambda *a, **k: FakeProc()
+    lines = []
+    try:
+        code = ain_win.run(["status"], lines.append, timeout=1)
+    finally:
+        ain_win.subprocess.Popen = saved
+    check(code == 1, "a hung command returned %r, not 1" % (code,))
+    check(any("stopped" in line for line in lines),
+          "nothing in the window said the command was stopped: %r" % (lines,))
+
+
+@test
+def test_typed_value_never_reaches_the_command_line_or_the_log():
+    """F80: القيمة اللي بتتكتب في خانة بتمشي في البيئة، ومابتتسجّلش في اللوج."""
+    sys.path.insert(0, ROOT)
+    import ain_ui
+    secret = "hunter2-pass"
+    seen = {}
+
+    class FakeRun(object):
+        def __init__(self, *a, **k):
+            seen["args"] = list(a[0]) if a else list(k.get("args") or [])
+            seen["env"] = k.get("env") or {}
+            self.returncode = 0
+            self.stdout = '{"route": "ValuePattern", "verified": true}'
+            self.stderr = ""
+
+    saved_run = ain_ui.subprocess.run
+    ain_ui.subprocess.run = FakeRun
+    try:
+        ain_ui.WindowsBackend().act("set", "Password", value=secret, pid=1234, title="Login")
+    finally:
+        ain_ui.subprocess.run = saved_run
+    joined = " ".join(str(x) for x in seen["args"])
+    check(secret not in joined, "the typed value is on the command line: %r" % (joined,))
+    check(seen["env"].get("AIN_UI_VALUE") == secret,
+          "the value did not reach the script through the environment")
+
+    h = home()
+    saved_log = ain_ui.LOG_PATH
+    saved_guard = ain_ui.guard_write
+    ain_ui.LOG_PATH = os.path.join(h, "actions.jsonl")
+    ain_ui.guard_write = lambda path: None
+    try:
+        ain_ui.log_action({"action": "set", "control": "Password", "value": secret})
+        body = open(ain_ui.LOG_PATH, encoding="utf-8").read()
+    finally:
+        ain_ui.LOG_PATH = saved_log
+        ain_ui.guard_write = saved_guard
+        shutil.rmtree(h, ignore_errors=True)
+    check(secret not in body, "the typed value was written to the log in plain text: %r" % (body,))
+    check("value_len" in body, "the log does not say a value was redacted: %r" % (body,))
+
+
+@test
+def test_install_does_not_run_the_first_exe_in_the_folder():
+    """F81: بيتجرب exe اسمه ليه علاقة بالبرنامج، مش أول exe في الفولدر."""
+    sys.path.insert(0, ROOT)
+    import ain_apps
+    h = home()
+    other = home()
+    try:
+        for name in ("unins000.exe", "setup.exe", "vlc.exe"):
+            open(os.path.join(h, name), "wb").close()
+        app = {"name": "VLC media player", "id": "VideoLAN.VLC", "location": h}
+        got = ain_apps.pick_exe([app], "VideoLAN.VLC", "vlc")
+        check(got and os.path.basename(got).lower() == "vlc.exe",
+              "picked %r instead of vlc.exe" % (got,))
+        for name in ("unins000.exe", "setup.exe"):
+            open(os.path.join(other, name), "wb").close()
+        app2 = {"name": "VLC media player", "id": "VideoLAN.VLC", "location": other}
+        got = ain_apps.pick_exe([app2], "VideoLAN.VLC", "vlc")
+        check(got is None,
+              "ran %r although nothing in that folder belongs to VLC" % (got,))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(other, ignore_errors=True)
+
+
+@test
+def test_ain_folder_size_is_not_walked_on_every_measure():
+    """F77: المشي على فولدر البيانات غالي، فبيتعاد كل ٦ ساعات مش مع كل قياس."""
+    sys.path.insert(0, ROOT)
+    import ain_health
+    h = home()
+    names = ("tree_size", "STATE_PATH", "HEALTH_DIR", "HISTORY_PATH",
+             "drives", "cpu_load", "temperature", "battery", "self_usage",
+             "write_json", "guard_write")
+    saved = dict((name, getattr(ain_health, name)) for name in names)
+    calls = []
+
+    def plain_write(path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+
+    try:
+        ain_health.write_json = plain_write
+        ain_health.guard_write = lambda path: None
+        ain_health.HEALTH_DIR = os.path.join(h, "health")
+        ain_health.STATE_PATH = os.path.join(ain_health.HEALTH_DIR, "state.json")
+        ain_health.HISTORY_PATH = os.path.join(ain_health.HEALTH_DIR, "history.jsonl")
+        ain_health.tree_size = lambda path: (calls.append(path), 12345)[1]
+        ain_health.drives = lambda: []
+        ain_health.cpu_load = lambda: None
+        ain_health.temperature = lambda: (None, "")
+        ain_health.battery = lambda: None
+        ain_health.self_usage = lambda: {}
+        first = ain_health.measure()
+        second = ain_health.measure()
+        check(first["ain_bytes"] == 12345 and second["ain_bytes"] == 12345,
+              "the size went missing: %r %r" % (first.get("ain_bytes"), second.get("ain_bytes")))
+        check(len(calls) == 1,
+              "the data folder was walked %d times for two measurements" % len(calls))
+        state = json.load(open(ain_health.STATE_PATH, encoding="utf-8"))
+        state["ain_bytes_at"] = time.time() - ain_health.AIN_BYTES_MAX_AGE - 60
+        with open(ain_health.STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        ain_health.measure()
+        check(len(calls) == 2, "an old size was never refreshed (%d walks)" % len(calls))
+    finally:
+        for name, value in saved.items():
+            setattr(ain_health, name, value)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_engine_tries_another_port_when_the_first_one_dies():
+    """F84: البورت بيتحجز وبعدين بيتفتح؛ لو حد خده، بيجرّب بورت تاني مش يموت."""
+    sys.path.insert(0, ROOT)
+    import ain_vec
+    h = home()
+    model = os.path.join(h, "model.gguf")
+    open(model, "wb").close()
+    ports = [1111, 2222, 3333]
+    used = []
+
+    class FakeProc(object):
+        def __init__(self, args, **kw):
+            used.append(args[args.index("--port") + 1])
+            self.returncode = 1 if len(used) == 1 else None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = 0
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    class Resp(object):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    saved = dict((name, getattr(ain_vec, name)) for name in ("server_binary", "model_path", "free_port"))
+    saved_popen = ain_vec.subprocess.Popen
+    saved_urlopen = ain_vec.urllib.request.urlopen
+    try:
+        ain_vec.server_binary = lambda: "/bin/true"
+        ain_vec.model_path = lambda: model
+        ain_vec.free_port = lambda: ports.pop(0)
+        ain_vec.subprocess.Popen = FakeProc
+        ain_vec.urllib.request.urlopen = lambda *a, **k: Resp()
+        with ain_vec.Engine() as engine:
+            check(engine.port == 2222, "the engine stayed on port %r" % (engine.port,))
+        check(used == ["1111", "2222"], "the engine tried the ports %r" % (used,))
+    finally:
+        for name, value in saved.items():
+            setattr(ain_vec, name, value)
+        ain_vec.subprocess.Popen = saved_popen
+        ain_vec.urllib.request.urlopen = saved_urlopen
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_walker_gets_the_same_roots_as_the_python_walker():
+    """F86: الووكر بياخد مسارات مطلقة زي مسار البايثون، وإلا الفهرس بيختلف."""
+    sys.path.insert(0, ROOT)
+    import ain_walk
+    seen = {}
+    payload = json.dumps({"files": {}, "skipped": [], "total_bytes": 0, "dirs": 0,
+                          "roots": [], "missing_roots": []}).encode("utf-8")
+
+    class FakeDone(object):
+        returncode = 0
+        stderr = b""
+        stdout = payload
+
+    saved_bin = ain_walk.find_binary
+    saved_run = ain_walk.subprocess.run
+    try:
+        ain_walk.find_binary = lambda: "/bin/true"
+
+        def fake_run(args, **kw):
+            seen["args"] = list(args)
+            return FakeDone()
+
+        ain_walk.subprocess.run = fake_run
+        ain_walk.scan([".", "~"], 1024, None)
+        roots = [seen["args"][i + 1] for i, a in enumerate(seen["args"]) if a == "--root"]
+        check(len(roots) == 2, "the walker got %d roots, not 2" % len(roots))
+        check(all(os.path.isabs(r) for r in roots),
+              "the walker got relative roots: %r" % (roots,))
+        check(roots[0] == os.path.abspath("."),
+              "the walker got %r, not the absolute path" % (roots[0],))
+        check(roots[1] == os.path.abspath(os.path.expanduser("~")),
+              "a home root was not expanded: %r" % (roots[1],))
+    finally:
+        ain_walk.find_binary = saved_bin
+        ain_walk.subprocess.run = saved_run
 
 
 def main():
