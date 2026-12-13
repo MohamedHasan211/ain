@@ -68,6 +68,9 @@ try {
     $files = @()
 }
 
+# القايمة نفسها بتتنزّل كمان: النسخة المتسطّبة بتعرف تتقارن بكوميتها.
+if ($files -and ($files -notcontains 'ain.files')) { $files += 'ain.files' }
+
 if (-not $files -or $files.Count -lt 8) {
     # F27: مفيش قايمة مكتوبة بإيد هنا. لو الـAPI مش راجع (حد استخدام أو شبكة)،
     # بنقرا ain.files من الريبو نفسه — مصدر واحد، ومش محتاج API.
