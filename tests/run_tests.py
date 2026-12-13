@@ -1085,6 +1085,113 @@ def test_the_declared_self_test_is_checked():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_verification_labels_are_not_the_same_thing():
+    """«اتحقق على عيّنة» و«سطر SELF-TEST متفق مع نتيجته» أحكام مختلفة، وبيتقروا مختلف."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_fx_")
+    try:
+        with open(os.path.join(folder, "big.bin"), "wb") as fh:
+            fh.write(b"x" * (11 * 1024 * 1024))
+        with open(os.path.join(folder, "small.bin"), "wb") as fh:
+            fh.write(b"y" * 100)
+        code, out = run(["skills", "build", "count files larger than 1 mb in " + folder,
+                         "--writer", "template", "--args", folder], h)
+        check(code == 0, "the fixture build failed: %s" % out[-400:])
+        check("VERIFIED" in out, "a fixture-checked build did not say VERIFIED: %s" % out[-300:])
+        # نفس المسار من غير عيّنة: المهارة بتطبع SELF-TEST، فالنتيجة «فحص ذاتي بس».
+        text = os.path.join(folder, "words.txt")
+        with open(text, "w") as fh:
+            fh.write("one two three\n")
+        code, out = run(["skills", "build", "words lines and chars in a text file",
+                         "--writer", "template", "--args", text], h)
+        check(code == 0, "the self-check build failed: %s" % out[-400:])
+        check("SELF-CHECK ONLY" in out, "a build without a fixture did not say SELF-CHECK ONLY: %s" % out[-400:])
+        check("VERIFIED:" not in out, "a build without a fixture claimed VERIFIED: %s" % out[-400:])
+        check("Agreement is not verification" in out,
+              "the self-check label did not say what it does not prove: %s" % out[-400:])
+        import json as _json
+        import glob as _glob
+        records = [ _json.load(open(p, encoding="utf-8"))
+                    for p in _glob.glob(os.path.join(h, "skills", "*", "skill.json")) ]
+        kinds = {r.get("name"): r.get("verification") for r in records}
+        check("verified" in kinds.values(), "no skill was recorded as verified: %s" % kinds)
+        check("self_check_only" in kinds.values(),
+              "no skill was recorded as self-check only: %s" % kinds)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@test
+def test_long_output_says_where_the_rest_is():
+    """أمر طويل مايتقصش في السكوت: بيقول كام سطر وفين الكل."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_fx_")
+    try:
+        text = os.path.join(folder, "w.txt")
+        with open(text, "w") as fh:
+            fh.write("one two three\n")
+        run(["skills", "build", "words lines and chars in a text file",
+             "--writer", "template", "--args", text], h)
+        names = os.listdir(os.path.join(h, "skills")) if os.path.isdir(os.path.join(h, "skills")) else []
+        check(names, "no skill was built")
+        code, out = run(["skills", "show", names[0]], h)
+        check(code == 0, "skills show exited %d" % code)
+        check("lines in total" in out, "a long output did not say how many lines there are: %s" % out[-300:])
+        check(".txt" in out, "the long output did not name the file that holds it: %s" % out[-300:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@test
+def test_a_cut_page_is_reported_not_silent():
+    """الصفحة اللي بتتقص عند حد القراية: العلم بيتحط، واللي بيقرا بيقوله."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    big = tempfile.mkdtemp(prefix="ain_page_")
+    try:
+        page = os.path.join(big, "page.html")
+        with open(page, "w") as fh:
+            fh.write("<html><body>" + ("<p>hello</p>" * 500) + "</body></html>")
+        for mod in ("ain_fetch", "ain_core"):
+            sys.modules.pop(mod, None)
+        import ain_fetch
+        importlib.reload(ain_fetch)
+        got = ain_fetch.fetch_http(pathlib.Path(page).as_uri(), max_bytes=64)
+        check(got.get("truncated") is True, "a page bigger than the limit was not marked as cut")
+        check(got.get("limit") == 64, "the read limit was not reported")
+        check(len(got.get("data") or b"") == 64, "the data was not cut at the limit")
+        # اللي بيقرا الصفحة لازم يقول إنها اتقصت، مش يحفظ نص ناقص في السكوت.
+        mem = open(os.path.join(ROOT, "ain_mem.py"), encoding="utf-8").read()
+        skill = open(os.path.join(ROOT, "ain_skill.py"), encoding="utf-8").read()
+        check('got.get("truncated")' in mem, "the crawler does not check the cut flag")
+        check('got.get("truncated")' in skill, "the skill reader does not check the cut flag")
+        check("only its first part is saved" in mem, "the crawler does not say the page was cut")
+        check("only the first part of it" in skill, "the skill reader does not say the page was cut")
+        check("clip_text" in mem and "longer than 300 characters" in mem,
+              "a long line in a memory hit is still cut without saying so")
+    finally:
+        shutil.rmtree(big, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_installer_fallback_installs_the_integrity_files():
+    """خطة الـAPI التانية لازم تجيب ain.files و ain.hashes كمان، وإلا البصمة تتوه."""
+    src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
+    check("'ain.hashes'" in src, "the fallback does not install the hash file")
+    check("foreach ($need in @('ain.files', 'ain.hashes'))" in src,
+          "the fallback does not add both integrity files in one place")
+    check("No published hash for ain_walk.exe" in src,
+          "a missing hash file is still reported as a hash mismatch")
+    raw = open(os.path.join(ROOT, "install.ps1"), "rb").read()
+    check(raw[:3] == b"\xef\xbb\xbf", "install.ps1 lost its BOM (PowerShell 5.1 would misread it)")
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
