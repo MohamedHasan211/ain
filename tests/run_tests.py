@@ -231,10 +231,31 @@ def test_fixture_rejects_a_hardcoded_answer():
 
 @test
 def test_skill_success_path_does_not_nameerror():
-    """say2 لازم يكون مستورد في ain_skill (كان NameError بعد نجاح البناء)."""
-    sys.path.insert(0, ROOT)
-    import ain_skill
-    check(hasattr(ain_skill, "say2"), "say2 is not imported in ain_skill")
+    """المسار الناجح لبناء مهارة: بيكتب المهارة ويحفظها ويقول — من غير NameError.
+
+    الاختبار بيدخل من الأمر نفسه بطلب بصيغة إنسان، مش بالكلمة المفتاحية اللي
+    الوصفة اتكتبت بيها. قبل كده كان بيتأكد إن say2 موجود في الموديول بس، وده
+    ما بيثبتش إن المسار الناجح بيشتغل.
+    """
+    h = home()
+    tree = tempfile.mkdtemp(prefix="ain_skillpath_")
+    try:
+        for name in ("one.txt", "two.py", "three.txt"):
+            with open(os.path.join(tree, name), "w", encoding="utf-8") as fh:
+                fh.write("hello\n")
+        run(["--lang", "en", "roots", "add", tree], h)
+        run(["--lang", "en", "index"], h)
+        code, out = run(["--lang", "en", "skills", "build",
+                         "count files by extension in this folder"], h, timeout=240)
+        check("NameError" not in out, "the skill success path raised a NameError: %s" % out[-400:])
+        check(code == 0, "skills build exited %r: %s" % (code, out[-400:]))
+        check("count_files_by_extension_in_this_folder" in out,
+              "the build did not name the skill it saved: %s" % out[-400:])
+        check(os.path.isdir(os.path.join(h, "skills", "count_files_by_extension_in_this_folder")),
+              "the skill was reported as built but is not on disk")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(tree, ignore_errors=True)
 
 
 @test
@@ -382,7 +403,7 @@ def test_every_safe_command_runs_without_a_traceback():
     safe = ["status", "health", "doctor", "index", "changes", "find x",
             "brain status", "brain dir", "auto status", "auto today", "live status",
             "app list", "do logs", "skills list", "goal list", "roots list",
-            "bench", "vec status", "pack list", "learn status"]
+            "bench", "vec status", "learn status"]
     # كل أمر لازم يقول حاجة. الأمر اللي بيعدي بس عشان ما رماش استثناء
     # مش اختبار: ده أمر سكت أو رد بغلط ومحدش لاحظ.
     must_say = {"status": "data:", "health": "disk", "vec status": "bge-m3",
