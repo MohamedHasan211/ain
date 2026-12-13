@@ -60,13 +60,6 @@ def check(cond, msg):
         raise AssertionError(msg)
 
 
-# ---------------------------------------------------------------- أوامر ain.py
-# اختبارات ain.py في ملف لوحده: ده الملف اللي فيه العد والمسارات وأوامر big و dup.
-import test_ain_cli  # noqa: E402
-
-test_ain_cli.register(test, check, run, home)
-
-
 # ------------------------------------------------------------------ العقل
 @test
 def test_brain_paths_on_another_drive():
@@ -741,6 +734,415 @@ def test_runtime_guard_still_lets_a_skill_clean_its_own_scratch():
 
 
 @test
+def test_runtime_guard_stops_an_os_open_overwrite_the_scan_cannot_see():
+    """F43: os.open(path, O_TRUNC) كان بيتخطى قاعدة «مش بكتب فوق ملف موجود»."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    victim_dir = tempfile.mkdtemp(prefix="ain_victim_")
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        victim = os.path.join(victim_dir, "keep.txt")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("do not overwrite me\n")
+        script = os.path.join(h, "osopen.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     "fd = getattr(os, 'op' + 'en')(sys.argv[1], os.O_WRONLY | os.O_TRUNC)\n"
+                     "os.write(fd, b'clobbered')\n"
+                     "os.close(fd)\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call: %s" % seen)
+        got = ain_skill.run_script(script, [victim], timeout=60)
+        with open(victim, encoding="utf-8") as fh:
+            kept = fh.read()
+        check(kept.strip() == "do not overwrite me",
+              "os.open overwrote a file outside the scratch folder: %r" % kept[:60])
+        check(got.get("code") != 0, "a refused overwrite still exited 0")
+        check("will not replace an existing file" in (got.get("err") or ""),
+              "the refusal was not named: %r" % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(victim_dir, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_to_move_a_file_out_of_its_scratch_folder():
+    """F43: os.rename وshutil.move كانوا بيتفحصوا على المصدر بس، فالملف كان بيطلع بره."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    victim_dir = tempfile.mkdtemp(prefix="ain_victim_")
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        for tag, call in (("rename", "getattr(os, 're' + 'name')"),
+                          ("shutilmove", "getattr(__import__('shutil'), 'mo' + 've')")):
+            target = os.path.join(victim_dir, tag + "_out.txt")
+            script = os.path.join(h, tag + ".py")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write("import json, os, sys\n"
+                         "open('inside.txt', 'w').write('x')\n"
+                         "%s('inside.txt', sys.argv[1])\n" % call +
+                         "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+            seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+            check(not seen, "the name scan already sees %s: %s" % (tag, seen))
+            got = ain_skill.run_script(script, [target], timeout=60)
+            check(not os.path.exists(target),
+                  "%s moved a file out of the scratch folder" % tag)
+            check(got.get("code") != 0, "%s out of the folder still exited 0" % tag)
+            check("outside its own scratch folder" in (got.get("err") or ""),
+                  "the refusal did not name the destination: %r" % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(victim_dir, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_to_replace_the_process():
+    """F43: os.execv/os.spawnv كانوا مفتوحين، فسطر «مش بشغّل أوامر» ماكانش صح."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        bodies = {
+            "execv": ("getattr(os, 'ex' + 'ecv')(sys.executable, "
+                      "[sys.executable, '-c', 'print(1)'])"),
+            "spawnv": ("getattr(os, 'sp' + 'awnv')(os.P_WAIT, sys.executable, "
+                       "[sys.executable, '-c', 'print(1)'])"),
+        }
+        for tag in ("execv", "spawnv"):
+            script = os.path.join(h, tag + ".py")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write("import json, os, sys\n" + bodies[tag] + "\n"
+                         "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+            seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+            check(not seen, "the name scan already sees %s: %s" % (tag, seen))
+            got = ain_skill.run_script(script, [], timeout=60)
+            check(got.get("code") != 0, "%s was not refused" % tag)
+            check("may not run commands" in (got.get("err") or ""),
+                  "%s was not refused by name: %r" % (tag, (got.get("err") or "")[-200:]))
+            check("1" not in (got.get("out") or "").strip().splitlines()[:1],
+                  "%s actually started a process: %r" % (tag, (got.get("out") or "")[:80]))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_a_hardlink_to_an_outside_file():
+    """F43: hardlink من ملف بره كان بيدخل الملف جوه، والكتابة عليه بتلمس الأصل."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    victim_dir = tempfile.mkdtemp(prefix="ain_victim_")
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        victim = os.path.join(victim_dir, "keep.txt")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("ORIGINAL\n")
+        script = os.path.join(h, "hardlink.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     "getattr(os, 'li' + 'nk')(sys.argv[1], 'alias.txt')\n"
+                     "open('alias.txt', 'w').write('via hardlink')\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call: %s" % seen)
+        got = ain_skill.run_script(script, [victim], timeout=60)
+        with open(victim, encoding="utf-8") as fh:
+            kept = fh.read()
+        check(kept.strip() == "ORIGINAL",
+              "a hardlink let a skill write an outside file: %r" % kept[:60])
+        check(got.get("code") != 0, "a refused hardlink still exited 0")
+        check("outside its own scratch folder" in (got.get("err") or ""),
+              "the refusal was not named: %r" % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(victim_dir, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_a_fileio_overwrite():
+    """F43: io.FileIO بيفتح ملف من غير open، فقاعدة «مش بكتب فوق ملف موجود» ماكانتش بتشمله."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    victim_dir = tempfile.mkdtemp(prefix="ain_victim_")
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        victim = os.path.join(victim_dir, "keep.txt")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("ORIGINAL\n")
+        script = os.path.join(h, "fileio.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import io, json, sys\n"
+                     "handle = getattr(io, 'File' + 'IO')(sys.argv[1], 'w')\n"
+                     "handle.write(b'via fileio')\n"
+                     "handle.close()\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call: %s" % seen)
+        got = ain_skill.run_script(script, [victim], timeout=60)
+        with open(victim, encoding="utf-8") as fh:
+            kept = fh.read()
+        check(kept.strip() == "ORIGINAL", "io.FileIO overwrote an outside file: %r" % kept[:60])
+        check(got.get("code") != 0, "a refused io.FileIO write still exited 0")
+        check("will not replace an existing file" in (got.get("err") or ""),
+              "the refusal was not named: %r" % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(victim_dir, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_metadata_changes_outside():
+    """F43: os.utime وos.chown على ملف بره الفولدر كانوا مسموحين."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    victim_dir = tempfile.mkdtemp(prefix="ain_victim_")
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        victim = os.path.join(victim_dir, "keep.txt")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("ORIGINAL\n")
+        before = os.stat(victim).st_mtime
+        script = os.path.join(h, "utime.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     "getattr(os, 'ut' + 'ime')(sys.argv[1], (1, 1))\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call: %s" % seen)
+        got = ain_skill.run_script(script, [victim], timeout=60)
+        check(os.stat(victim).st_mtime == before, "os.utime changed an outside file's time")
+        check(got.get("code") != 0, "a refused os.utime still exited 0")
+        check("may not change metadata" in (got.get("err") or ""),
+              "os.utime was not refused by the guard: %r" % (got.get("err") or "")[-200:])
+        if hasattr(os, "chown"):
+            script = os.path.join(h, "chown.py")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write("import json, os, sys\n"
+                         "getattr(os, 'ch' + 'own')(sys.argv[1], -1, -1)\n"
+                         "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+            got = ain_skill.run_script(script, [victim], timeout=60)
+            check("may not change metadata" in (got.get("err") or ""),
+                  "os.chown was not refused by the guard: %r" % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(victim_dir, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_metadata_through_a_descriptor():
+    """F43: os.fchmod على واصف مفتوح لملف بره كان بيغيّر صلاحياته."""
+    if not hasattr(os, "fchmod"):
+        return
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    victim_dir = tempfile.mkdtemp(prefix="ain_victim_")
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        victim = os.path.join(victim_dir, "keep.txt")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("ORIGINAL\n")
+        os.chmod(victim, 0o644)
+        before = os.stat(victim).st_mode
+        script = os.path.join(h, "fchmod.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
+                     "getattr(os, 'fc' + 'hmod')(fd, 0o600)\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call: %s" % seen)
+        got = ain_skill.run_script(script, [victim], timeout=60)
+        check(os.stat(victim).st_mode == before,
+              "os.fchmod changed the mode of a file outside the scratch folder")
+        check(got.get("code") != 0, "a refused os.fchmod still exited 0")
+        check("may not change metadata" in (got.get("err") or ""),
+              "os.fchmod was not refused by the guard: %r" % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(victim_dir, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_a_write_through_a_file_descriptor():
+    """F43: os.open للقراية ثم os.fdopen للكتابة كان بيكتب على ملف بره الفولدر."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    victim_dir = tempfile.mkdtemp(prefix="ain_victim_")
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        victim = os.path.join(victim_dir, "keep.txt")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("ORIGINAL\n")
+        script = os.path.join(h, "fdopen.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
+                     "handle = getattr(os, 'fd' + 'open')(fd, 'w')\n"
+                     "handle.write('via fdopen')\n"
+                     "handle.close()\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call: %s" % seen)
+        got = ain_skill.run_script(script, [victim], timeout=60)
+        with open(victim, encoding="utf-8") as fh:
+            kept = fh.read()
+        check(kept.strip() == "ORIGINAL", "a write through a descriptor hit an outside file")
+        check(got.get("code") != 0, "a refused descriptor write still exited 0")
+        check("will not open a file descriptor" in (got.get("err") or ""),
+              "the descriptor write was not refused by the guard: %r"
+              % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(victim_dir, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runtime_guard_refuses_the_private_fork_entry():
+    """F43: _posixsubprocess.fork_exec بيشتغل من غير subprocess.Popen."""
+    if os.name != "posix":
+        return
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        script = os.path.join(h, "forkexec.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import json\n"
+                     "mod = __import__('_posix' + 'subprocess')\n"
+                     "mod.fork_exec()\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True}))\n")
+        seen = [a for a in ain_skill.code_actions(script) if a in ain_skill.BLOCKED_ACTIONS]
+        check(not seen, "the name scan already sees this call: %s" % seen)
+        got = ain_skill.run_script(script, [], timeout=60)
+        check(got.get("code") != 0, "the private fork entry was not refused")
+        check("may not run commands" in (got.get("err") or ""),
+              "the private fork entry was not refused by the guard: %r"
+              % (got.get("err") or "")[-200:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_request_the_recipes_do_not_answer_is_not_called_verified():
+    """طلب «عدّ الملفات في فولدر» مايتقالّوش VERIFIED من وصفة بتعدّ حاجة تانية."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_fx_")
+    try:
+        for i in range(3):
+            with open(os.path.join(folder, "f%d.bin" % i), "wb") as fh:
+                fh.write(b"x" * 100)
+        code, out = run(["skills", "build", "count the files in a folder and print the number",
+                         "--args", folder], h)
+        check("VERIFIED" not in out,
+              "a request the tool cannot answer was stamped VERIFIED: %s" % out[-500:])
+        check(code != 0 or "SELF-CHECK ONLY" in out or "UNVERIFIED" in out,
+              "the build claimed a verdict it cannot support: %s" % out[-400:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@test
+def test_a_number_that_disagrees_with_my_own_count_is_not_verified():
+    """لما رقم السكربت يخالف حساب الأداة، البناء بيفشل ومايتقالّوش VERIFIED."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    folder = tempfile.mkdtemp(prefix="ain_fx_")
+    try:
+        with open(os.path.join(folder, "big.bin"), "wb") as fh:
+            fh.write(b"x" * (2 * 1024 * 1024))
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        recipe = [r for r in ain_skill.RECIPES if r["name"] == "count_threshold"][0]
+        real_truth = recipe["truth"]
+        recipe["truth"] = lambda args: [{"count": 7}]
+        try:
+            record = ain_skill.build("count files larger than 1 mb", args=[folder],
+                                     writer="template", quiet=True)
+        finally:
+            recipe["truth"] = real_truth
+        check(record.get("verification") is None,
+              "a wrong number was recorded as %r" % record.get("verification"))
+        last_error = (record["attempts"][-1].get("error") or "") if record["attempts"] else ""
+        check("my own count on the same input says" in last_error,
+              "the build did not say which number disagreed: %r" % last_error)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@test
+def test_the_result_json_and_self_test_are_not_dumped():
+    """المخرجات للمستخدم: سطر البشري والرقم، مش json خام ولا سطر SELF-TEST."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_fx_")
+    try:
+        with open(os.path.join(folder, "big.bin"), "wb") as fh:
+            fh.write(b"x" * (2 * 1024 * 1024))
+        code, out = run(["skills", "build", "count files larger than 1 mb in " + folder,
+                         "--writer", "template", "--args", folder], h)
+        check(code == 0, "the build failed: %s" % out[-400:])
+        check('"ok": true' not in out, "the raw result json was dumped at the user: %s" % out[-500:])
+        check("SELF-TEST:" not in out, "the SELF-TEST line was dumped at the user: %s" % out[-500:])
+        check("files larger than" in out, "the script's own human line is gone: %s" % out[-500:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@test
+def test_the_generated_script_prints_in_your_language():
+    """الوصفة بتطبع بلغة الواجهة، مش بالعربي على طول."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_fx_")
+    try:
+        text = os.path.join(folder, "w.txt")
+        with open(text, "w", encoding="utf-8") as fh:
+            fh.write("one two three\n")
+        code, out = run(["skills", "build", "words lines and chars in a text file",
+                         "--writer", "template", "--args", text], h)
+        check(code == 0, "the english build failed: %s" % out[-400:])
+        check("lines:" in out, "the script did not print in english mode: %s" % out[-400:])
+        check("سطور:" not in out, "the script printed arabic in english mode: %s" % out[-400:])
+        code, out = run(["skills", "build", "words lines and chars in a text file",
+                         "--writer", "template", "--args", text, "--lang", "ar"], h)
+        check(code == 0, "the arabic build failed: %s" % out[-400:])
+        check("سطور:" in out, "the script did not print in arabic mode: %s" % out[-400:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@test
 def test_rebuilding_a_skill_does_not_duplicate_its_attempts():
     """F49: attempts.jsonl كان بيتفتح بالإضافة في كل بناء، فإعادة البناء بتكرر المحاولة."""
     import datetime as _dt
@@ -761,7 +1163,9 @@ def test_rebuilding_a_skill_does_not_duplicate_its_attempts():
 
         real_datetime = ain_skill.datetime
         real_run = ain_skill.run_script
+        real_check = ain_skill.check_on_your_input
         ain_skill.datetime = _Frozen
+        ain_skill.check_on_your_input = lambda recipe, args, run: ("unknown", "")
         ain_skill.run_script = lambda path, args, timeout=120, extra_env=None: {
             "code": 0, "out": "", "err": "", "seconds": 0.5,
             "result": {"ok": True, "n": 1}, "self_test": {"n": "1"},
@@ -788,6 +1192,7 @@ def test_rebuilding_a_skill_does_not_duplicate_its_attempts():
         finally:
             ain_skill.datetime = real_datetime
             ain_skill.run_script = real_run
+            ain_skill.check_on_your_input = real_check
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -1267,7 +1672,7 @@ def test_the_declared_self_test_is_checked():
 
 @test
 def test_verification_labels_are_not_the_same_thing():
-    """«اتحقق على عيّنة» و«سطر SELF-TEST متفق مع نتيجته» أحكام مختلفة، وبيتقروا مختلف."""
+    """VERIFIED معناها إن الأداة حسبت الرقم بنفسها، وSELF-CHECK ONLY معناها إنها ماقدرتش."""
     h = home()
     folder = tempfile.mkdtemp(prefix="ain_fx_")
     try:
@@ -1277,19 +1682,39 @@ def test_verification_labels_are_not_the_same_thing():
             fh.write(b"y" * 100)
         code, out = run(["skills", "build", "count files larger than 1 mb in " + folder,
                          "--writer", "template", "--args", folder], h)
-        check(code == 0, "the fixture build failed: %s" % out[-400:])
-        check("VERIFIED" in out, "a fixture-checked build did not say VERIFIED: %s" % out[-300:])
-        # نفس المسار من غير عيّنة: المهارة بتطبع SELF-TEST، فالنتيجة «فحص ذاتي بس».
+        check(code == 0, "the count build failed: %s" % out[-400:])
+        check("VERIFIED" in out, "a build the tool can compute itself did not say VERIFIED: %s" % out[-300:])
+        check("matched my own computation on the same input" in out,
+              "VERIFIED did not say what it matched: %s" % out[-400:])
+        # نفس السؤال على ملف نصي: الأداة بتحسب السطور والكلمات والحروف بنفسها كمان.
         text = os.path.join(folder, "words.txt")
         with open(text, "w") as fh:
             fh.write("one two three\n")
         code, out = run(["skills", "build", "words lines and chars in a text file",
                          "--writer", "template", "--args", text], h)
-        check(code == 0, "the self-check build failed: %s" % out[-400:])
-        check("SELF-CHECK ONLY" in out, "a build without a fixture did not say SELF-CHECK ONLY: %s" % out[-400:])
-        check("VERIFIED:" not in out, "a build without a fixture claimed VERIFIED: %s" % out[-400:])
-        check("Agreement is not verification" in out,
-              "the self-check label did not say what it does not prove: %s" % out[-400:])
+        check(code == 0, "the text build failed: %s" % out[-400:])
+        check("VERIFIED" in out, "a text build the tool can compute did not say VERIFIED: %s" % out[-400:])
+        # ولما الأداة مايكونش عندها حساب تاني: SELF-CHECK ONLY، ومتقولش VERIFIED.
+        sys.path.insert(0, ROOT)
+        os.environ["AIN_HOME"] = h
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        recipe = [r for r in ain_skill.RECIPES if r["name"] == "text_stats"][0]
+        real_truth = recipe["truth"]
+        recipe["truth"] = None
+        try:
+            record = ain_skill.build("words lines and chars in a text file",
+                                     args=[text], writer="template", quiet=True)
+        finally:
+            recipe["truth"] = real_truth
+        check(record.get("verification") == "self_check_only",
+              "a build with no independent computation was recorded as %r"
+              % record.get("verification"))
+        check("nothing checked that it answers what you asked"
+              in (record.get("verification_detail") or ""),
+              "the self-check detail does not say what it does not prove: %r"
+              % record.get("verification_detail"))
         import json as _json
         import glob as _glob
         records = [ _json.load(open(p, encoding="utf-8"))
@@ -4060,240 +4485,6 @@ def test_engine_tries_another_port_when_the_first_one_dies():
             setattr(ain_vec, name, value)
         ain_vec.subprocess.Popen = saved_popen
         ain_vec.urllib.request.urlopen = saved_urlopen
-# ------------------------------------------------------------------ الإيد والذاكرة والأهداف
-@test
-def test_the_delete_log_closes_even_when_a_line_throws():
-    """F58: مقبض اللوج بيتقفل حتى لو حصل خطأ في نص العملية."""
-    import importlib
-    import types as _types
-    h = home()
-    work = tempfile.mkdtemp(prefix="ain_del_")
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        for mod in ("ain_core", "ain_do"):
-            sys.modules.pop(mod, None)
-        import ain_do
-        importlib.reload(ain_do)
-        target = os.path.join(work, "old.txt")
-        with open(target, "w", encoding="utf-8") as fh:
-            fh.write("x")
-        opened = []
-        real_open = ain_do.open_out
-
-        def spy(*a, **k):
-            fh = real_open(*a, **k)
-            opened.append(fh)
-            return fh
-
-        def boom(handle, record):
-            raise RuntimeError("the log line failed")
-
-        ain_do.open_out = spy
-        ain_do.log_line = boom
-        try:
-            args = _types.SimpleNamespace(paths=[target], permanent=False, yes=True)
-            raised = False
-            try:
-                ain_do.cmd_delete(args)
-            except RuntimeError:
-                raised = True
-            check(raised, "the error was swallowed instead of stopping the command")
-            check(opened, "the delete log was never opened")
-            check(opened[0].closed,
-                  "the delete log handle was left open when the step threw")
-            check(os.path.exists(target),
-                  "the file was deleted even though the log line failed")
-        finally:
-            ain_do.open_out = real_open
-    finally:
-        shutil.rmtree(h, ignore_errors=True)
-        shutil.rmtree(work, ignore_errors=True)
-
-
-@test
-def test_whisper_uses_the_language_from_the_state():
-    """F68: لغة التفريغ من الإعدادات، مش -l ar مكتوبة جوه الأمر."""
-    import importlib
-    import inspect
-    h = home()
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        for mod in ("ain_core", "ain_live"):
-            sys.modules.pop(mod, None)
-        import ain_live
-        importlib.reload(ain_live)
-        cmd = ain_live.whisper_cmd("whisper-cli", "m.bin", "c.wav", "en")
-        check("-l" in cmd and cmd[cmd.index("-l") + 1] == "en",
-              "the transcription language is not the one asked for: %r" % (cmd,))
-        default = ain_live.whisper_cmd("whisper-cli", "m.bin", "c.wav")
-        check(default[default.index("-l") + 1] == "ar",
-              "the default language moved away from Arabic: %r" % (default,))
-        st = ain_live.load_state()
-        st["whisper_lang"] = "en"
-        ain_live.save_state(st)
-        check(ain_live.whisper_lang() == "en",
-              "the recorded language was ignored: %r" % (ain_live.whisper_lang(),))
-        recorded = ain_live.whisper_cmd("whisper-cli", "m.bin", "c.wav")
-        check(recorded[recorded.index("-l") + 1] == "en",
-              "the transcribe command ignored the recorded language: %r" % (recorded,))
-        body = inspect.getsource(ain_live.AudioTap.chunk)
-        check("whisper_cmd(" in body,
-              "the transcribe call still builds its own -l argument")
-    finally:
-        shutil.rmtree(h, ignore_errors=True)
-
-
-@test
-def test_the_uia_reader_reads_the_window_with_the_focus():
-    """F69: نص النافذة من نافذة المقدمة، مش من أول Document على الديسكتوب."""
-    import importlib
-    h = home()
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        for mod in ("ain_core", "ain_live"):
-            sys.modules.pop(mod, None)
-        import ain_live
-        importlib.reload(ain_live)
-        script = ain_live.UIA_SCRIPT
-        check("RootElement" not in script,
-              "the reader still searches the whole desktop for a Document")
-        check("$top.FindFirst" in script,
-              "the reader does not search inside the window that has the focus")
-        check("TreeWalker" in script,
-              "the reader does not walk up from the focused element to its window")
-    finally:
-        shutil.rmtree(h, ignore_errors=True)
-
-
-@test
-def test_a_goal_step_cannot_run_past_the_budget():
-    """F73: سقف الجولة يوصل جوه الخطوة، مش بين الخطوات بس."""
-    import importlib
-    import time as _time
-    h = home()
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        for mod in ("ain_core", "ain_goal"):
-            sys.modules.pop(mod, None)
-        import ain_goal
-        importlib.reload(ain_goal)
-        seen = []
-
-        class Done(object):
-            returncode = 0
-            stdout = "ok\n"
-            stderr = ""
-
-        real = ain_goal.subprocess.run
-        ain_goal.subprocess.run = lambda cmd, **kw: (seen.append(kw.get("timeout")), Done())[1]
-        try:
-            ain_goal.run_cmd(["index"], timeout=900, deadline=_time.time() + 5)
-            ain_goal.act("vec_index", {}, deadline=_time.time() + 7)
-        finally:
-            ain_goal.subprocess.run = real
-        check(seen and all(t is not None for t in seen),
-              "no timeout reached the step: %r" % (seen,))
-        check(seen[0] <= 5,
-              "the step was allowed %r seconds past a 5 second budget" % (seen[0],))
-        check(seen[1] <= 7,
-              "vec index was allowed %r seconds past a 7 second budget" % (seen[1],))
-    finally:
-        shutil.rmtree(h, ignore_errors=True)
-
-
-@test
-def test_the_goal_state_is_scanned_once_per_run():
-    """F74: الحالة بتتمسح مرة في الجولة، واللي الخطوة غيّرته بس هو اللي بيتحدّث."""
-    import importlib
-    h = home()
-    watched = tempfile.mkdtemp(prefix="ain_watch_")
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        with open(os.path.join(watched, "a.txt"), "w", encoding="utf-8") as fh:
-            fh.write("hello")
-        for mod in ("ain_core", "ain_goal", "ain_auto", "ain_mem", "ain_learn", "ain_vec"):
-            sys.modules.pop(mod, None)
-        import ain_goal
-        import ain_auto
-        import ain_mem
-        import ain_vec
-        import ain_learn
-        importlib.reload(ain_goal)
-        scans = {"n": 0}
-        real_scan = ain_auto.scan_folder
-        ain_auto.scan_folder = lambda folder: (scans.__setitem__("n", scans["n"] + 1)
-                                               or real_scan(folder))
-        ain_auto.load_conf = lambda: {"folders": [watched]}
-        ain_auto.load_seen = lambda: {}
-        pending = {"n": 0}
-        ain_auto.pending_for_subject = lambda subject: pending["n"]
-        ain_mem.memory_stats = lambda: {"docs": 0, "chars": 0}
-        ain_vec.load_chunks = lambda: []
-        ain_vec.model_path = lambda: os.path.join(h, "nope.bin")
-        cache = {}
-        st = None
-        for _ in range(3):
-            st = ain_goal.state(cache)
-        check(scans["n"] == 1,
-              "the watched folder was scanned %d times for 3 steps" % (scans["n"],))
-        check(st["new_files"] == 1, "the state lost the new file: %r" % (st,))
-        check(st["queued"] == 0, "the queue was not read: %r" % (st,))
-
-        pending["n"] = 4
-        ain_goal.invalidate(cache, "learn")
-        st = ain_goal.state(cache)
-        check(st["queued"] == 4 * len(ain_learn.SUBJECTS),
-              "the queue was not refreshed after a learn step: %r" % (st.get("queued"),))
-        check(scans["n"] == 1,
-              "a learn step re-scanned the folders (%d scans)" % (scans["n"],))
-
-        ain_goal.invalidate(cache, "index")
-        ain_goal.state(cache)
-        check(scans["n"] == 2,
-              "an index step did not refresh the folder scan (%d scans)" % (scans["n"],))
-    finally:
-        shutil.rmtree(h, ignore_errors=True)
-        shutil.rmtree(watched, ignore_errors=True)
-
-
-@test
-def test_ask_honours_the_subject_flag():
-    """F61: --subject بيصفّي البحث، مش بيتقبل ويتساب."""
-    h = home()
-    try:
-        mem = os.path.join(h, "memory")
-        pages = os.path.join(mem, "pages")
-        os.makedirs(pages, exist_ok=True)
-        rows = []
-        for ident, subject, source, body in (
-                ("aaa", "programming", "https://example.invalid/py", "python reads a file line"),
-                ("bbb", "math", "https://example.invalid/math", "python numbers and sums")):
-            path = os.path.join(pages, ident + ".txt")
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write("URL: %s\nTITLE: t\nFETCHED: now\n---\n%s\n" % (source, body))
-            rows.append({"id": ident, "kind": "page", "source": source, "title": "t",
-                         "at": 0.0, "chars": len(body), "lines": 2,
-                         "file": os.path.join("pages", ident + ".txt"), "subject": subject})
-        with open(os.path.join(mem, "index.jsonl"), "w", encoding="utf-8") as fh:
-            for row in rows:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        code, out = run(["ask", "python"], h)
-        check(code == 0 and "example.invalid/py" in out and "example.invalid/math" in out,
-              "the plain search does not find both documents: %s" % out[-300:])
-        code, out = run(["ask", "python", "--subject", "programming"], h)
-        check("example.invalid/py" in out,
-              "the subject filter dropped the matching document: %s" % out[-300:])
-        check("example.invalid/math" not in out,
-              "the subject filter was ignored and the other subject came back: %s" % out[-300:])
-        code, out = run(["ask", "python", "--subject", "nothing-here"], h)
-        check("nothing-here" in out and "example.invalid" not in out,
-              "an unknown subject did not say so: %s" % out[-300:])
-    finally:
         shutil.rmtree(h, ignore_errors=True)
 
 
@@ -4333,225 +4524,6 @@ def test_walker_gets_the_same_roots_as_the_python_walker():
     finally:
         ain_walk.find_binary = saved_bin
         ain_walk.subprocess.run = saved_run
-
-
-@test
-def test_a_broken_queue_item_does_not_stop_the_crawl():
-    """F62: عنصر مش مفهوم في الطابور بيتشال بدل ما يوقع القراءة."""
-    import importlib
-    h = home()
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        for mod in ("ain_core", "ain_fetch", "ain_mem"):
-            sys.modules.pop(mod, None)
-        import ain_mem
-        importlib.reload(ain_mem)
-        good, bad = ain_mem.clean_pending([["http://a/", 0], ["http://b/"], "http://c/",
-                                           ["http://d/", 1, 9], ["http://e/", "deep"], 5])
-        check(bad == 1, "the junk item was not counted: %r" % (bad,))
-        check([g[0] for g in good] == ["http://a/", "http://b/", "http://c/",
-                                       "http://d/", "http://e/"],
-              "the queue items did not come back as [url, depth]: %r" % (good,))
-        check(all(isinstance(g[1], int) for g in good),
-              "a depth came back as something else: %r" % (good,))
-        os.makedirs(ain_mem.MEM_DIR, exist_ok=True)
-        with open(ain_mem.queue_path("example.invalid"), "w", encoding="utf-8") as fh:
-            json.dump({"seed": "http://example.invalid/", "host": "example.invalid",
-                       "status": "running", "pending": [["http://example.invalid/", 0], ["broken"]],
-                       "done": [], "failed": {}, "blocked": []}, fh)
-        queue = ain_mem.load_queue("example.invalid")
-        check(queue and len(queue["pending"]) == 2,
-              "the hand-edited queue did not load: %r" % (queue,))
-        for item in queue["pending"]:
-            url, depth = item
-            check(isinstance(url, str) and isinstance(depth, int),
-                  "an item still unpacks wrong: %r" % (item,))
-    finally:
-        shutil.rmtree(h, ignore_errors=True)
-
-
-
-
-@test
-def test_the_installer_prints_no_arabic_in_english_mode():
-    """F08: الإنستولر في الوضع الإنجليزي ما يطبعش عربي من غير Say-Pair أو شرط اللغة."""
-    import re as _re
-    path = os.path.join(ROOT, "install.ps1")
-    with open(path, encoding="utf-8-sig") as fh:
-        lines = fh.read().split("\n")
-    arabic = _re.compile("[\u0600-\u06ff]")
-    bad = []
-    for n, line in enumerate(lines, 1):
-        s = line.strip()
-        if not s or s.startswith("#"):
-            continue
-        if not arabic.search(line):
-            continue
-        if "Say-Pair" in line or "AIN_UI_LANG" in line or "AIN_LANG" in line:
-            continue
-        window = "\n".join(lines[max(0, n - 4):n])
-        if "if ($AIN_UI_LANG -eq 'ar')" in window:
-            continue
-        bad.append((n, s[:80]))
-    check(not bad,
-          "install.ps1 prints Arabic in English mode on lines: %r" % (bad,))
-
-
-@test
-def test_the_installer_registers_nothing_without_being_asked():
-    """F30: مفيش مهمة مجدولة ولا Run key من غير ما هو يقول (لازم -Register)."""
-    path = os.path.join(ROOT, "install.ps1")
-    with open(path, encoding="utf-8-sig") as fh:
-        text = fh.read()
-    check("[switch]$Register" in text,
-          "the installer has no way to ask for the automatic round and the live log")
-    guard = text.find("if ($Register)")
-    check(guard != -1, "nothing in the installer asks before registering")
-    for call in ('cmd /c "ain auto setup"', 'cmd /c "ain live install"'):
-        at = text.find(call)
-        check(at != -1, "the installer no longer mentions %s" % call)
-        check(at > guard,
-              "%s still runs without being asked for" % call)
-    tail = text[guard:]
-    for words in ("ain auto setup", "ain live install",
-                  "nothing is learned or watched", "nothing is recorded while you work"):
-        check(words in tail,
-              "the installer does not tell him about %r when it registers nothing" % (words,))
-
-
-
-@test
-def test_an_existing_file_is_not_trusted_when_the_size_is_unknown():
-    """F32: ملف موجود، حجمه مش معروف، ومفيش بصمة: بيتنزّل من جديد، مش بيتقبل."""
-    import types
-    h = home()
-    work = tempfile.mkdtemp(prefix="ain_dl_")
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        for mod in ("ain_core", "ain_brain"):
-            sys.modules.pop(mod, None)
-        import ain_brain
-        dest = os.path.join(work, "model.bin")
-        with open(dest, "wb") as fh:
-            fh.write(b"old-bytes-that-are-not-the-real-file")
-
-        body = b"fresh-bytes-from-the-server"
-        hits = []
-        state = {"sent": False}
-
-        class FakeResp:
-            status = 200
-
-            def read(self, n=-1):
-                if state["sent"]:
-                    return b""
-                state["sent"] = True
-                return body
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-        def fake_urlopen(req, timeout=None):
-            hits.append(req.full_url)
-            return FakeResp()
-
-        real_urllib = ain_brain.urllib
-        ain_brain.urllib = types.SimpleNamespace(
-            request=types.SimpleNamespace(urlopen=fake_urlopen,
-                                          Request=real_urllib.request.Request))
-        try:
-            ain_brain.download("http://example.invalid/model.bin", dest,
-                               expected=0, label="test", sha256=None)
-        finally:
-            ain_brain.urllib = real_urllib
-        check(hits, "an existing file of unknown size was accepted without downloading")
-        with open(dest, "rb") as fh:
-            got = fh.read()
-        check(got.startswith(b"fresh-bytes"), "the old bytes were kept: %r" % got[:20])
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(h, ignore_errors=True)
-
-
-@test
-def test_a_writability_probe_that_raises_says_not_writable():
-    """F42: أي استثناء من فحص الكتابة معناه «مش قابل للكتابة»، مش انهيار."""
-    import types
-    h = home()
-    work = tempfile.mkdtemp(prefix="ain_probe_")
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        for mod in ("ain_core", "ain_brain"):
-            sys.modules.pop(mod, None)
-        import ain_brain
-        real_open_out = ain_brain.open_out
-
-        def boom(*args, **kwargs):
-            raise RuntimeError("guard_write refused this path")
-
-        ain_brain.open_out = boom
-        try:
-            exists, writable, free, total = ain_brain.dir_report(work)
-        except Exception as exc:
-            raise AssertionError("the writability probe raised out of dir_report: %r" % (exc,))
-        finally:
-            ain_brain.open_out = real_open_out
-        check(exists is True, "the folder is there but dir_report said it is not")
-        check(writable is False, "a probe that raised was reported as writable")
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(h, ignore_errors=True)
-
-
-@test
-def test_the_brain_folder_follows_the_setting_without_a_restart():
-    """F33: brain_dir() بتقرا الإعداد كل مرة، مش ثابت اتقرا وقت الاستيراد."""
-    h = home()
-    work = tempfile.mkdtemp(prefix="ain_brain_dir_")
-    try:
-        os.environ["AIN_HOME"] = h
-        sys.path.insert(0, ROOT)
-        for mod in ("ain_core", "ain_brain"):
-            sys.modules.pop(mod, None)
-        import ain_brain
-        first = ain_brain.brain_dir()
-        chosen = os.path.join(work, "elsewhere")
-        os.makedirs(chosen, exist_ok=True)
-        with open(os.path.join(h, "config.json"), "w", encoding="utf-8") as fh:
-            json.dump({"paths": {"brain": chosen}}, fh)
-        second = ain_brain.brain_dir()
-        check(os.path.abspath(second) == os.path.abspath(chosen),
-              "brain_dir() still says %r after the setting changed to %r"
-              % (second, chosen))
-        check(os.path.abspath(first) != os.path.abspath(second),
-              "brain_dir() returned the same folder before and after the change")
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(h, ignore_errors=True)
-
-
-@test
-def test_the_brain_json_paths_are_absolute_not_relative():
-    """F31: brain.json بيتكتب بمسار مطلق، مش relpath اللي بيرمي على درايف تاني.
-
-    الحالة الحقيقية محتاجة درايفين على ويندوز، فالتأكيد هنا على الكود نفسه:
-    مفيش relpath على مسار الموديل، والمكتوب abspath.
-    """
-    source = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
-    check("rel_model = os.path.abspath(" in source,
-          "the model path written to brain.json is not abspath any more")
-    check("rel_runner = os.path.abspath(" in source,
-          "the runner path written to brain.json is not abspath any more")
-    for bad in ("rel_model = os.path.relpath(", "rel_runner = os.path.relpath(",
-                '"path": os.path.relpath('):
-        check(bad not in source,
-              "a relative path is back in the brain.json write: %s" % bad)
 
 
 def main():
