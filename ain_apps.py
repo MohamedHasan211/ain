@@ -11,6 +11,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -202,6 +203,41 @@ def cmd_app_list(args):
     return 0
 
 
+def exe_names_for(app, package_id=None, target=None):
+    """أسماء ممكن يكون ملف التشغيل بتاع البرنامج واحد منها."""
+    names = []
+    for value in (app.get("name"), app.get("id"), package_id, target):
+        if not value:
+            continue
+        names.append(norm_ar(str(value)))
+        tail = re.split(r"[.\\/]", str(value))[-1]
+        if tail:
+            names.append(norm_ar(tail))
+    return [n for n in names if n]
+
+
+def pick_exe(hits, package_id=None, target=None):
+    """ملف التشغيل اللي اسمه ليه علاقة بالبرنامج، مش أول exe في الفولدر.
+
+    F81: كان بياخد أول .exe في فولدر التسطيب ويشغّله. ده ممكن يكون أي حاجة:
+    uninstaller، أو مُسطّب، أو أداة تانية خالص. دلوقتي لازم الاسم يتطابق.
+    """
+    for app in hits or []:
+        loc = app.get("location") or ""
+        if not loc or not os.path.isdir(loc):
+            continue
+        wanted = exe_names_for(app, package_id, target)
+        if not wanted:
+            continue
+        for name in sorted(os.listdir(loc)):
+            if not name.lower().endswith(".exe"):
+                continue
+            stem = norm_ar(os.path.splitext(name)[0])
+            if any(w and (w in stem or stem in w) for w in wanted):
+                return os.path.join(loc, name)
+    return None
+
+
 def cmd_app_install(args):
     target = " ".join(args.name)
     if not target.strip():
@@ -248,16 +284,7 @@ def cmd_app_install(args):
     say("  ظهر في القايمة:")
     for app in hits[:3]:
         say("    - %s %s (%s)" % (app["name"], app.get("version", ""), app.get("source")))
-    exe = None
-    for app in hits:
-        loc = app.get("location") or ""
-        if loc and os.path.isdir(loc):
-            for name in os.listdir(loc):
-                if name.lower().endswith(".exe"):
-                    exe = os.path.join(loc, name)
-                    break
-        if exe:
-            break
+    exe = pick_exe(hits, args.id, target)
     if exe:
         try:
             res = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
@@ -266,7 +293,8 @@ def cmd_app_install(args):
         except Exception as exc:
             say("  لقيته بس مش عارف أشغّله من سطر الأوامر: %s" % str(exc)[:80])
     else:
-        say("  لقيته في القايمة، بس مش لاقي ملف التشغيل عشان أجربه.")
+        say("  لقيته في القايمة، بس مش لاقي ملف تشغيل باسمه أجربه.")
+        say("  (مش بشغّل أول exe في الفولدر: ممكن يكون أي حاجة تانية.)")
     say("  كل ده مسجل في: %s" % APPS_PATH)
     say(NOTE_APPS)
     return 0
