@@ -19,6 +19,7 @@ import time
 from datetime import datetime
 
 from ain_core import (
+    stored_text,
     open_out,
     fact,
     VERSION,
@@ -496,7 +497,9 @@ def cmd_goal_list(args):
     else:
         say("  اللوب: مش شغال. مفيش حاجة بتمشيه لوحده: ain goal run هو اللي بيمشيه.")
     for goal in goals:
-        state_word = {"open": "مفتوح", "done": "خلص", "stopped": "موقوف"}.get(goal.get("status"), goal.get("status"))
+        # الحالة كود متخزن، والعرض من الجدول المشترك في ain_core - كان فيه قاموس
+        # تاني هنا، والقواميس المتفرقة هي اللي بتخلي قيمة تتكتب بلغة وتتعرض بلغة.
+        state_word = stored_text(goal.get("status"))
         say("")
         say("  #%d  أولوية %s  %s  — %s" % (goal["id"], goal.get("priority", 5), state_word, goal["text"]))
         line = "     اتعمل عليه: %d خطوة" % goal.get("steps", 0)
