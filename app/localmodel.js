@@ -97,14 +97,15 @@ function extractZip(zipPath, destDir) {
   return false;
 }
 
-function fetchStream(url, onRes, hops) {
+function fetchStream(url, onRes, hops, headers) {
   hops = hops || 0;
   if (hops > 5) return Promise.reject(new Error('تحويلات كتير'));
   return new Promise(function (resolve, reject) {
-    const req = https.get(url, { headers: { 'User-Agent': 'Ain/1.0' } }, function (res) {
+    const h = Object.assign({ 'User-Agent': 'Ain/1.0' }, headers || {});
+    const req = https.get(url, { headers: h }, function (res) {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        return resolve(fetchStream(res.headers.location, onRes, hops + 1));
+        return resolve(fetchStream(res.headers.location, onRes, hops + 1, headers));
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
       onRes(res);
@@ -189,6 +190,10 @@ function createLocalModel(opts) {
       need: a.need || null,
       runner: { recorded: !!(meta.runtime && meta.runtime.binUrl), installed: binInstalled(), path: binPath() },
       onDisk: onDisk,
+      partialBytes: (function () {
+        try { const pf = (a.model ? a.model.path : '') + '.part'; return fs.existsSync(pf) ? fs.statSync(pf).size : 0; }
+        catch (e) { return 0; }
+      })(),
       ready: st.phase === 'ready',
       port: st.port,
       progress: st.progress,
@@ -358,39 +363,94 @@ function createLocalModel(opts) {
     if (!m) return Promise.resolve({ ok: false, code: 'no-record', message: 'الموديل مش متسجل بالبصمة في القايمة.' });
     const target = modelPathFor(m);
     if (fs.existsSync(target)) return Promise.resolve({ ok: true, already: true });
+
     const part = target + '.part';
+    let have = 0;
+    try { have = fs.existsSync(part) ? fs.statSync(part).size : 0; } catch (e) { have = 0; }
+    /* ملف أكبر من المتوقع معناه إنه تالف — بنبدأ من الأول بدل ما نكمّل عليه. */
+    if (m.bytes && have > Number(m.bytes)) { try { fs.unlinkSync(part); } catch (e) {} have = 0; }
+    const totalMb = Math.round(Number(m.bytes || 0) / 1048576);
+    const keptMessage = function (kept) {
+      return 'التنزيل وقف عند ' + Math.round(kept / 1048576) + ' من ' + totalMb + ' ميجا. اللي نزل محفوظ، ودوس «نزّل الموديل» تاني وهو بيكمّل من مكانه.';
+    };
+
+    /* الاستكمال: لو فيه .part من محاولة سابقة، بنطلب الباقي بـRange من عند
+       آخر بايت اتكتب بالظبط. ده اللي بيمنع ٤ جيجا ترجع من الصفر. */
+    const headers = have > 0 ? { Range: 'bytes=' + have + '-' } : {};
+    const fetchFn = opts.fetch || fetchStream;
+
     return new Promise(function (resolve) {
       try { fs.mkdirSync(path.dirname(target), { recursive: true }); } catch (e) {}
-      let file = null;
-      try { file = fs.createWriteStream(part); } catch (e) { return resolve({ ok: false, code: 'io', message: String(e.message) }); }
-      const h = crypto.createHash('sha256');
-      let got = 0;
       st.phase = 'downloading-model';
-      st.progress = 0;
-      fetchStream(m.url, function (res) {
+      fetchFn(m.url, function (res) {
+        let append = false;
+        if (res.statusCode === 206) {
+          /* ٢٠٦: السيرفر بيبعت من عند البايت اللي طلبناه. بنكمّل عليه بس لو
+             كان فيه ملف، وإلا بنكتب من الأول. */
+          append = have > 0;
+          if (!append) have = 0;
+        } else if (res.statusCode === 200) {
+          /* ٢٠٠ معناها السيرفر رفض الاستكمال وبيبعت الملف كله: بنكتب من الأول
+             مش فوق القديم، وإلا الملف يبقى نصّه مكرر. */
+          append = false;
+          have = 0;
+        } else {
+          res.resume();
+          st.phase = 'off';
+          return resolve({ ok: false, code: 'http', message: 'السيرفر رجّع ' + res.statusCode + '، والتنزيل ما بدأش.' });
+        }
+        let got = have;
+        const file = fs.createWriteStream(part, { flags: append ? 'a' : 'w' });
+        let aborted = false;
         res.on('data', function (d) {
-          got += d.length; h.update(d);
+          got += d.length;
           st.progress = m.bytes ? Math.min(99, Math.round(got / m.bytes * 100)) : 0;
           if (onProgress) onProgress({ what: 'model', received: got, total: Number(m.bytes), pct: st.progress });
         });
+        /* الاتصال اللي بيتقطع في النص مش ملف تالف: بنسيب اللي نزل وبنقول له
+           يكمّل. التمييز ده هو الفرق بين «دوس تاني وكمّل» و«نزّل من الأول». */
+        res.on('aborted', function () { aborted = true; });
+        res.on('error', function () { aborted = true; try { file.end(); } catch (e) {} });
         res.pipe(file);
+        file.on('error', function (e) {
+          st.phase = 'off';
+          resolve({ ok: false, code: 'io', message: 'مش قادر أكتب الملف على الديسك: ' + String(e.message) });
+        });
         file.on('finish', function () {
           file.close(function () {
-            const digest = h.digest('hex');
-            if (digest !== m.sha256) {
-              try { fs.unlinkSync(part); } catch (e) {}
-              st.progress = 0; st.phase = 'off';
-              return resolve({ ok: false, code: 'sha256', message: 'البصمة مش مطابقة، الملف اتمسح.' });
+            if (aborted) {
+              st.phase = 'off';
+              let kept = 0;
+              try { kept = fs.existsSync(part) ? fs.statSync(part).size : 0; } catch (e) { kept = 0; }
+              return resolve({ ok: false, code: 'net', keptBytes: kept, totalBytes: Number(m.bytes || 0), message: keptMessage(kept) });
             }
-            try { fs.renameSync(part, target); } catch (e) { return resolve({ ok: false, code: 'io', message: String(e.message) }); }
-            st.progress = 100; st.phase = 'off';
-            resolve({ ok: true, bytes: got, sha256: digest, path: target });
+            /* البصمة بتتحسب على الملف كله بعد اكتماله، مش على الأجزاء: الملف
+               المستكمل لازم يتأكد زي اللي نزل من الأول بالظبط. */
+            sha256File(part).then(function (digest) {
+              if (digest !== m.sha256) {
+                try { fs.unlinkSync(part); } catch (e) {}
+                st.phase = 'off'; st.progress = 0;
+                return resolve({ ok: false, code: 'sha256', message: 'الملف اللي نزل مش مطابق للبصمة، فاتمسح. جرّب تنزّله تاني من الأول.' });
+              }
+              try { fs.renameSync(part, target); }
+              catch (e) { st.phase = 'off'; return resolve({ ok: false, code: 'io', message: 'مش قادر أنقل الملف لمكانه: ' + String(e.message) }); }
+              st.phase = 'off'; st.progress = 100;
+              resolve({ ok: true, bytes: got, sha256: digest, path: target });
+            }).catch(function (e) {
+              st.phase = 'off';
+              resolve({ ok: false, code: 'io', message: 'مش قادر أقرا الملف اللي نزل: ' + String(e.message) });
+            });
           });
         });
-      }).catch(function (e) {
-        st.phase = 'off'; st.error = String(e && e.message || e);
-        try { file.close(); fs.unlinkSync(part); } catch (x) {}
-        resolve({ ok: false, code: 'net', message: st.error });
+      }, 0, headers).catch(function (e) {
+        st.phase = 'off';
+        let kept = 0;
+        try { kept = fs.existsSync(part) ? fs.statSync(part).size : 0; } catch (x) { kept = 0; }
+        resolve({
+          ok: false, code: 'net', keptBytes: kept, totalBytes: Number(m.bytes || 0),
+          message: kept > 0 ? keptMessage(kept)
+            : 'التنزيل ما بدأش (' + String(e && e.message || e) + '). اتأكد من الاتصال ودوس «نزّل الموديل» تاني.'
+        });
       });
     });
   }
