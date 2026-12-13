@@ -22,6 +22,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -49,6 +50,7 @@ from ain_core import (
     has_hidden_attr,
     norm_ar,
     SKIP_DIR_NAMES,
+    stored_text,
 )
 
 LOG_DIR = os.path.join(HOME, "logs")
@@ -774,6 +776,23 @@ def cmd_undo(args):
 
 
 # ------------------------------------------------------------------ logs
+def close_result(record):
+    """نتيجة القفل من سجل: الكود الجديد، أو من النص الحر اللي في السجلات القديمة.
+
+    اللوجات القديمة فيها جملة زي "WM_CLOSE ثم taskkill /F". نفس الفحص اللي
+    الشاشة بتستعمله بيحدد النوع، من غير ما نعيد كتابة أي لوج.
+    """
+    code = record.get("result")
+    if code in ("close_clean", "close_forced", "close_failed"):
+        return code
+    if record.get("closed") is False:
+        return "close_failed"
+    how = str(record.get("how") or "")
+    if "taskkill /F" in how:
+        return "close_forced"
+    return "close_clean"
+
+
 def cmd_logs(args):
     say2("عين: لوجات الحركة", "ain: activity logs")
     if not os.path.isdir(LOG_DIR):
@@ -792,7 +811,11 @@ def cmd_logs(args):
         kind = log_kind(header, records)
         ok = sum(1 for r in records if r.get("ok"))
         at = header.get("at", "؟") if header else "؟"
-        if kind == "delete":
+        if kind in ("write", "close"):
+            # حركة كتابة أو قفل مش عن ملفات، فسطر "0 من 1 ملف" فيها كان
+            # بيوهم. اللي بيتقال هو اللي حصل، في السطر اللي تحت.
+            summary_ar = summary_en = None
+        elif kind == "delete":
             summary_ar = "اتمسح %s من %s" % (files_word(ok), files_word(len(records)))
             summary_en = "deleted %s" % en_count(ok, len(records))
         elif kind == "organize":
@@ -803,10 +826,57 @@ def cmd_logs(args):
             summary_en = "recorded %s" % en_count(ok, len(records))
         say("")
         say("  %s" % name)
-        say2("    %s — %s، %s" % (KIND_AR.get(kind, KIND_AR["unknown"]), at, summary_ar),
-             "    %s - %s, %s" % (KIND_EN.get(kind, KIND_EN["unknown"]), at, summary_en))
+        if summary_ar is None:
+            say2("    %s — %s" % (KIND_AR.get(kind, KIND_AR["unknown"]), at),
+                 "    %s - %s" % (KIND_EN.get(kind, KIND_EN["unknown"]), at))
+        else:
+            say2("    %s — %s، %s" % (KIND_AR.get(kind, KIND_AR["unknown"]), at, summary_ar),
+                 "    %s - %s, %s" % (KIND_EN.get(kind, KIND_EN["unknown"]), at, summary_en))
         if header and header.get("folder"):
             say("    %s" % header["folder"])
+        # اللي حصل جوه الحركة نفسها. اللوج كان بيسجل السبب وطريقة الكتابة
+        # ومحدش بيقراهم؛ هنا بيتقروا، ولو مفيش حاجة تتقال ما بنقولش سطر أصفار.
+        if kind == "delete":
+            bad = [r for r in records if r.get("ok") is False]
+            if bad:
+                counts = {}
+                for r in bad:
+                    code = r.get("why") or "unknown"
+                    counts[code] = counts.get(code, 0) + 1
+                say2("    مش اتمسح: %d (%s)" % (
+                        len(bad),
+                        "، ".join("%s: %d" % (stored_text(k), n)
+                                  for k, n in sorted(counts.items()))),
+                     "    not deleted: %d (%s)" % (
+                        len(bad),
+                        ", ".join("%s: %d" % (stored_text(k, "en"), n)
+                                  for k, n in sorted(counts.items()))))
+        elif kind == "close" and records:
+            forced = sum(1 for r in records if close_result(r) == "close_forced")
+            failed = sum(1 for r in records if close_result(r) == "close_failed")
+            if forced:
+                say2("    اتقفل بالإجبار: %d" % forced,
+                     "    closed by force: %d" % forced)
+            if failed:
+                say2("    مقفلش: %d" % failed, "    did not close: %d" % failed)
+        elif kind == "write" and records:
+            last = records[-1]
+            how = last.get("how")
+            detail = last.get("detail") or ""
+            partial = str(detail).startswith("focus_changed")
+            if last.get("ok") and how:
+                say2("    اتكتب عن طريق %s" % stored_text(how),
+                     "    written with %s" % stored_text(how, "en"))
+            elif partial:
+                # الكيبورد وقف في نص الطريق: ده مش "اتبعت ومش متأكد"، ده نص ناقص.
+                say2("    النص مش اتكتب كامل: %s" % detail_words(detail)[0],
+                     "    the text did not go in whole: %s" % detail_words(detail)[1])
+            elif detail == "sent_by_keyboard" or (how == "keyboard" and not detail):
+                say2("    اتبعت عن طريق %s، ومش متأكد إنه دخل" % stored_text(how),
+                     "    sent with %s, not verified" % stored_text(how, "en"))
+            elif how or detail:
+                say2("    النص مش اتكتب: %s" % detail_words(detail or how)[0],
+                     "    the text was not written: %s" % detail_words(detail or how)[1])
         # الترجيع مش واحد لكل الأنواع: المسح النهائي مفيش ترجيع، وعلى ويندوز
         # الترجيع من سلة المحذوفات بإيد المستخدم، مش من عين.
         if kind == "organize":
@@ -1285,17 +1355,20 @@ def cmd_delete(args):
     plan = []
     for path in targets:
         why = None
+        # الأسباب بتتكتب في اللوج كأكواد ثابتة (not_found, system_folder...)،
+        # والعرض بيترجم الكود. اللوج القديم فيه الجمل العربي زي ما هو،
+        # stored_text بيفهمه برضه.
         if not os.path.exists(path):
-            why = "مش موجود"
+            why = "not_found"
         elif is_system_folder(path):
-            why = "فولدر نظام"
+            why = "system_folder"
         elif inside(path, os.path.dirname(os.path.abspath(sys.argv[0]))) or \
                 os.path.abspath(path) == os.path.dirname(os.path.abspath(sys.argv[0])):
-            why = "فولدر البرنامج"
+            why = "program_folder"
         elif is_drive_root(path):
-            why = "درايف كامل"
+            why = "whole_drive"
         elif os.path.abspath(path) == os.path.abspath(HOME) or inside(path, HOME) or inside(HOME, path):
-            why = "فولدر بيانات عين"
+            why = "ain_data_folder"
         plan.append((path, path_size(path) if why is None else 0, why))
     if not args.yes:
         will = [p for p, _s, why in plan if why is None]
@@ -1307,7 +1380,8 @@ def cmd_delete(args):
         if skipped:
             say("  ومش هيتمسح (%s):" % files_word(len(skipped)))
             for path, why in skipped:
-                say("    - %s: %s" % (path, why))
+                say2("    - %s: %s" % (path, stored_text(why)),
+                     "    - %s: %s" % (path, stored_text(why, "en")))
         say("")
         say("دي الخطة بس. مفيش أي حاجة اتمسحت.")
         say2("عشان تنفّذها: نفس الأمر ومعاه --yes",
@@ -1335,31 +1409,33 @@ def cmd_delete(args):
         failed = 0
         for path in targets:
             if not os.path.exists(path):
-                say("  مش موجود: %s" % path)
-                log_line(handle, {"path": path, "ok": False, "why": "مش موجود"})
+                say2("  مش موجود: %s" % path, "  not there: %s" % path)
+                log_line(handle, {"path": path, "ok": False, "why": "not_found"})
                 failed += 1
                 continue
             if is_system_folder(path):
                 say2("  ده فولدر نظام أو فولدر إعدادات مهم، مش همسحه: %s" % path,
                      "  that is a system folder or a folder that holds every program's settings, not deleting it: %s" % path)
-                log_line(handle, {"path": path, "ok": False, "why": "فولدر نظام"})
+                log_line(handle, {"path": path, "ok": False, "why": "system_folder"})
                 failed += 1
                 continue
             if inside(path, os.path.dirname(os.path.abspath(sys.argv[0]))) or \
                     os.path.abspath(path) == os.path.dirname(os.path.abspath(sys.argv[0])):
                 say2("  ده الفولدر اللي عين نفسه شغال منه، مش همسحه: %s" % path,
                      "  that is the folder ain itself runs from, not deleting it: %s" % path)
-                log_line(handle, {"path": path, "ok": False, "why": "فولدر البرنامج"})
+                log_line(handle, {"path": path, "ok": False, "why": "program_folder"})
                 failed += 1
                 continue
             if is_drive_root(path):
-                say("  مش همسح درايف كامل: %s" % path)
-                log_line(handle, {"path": path, "ok": False, "why": "درايف كامل"})
+                say2("  مش همسح درايف كامل: %s" % path,
+                     "  not deleting a whole drive: %s" % path)
+                log_line(handle, {"path": path, "ok": False, "why": "whole_drive"})
                 failed += 1
                 continue
             if os.path.abspath(path) == os.path.abspath(HOME) or inside(path, HOME) or inside(HOME, path):
-                say("  مش همسح فولدر بيانات عين أو أي حاجة حواليها: %s" % path)
-                log_line(handle, {"path": path, "ok": False, "why": "فولدر بيانات عين"})
+                say2("  مش همسح فولدر بيانات عين أو أي حاجة حواليها: %s" % path,
+                     "  not deleting ain's data folder or anything around it: %s" % path)
+                log_line(handle, {"path": path, "ok": False, "why": "ain_data_folder"})
                 failed += 1
                 continue
             size = path_size(path)
@@ -1391,8 +1467,10 @@ def cmd_delete(args):
             if ok:
                 done += 1
                 freed += size
-            say("    %s%s" % ("اتمسح" if ok else "لسه موجود بعد المحاولة",
-                              (" — اتنقل لسلة المحذوفات: %s" % where) if where and ok else ""))
+            say2("    %s%s" % ("اتمسح" if ok else "لسه موجود بعد المحاولة",
+                               (" — اتنقل لسلة المحذوفات: %s" % where) if where and ok else ""),
+                 "    %s%s" % ("deleted" if ok else "still there after the attempt",
+                              (" - moved to the Recycle Bin: %s" % where) if where and ok else ""))
             log_line(handle, {"path": path, "size": size, "mode": mode, "ok": ok,
                               "trash": where or None})
     finally:
@@ -1528,20 +1606,39 @@ def cmd_close(args):
                 how = "فشل إرسال WM_CLOSE: %s" % exc
             time.sleep(0.6)
             alive = any(w["pid"] == win["pid"] for w in (list_windows() or []))
+            killed = False
             if alive and args.force:
                 try:
                     subprocess.run(["taskkill", "/PID", str(win["pid"]), "/F"], capture_output=True)
+                    killed = True
                     how += " ثم taskkill /F"
                     time.sleep(0.4)
                 except Exception as exc:
                     how += " و taskkill فشل: %s" % exc
             alive = any(w["pid"] == win["pid"] for w in (list_windows() or []))
+            # النتيجة كود مقفول: نضيف، أو بالإجبار، أو مقفلش. النص الحر اللي
+            # في how بيفضل في اللوج للتشخيص وما بيتعرضش.
+            if not alive:
+                result = "close_forced" if killed else "close_clean"
+            else:
+                result = "close_failed"
             status = "اتقفل" if not alive else ("لسه شغال (رفض يقفل)" if how.startswith("WM_CLOSE") else "لسه شغال")
             if not alive:
                 closed += 1
-            say("    النتيجة: %s" % status)
+            say2("    النتيجة: %s" % status,
+                 "    result: %s" % ("closed" if not alive else "still running"))
+            # القفل النضيف ما بيقولش حاجة: هو اللي طلبه. الإجباري والفاشل
+            # بيتقالوا، لأن الأول ممكن يضيّع شغل مش متحفظ والتاني معناه إنه لسه مفتوح.
+            if result == "close_forced":
+                say2("    اتقفل بالإجبار: العملية اتقتلت، وده ممكن يضيّع أي شغل مش متحفظ.",
+                     "    closed by force: the process was killed, which can lose any unsaved work.")
+            elif result == "close_failed":
+                say2("    مش قادر أقفله. جرّب ain do close %s --force، أو اقفله من نفسه."
+                     % " ".join(args.target),
+                     "    I could not close it. Try ain do close %s --force, or close it yourself."
+                     % " ".join(args.target))
             log_line(handle, {"exe": win["exe"], "pid": win["pid"], "title": win["title"],
-                              "how": how, "closed": not alive})
+                              "how": how, "result": result, "closed": not alive})
     finally:
         handle.close()
     say("")
@@ -1682,6 +1779,33 @@ def write_ps_call(text):
     return (["powershell", "-NoProfile", "-NonInteractive", "-Command", WRITE_PS], env)
 
 
+def detail_words(detail):
+    """(عربي، إنجليزي) لتفصيل الكتابة، والرقم بيتقال بالوحدة الصح في اللغتين.
+
+    اللوج بيخزن كود ("focus_changed:4")، مش جملة: الجملة المخزنة بلغة واحدة
+    كانت بتطلع نص إنجليزي جوه سطر عربي. اللوجات القديمة فيها الجملة الكاملة،
+    وبتتفهم برضه.
+    """
+    raw = str(detail or "")
+    code, _, rest = raw.partition(":")
+    if code == "focus_changed" and rest.strip().isdigit():
+        n = int(rest)
+        return ("التركيز اتحرك بعد %d حرف" % n,
+                "the focus moved after %d characters" % n)
+    if code == "value_mismatch" and rest.strip().isdigit():
+        n = int(rest)
+        return ("اللي في الخانة مش اللي بعته (%d حرف)" % n,
+                "what is in the field is not what I sent (%d characters)" % n)
+    m = re.match(r"^focus_changed after (\d+) characters$", raw)
+    if m:
+        n = int(m.group(1))
+        return ("التركيز اتحرك بعد %d حرف" % n,
+                "the focus moved after %d characters" % n)
+    if not raw:
+        return ("سبب مش معروف", "no reason recorded")
+    return (stored_text(raw), stored_text(raw, "en"))
+
+
 def cmd_write(args):
     text = " ".join(args.text) if isinstance(args.text, list) else args.text
     if not text:
@@ -1689,8 +1813,9 @@ def cmd_write(args):
         return 2
     say("عين: كتابة في النافذة اللي في المقدمة")
     if os.name != "nt":
-        say("  الكتابة في نوافذ ويندوز على ويندوز بس.")
-        say("  مفيش حاجة اتكتبت.")
+        say2("  الكتابة في نوافذ ويندوز على ويندوز بس.",
+             "  typing into windows is Windows only.")
+        say2("  مفيش حاجة اتكتبت.", "  nothing was written.")
         return 2
     win = None
     try:
@@ -1719,41 +1844,51 @@ def cmd_write(args):
                                  errors="replace", timeout=40, env=env)
             out = (res.stdout or "").strip()
             if out == "value-ok":
-                ok, how, detail = True, "UI Automation (ValuePattern)", "اتأكدت إني قريت النص تاني زي ما كتبته"
+                ok, how, detail = True, "uia_value", "value_ok"
+            elif out in ("no-text", "nofocus"):
+                # السكربت بيقول السبب بكلمة واحدة، وبنخزن الكود بتاعها.
+                detail = "no_text" if out == "no-text" else "no_focus"
+            elif out.startswith("value-mismatch:"):
+                detail = "value_mismatch:" + out.split(":", 1)[1]
+            elif out.startswith("no-value-pattern:"):
+                detail = "no_value_pattern:" + out.split(":", 1)[1]
             else:
                 detail = out[:200]
         except Exception as exc:
             detail = str(exc)[:200]
 
         if not ok:
-            say("  UI Automation مقدرش يحط النص (%s)." % (detail or "سبب مش معروف"))
+            say2("  UI Automation مقدرش يحط النص (%s)." % detail_words(detail)[0],
+                 "  UI Automation could not put the text in (%s)." % detail_words(detail)[1])
             # F57: الكيبورد بيكتب للنافذة اللي في المقدمة وقت البعت، فبنتأكد إنها
             # هي هي النافذة اللي اتسجلت، وبنقف أول ما التركيز يتحرك بدل ما النص
             # يروح لنافذة تانية. اللي دخل بيقول كام حرف دخل، مش "اتبعت".
             if expect and foreground_hwnd() != expect:
-                how = "ولا واحد"
+                how = "none"
                 detail = "no_focus"
                 say2("  النافذة اللي في المقدمة اتغيرت، فمفيش حاجة اتكتبت. مش هبعت النص لنافذة مش عارفها.",
                      "  the window in front changed, so nothing was typed. I will not send text to a window I do not know.")
             else:
-                say("  بجرب الكيبورد (SendInput)...")
+                say2("  بجرب الكيبورد (SendInput)...", "  trying the keyboard (SendInput)...")
                 sent, why = type_into_window(text, expect)
                 if why == "focus_changed":
-                    how = "كيبورد (SendInput)"
+                    how = "keyboard"
                     partial = (sent, len(text))
-                    detail = "focus_changed after %d characters" % sent
+                    detail = "focus_changed:%d" % sent
                     say2("  التركيز اتحرك من النافذة بعد %d حرف، فوقفت علشان مابعتش الباقي لنافذة تانية." % sent,
                          "  the focus left the window after %d characters, so I stopped instead of sending the rest to another window." % sent)
                     say2("  اللي اتكتب ناقص: %s" % text[:sent],
                          "  what went in, incomplete: %s" % text[:sent])
                 elif sent:
-                    how = "كيبورد (SendInput)"
-                    detail = "sent by keyboard, not verified"
-                    say("  اتبعت. الحقيقة: مش قادر أتأكد إن النص دخل فعلاً.")
+                    how = "keyboard"
+                    detail = "sent_by_keyboard"
+                    say2("  اتبعت. الحقيقة: مش قادر أتأكد إن النص دخل فعلاً.",
+                         "  sent. The honest part: I cannot confirm the text went in.")
                 else:
-                    how = "ولا واحد"
+                    how = "none"
                     detail = "uia_failed_keyboard_failed"
-                    say("  الكيبورد كمان فشل. النص مش اتكتب.")
+                    say2("  الكيبورد كمان فشل. النص مش اتكتب.",
+                         "  the keyboard failed too. The text was not written.")
 
         log_line(handle, {"how": how, "ok": ok, "detail": detail})
     finally:
@@ -1765,11 +1900,14 @@ def cmd_write(args):
         say2("النص دخل ناقص: %d من %d حرف، والباقي مااتبعتش." % partial,
              "text went in incomplete: %d of %d characters, and the rest was not sent." % partial)
     elif ok:
-        say("اتكتب عن طريق %s، ومتأكد منه." % how)
-    elif how == "كيبورد (SendInput)":
-        say("اتبعت عن طريق %s، بس مش متأكد إنه دخل. شوف بعينك." % how)
+        say2("اتكتب عن طريق %s، ومتأكد منه." % stored_text(how),
+             "written with %s, and verified." % stored_text(how, "en"))
+    elif how == "keyboard":
+        say2("اتبعت عن طريق %s، بس مش متأكد إنه دخل. شوف بعينك." % stored_text(how),
+             "sent with %s, but not verified. Look at it yourself." % stored_text(how, "en"))
     else:
-        say("النص مش اتكتب. السبب: %s" % detail)
+        say2("النص مش اتكتب. السبب: %s" % detail_words(detail)[0],
+             "the text was not written. Reason: %s" % detail_words(detail)[1])
     say("اللوج: %s" % logfile)
     say(MOVE_NOTE)
     return 0 if ok else 1
