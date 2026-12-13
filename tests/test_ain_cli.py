@@ -510,3 +510,117 @@ def register(test, check, run, home):
                   "%s still shows irm | iex, which failed on a real Windows machine: the "
                   "response starts with a BOM, so the first line runs as a command and param "
                   "is no longer the first statement" % name)
+
+    # ------------------------------------------------------------ القفل والنافذة
+    @test
+    def test_the_lock_recognises_its_own_process_when_the_path_has_a_space():
+        """القفل بيقارن مسار العملية بمسار السجل. مسار فيه مسافة كان بيتقطع نصين،
+        فالقفل كان بيقول "مش نسخة عين" على أي جهاز اسم المستخدم فيه مسافة."""
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            import_ain(h)
+            import ain_live
+            recorded = "C:\\Users\\Mohammed Hassan\\AppData\\Local\\ain\\ain.py"
+            cmdline = ('"C:\\Python312\\python.exe" "' + recorded + '" doctor')
+            words = ain_live._cmdline_args(cmdline)
+            check(recorded in [ain_live._unquote(w) for w in words],
+                  "the command line was split inside the quoted path: %r" % (words,))
+            check(ain_live._is_the_recorded_ain(cmdline, recorded),
+                  "the lock did not recognise its own copy when the path has a space")
+            check(not ain_live._is_the_recorded_ain('"C:\\other\\main.py" doctor', recorded),
+                  "a different program was taken for the recorded ain copy")
+        finally:
+            cleanup(h, old_home)
+
+    @test
+    def test_the_doctor_takes_a_countdown_for_the_checks_that_need_a_second():
+        """الفحص اللي محتاج إنك تحط نافذة في المقدمة لازم يعدّ تنازلي، وإلا نصيحته مش ممكنة."""
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            code, out = run(["doctor", "--lang", "en", "--typing-after", "0",
+                             "--mic-after", "0"], h)
+            check(code == 0, "ain doctor exited %r: %s" % (code, out[-400:]))
+            verdicts = [line for line in out.splitlines()
+                        if ": works - " in line or ": does not work - " in line
+                        or ": could not test here - " in line]
+            check(len(verdicts) >= 11,
+                  "the doctor printed %d verdicts: %s" % (len(verdicts), out[-500:]))
+            check("typing into a field" in out,
+                  "the typing check is gone from the doctor: %s" % out[-400:])
+        finally:
+            cleanup(h, old_home)
+
+    @test
+    def test_a_console_that_cannot_show_arabic_gets_english_not_question_marks():
+        """كونسول cp850 بيطبع العربي علامات استفهام. السطر لازم يطلع إنجليزي بدلها."""
+        import subprocess
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            harness = os.path.join(h, "say_cp850.py")
+            with open(harness, "w", encoding="utf-8") as fh:
+                fh.write("import sys\n"
+                         "sys.path.insert(0, %r)\n"
+                         "import ain_core\n"
+                         "ain_core.out_config(mode='console', lang='ar', cmd='test')\n"
+                         "ain_core.say2('نص عربي على كونسول قديم', 'english line')\n" % ROOT)
+            env = dict(os.environ)
+            env["AIN_HOME"] = h
+            env["AIN_CONSOLE_CODEPAGE"] = "850"
+            res = subprocess.run([sys.executable, harness], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", env=env)
+            out = (res.stdout or "") + (res.stderr or "")
+            check("english line" in out,
+                  "the console did not get the English line: %r" % out[:300])
+            check("?" not in out,
+                  "the line came out as question marks instead of English: %r" % out[:300])
+        finally:
+            cleanup(h, old_home)
+
+    @test
+    def test_typing_ends_with_the_typing_footer_not_the_file_moving_one():
+        """الفوتر اللي بيطلع بعد الكتابة لازم يوصف الكتابة، مش نقل الملفات.
+
+        cmd_write بيمسك ويندوز، فبنشغّله في عملية منفصلة والأجزاء اللي بتلمس النظام
+        متحقونة، زي ما بيتعمل في اختبار الكتابة التاني.
+        """
+        import subprocess
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            harness = os.path.join(h, "write_footer.py")
+            with open(harness, "w", encoding="utf-8") as fh:
+                fh.write("import os, sys, types, io, contextlib\n"
+                         "sys.path.insert(0, %r)\n"
+                         "import ain_core\n"
+                         "ain_core.out_config(mode='console', lang='en', cmd='ain do write')\n"
+                         "import ain_do\n"
+                         "ain_do.os.name = 'nt'\n"
+                         "class Res:\n"
+                         "    returncode = 0\n"
+                         "    stdout = 'value-ok'\n"
+                         "    stderr = ''\n"
+                         "ain_do.subprocess.run = lambda *a, **kw: Res()\n"
+                         "import ain_live\n"
+                         "ain_live.window_now = lambda: {'hwnd': 42, 'exe': 'notepad.exe', 'title': 'Notepad'}\n"
+                         "ain_do.foreground_hwnd = lambda: 42\n"
+                         "ain_do.type_into_window = lambda text, expect=0, **kw: (5, '')\n"
+                         "buf = io.StringIO()\n"
+                         "with contextlib.redirect_stdout(buf):\n"
+                         "    ain_do.cmd_write(types.SimpleNamespace(text=['hello'], after=0))\n"
+                         "sys.stdout.write(buf.getvalue())\n" % ROOT)
+            env = dict(os.environ)
+            env["AIN_HOME"] = h
+            env.pop("AIN_LANG", None)
+            res = subprocess.run([sys.executable, harness], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", env=env)
+            out = (res.stdout or "") + (res.stderr or "")
+            check(out.strip(), "the write harness printed nothing")
+            check("بتحرّك ملفات" not in out,
+                  "a typing run ended with the file-move footer: %s" % out[-400:])
+            check("بتكتب" in out,
+                  "a typing run did not end with the typing footer: %s" % out[-400:])
+        finally:
+            cleanup(h, old_home)
