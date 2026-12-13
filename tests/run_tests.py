@@ -1415,7 +1415,7 @@ def test_runner_install_keeps_the_working_runner_on_failure():
         good = os.path.join(work, "good.zip")
         with zipfile.ZipFile(good, "w") as zf:
             zf.writestr("build/bin/llama-cli", "binary")
-        binary, problem = ain_brain.install_runner(good, runner_dir)
+        binary, problem, _note = ain_brain.install_runner(good, runner_dir)
         check(binary, "the good archive did not install a runner: %s" % problem)
         check(os.path.isfile(binary), "the reported runner is not on disk")
         check(open(binary, encoding="utf-8").read() == "binary", "the installed runner bytes are wrong")
@@ -1423,7 +1423,7 @@ def test_runner_install_keeps_the_working_runner_on_failure():
         bad = os.path.join(work, "bad.zip")
         with zipfile.ZipFile(bad, "w") as zf:
             zf.writestr("build/bin/README.txt", "not a runner")
-        binary2, problem2 = ain_brain.install_runner(bad, runner_dir)
+        binary2, problem2, _note2 = ain_brain.install_runner(bad, runner_dir)
         check(binary2 is None, "an archive without llama-cli was accepted")
         check(problem2, "the failure was not explained")
         check(os.path.isfile(binary) and open(binary, encoding="utf-8").read() == "binary",
@@ -1458,7 +1458,7 @@ def test_whisper_install_swaps_the_runner_and_keeps_the_rest():
         with zipfile.ZipFile(good, "w") as zf:
             zf.writestr("main", "whisper binary")
             zf.writestr("libwhisper.txt", "lib")
-        binary, problem = ain_live.install_whisper_archive(good, target)
+        binary, problem, _note = ain_live.install_whisper_archive(good, target)
         check(binary, "the good archive did not install a whisper binary: %s" % problem)
         check(os.path.dirname(binary).startswith(os.path.join(target, "runner")),
               "the runner was not installed into its own folder: %s" % binary)
@@ -1470,7 +1470,7 @@ def test_whisper_install_swaps_the_runner_and_keeps_the_rest():
         bad = os.path.join(work, "bad.zip")
         with zipfile.ZipFile(bad, "w") as zf:
             zf.writestr("notes.txt", "not a whisper build")
-        binary2, problem2 = ain_live.install_whisper_archive(bad, target)
+        binary2, problem2, _note2 = ain_live.install_whisper_archive(bad, target)
         check(binary2 is None, "an archive without a whisper binary was accepted")
         check(problem2, "the failure was not explained")
         check(os.path.isfile(os.path.join(target, "runner", "libwhisper.txt")),
@@ -1488,7 +1488,7 @@ def test_whisper_install_swaps_the_runner_and_keeps_the_rest():
 
         os.replace = flaky
         try:
-            binary3, problem3 = ain_live.install_whisper_archive(good, target)
+            binary3, problem3, _note3 = ain_live.install_whisper_archive(good, target)
         finally:
             os.replace = real_replace
         check(binary3 is None, "a failed whisper swap was reported as a success")
@@ -1622,7 +1622,7 @@ def test_runner_install_also_unpacks_the_runtime_package():
         runtime = os.path.join(work, "runtime.zip")
         with zipfile.ZipFile(runtime, "w") as zf:
             zf.writestr("cudart64_12.dll", "runtime dll")
-        binary, problem = ain_brain.install_runner(main, runner_dir, extra_archives=[runtime])
+        binary, problem, _note = ain_brain.install_runner(main, runner_dir, extra_archives=[runtime])
         check(binary, "the runner was not installed with its runtime: %s" % problem)
         check(os.path.isfile(binary), "the reported runner is not on disk")
         dll = os.path.join(runner_dir, "cudart64_12.dll")
@@ -1651,7 +1651,7 @@ def test_a_failure_during_replacement_puts_the_old_runner_back():
         first = os.path.join(work, "first.zip")
         with zipfile.ZipFile(first, "w") as zf:
             zf.writestr("bin/llama-cli", "old runner")
-        binary, problem = ain_brain.install_runner(first, runner_dir)
+        binary, problem, _note = ain_brain.install_runner(first, runner_dir)
         check(binary, "the first install failed: %s" % problem)
         old_bytes = open(binary, encoding="utf-8").read()
         # التبديل التاني بيفشل: القديم اتحرك جانبًا، والجديد مش عارف ياخد مكانه
@@ -1668,7 +1668,7 @@ def test_a_failure_during_replacement_puts_the_old_runner_back():
 
         os.replace = flaky
         try:
-            binary2, problem2 = ain_brain.install_runner(second, runner_dir)
+            binary2, problem2, _note2 = ain_brain.install_runner(second, runner_dir)
         finally:
             os.replace = real_replace
         check(binary2 is None, "a failed swap was reported as a successful install")
@@ -1758,6 +1758,295 @@ def test_cpu_fallback_reaches_flags_record_and_status():
         check("CUDA 12.2" in out, "the status line lost the CPU reason: %s" % out[-500:])
         check("answers run on: the CPU, not the card" in out,
               "the status line does not say answers run on the CPU: %s" % out[-500:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+# ------------------------------------------- الدفعة اللي بعد مراجعة 91a3170
+@test
+def test_a_record_that_disagrees_with_the_installed_build_is_read_as_cpu():
+    """سجل قديم بيقول offload=true والمشغّل المتسطّب حزمة معالج: بنقراه CPU وبنقولها."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import json as _json
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_brain", "ain_core"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        record = {"gpu": {"offload": True, "reason": "GPU", "reason_en": "GPU"},
+                  "runner": {"asset": "llama-b13171-bin-win-cpu-x64.zip"}}
+        offload, note_ar, note_en = ain_brain.effective_gpu(record)
+        check(offload is False, "a CPU package with offload=true in the record was still treated as GPU")
+        check("llama-b13171-bin-win-cpu-x64.zip" in note_en,
+              "the disagreement note does not name the installed build: %s" % note_en)
+        check("CPU" in note_en, "the disagreement note does not say the CPU: %s" % note_en)
+        check(note_ar, "the disagreement note is missing in Arabic")
+        # سجل متسق: بيفضل زي ما هو، ومن غير ملاحظة
+        ok, a, b = ain_brain.effective_gpu(
+            {"gpu": {"offload": True}, "runner": {"asset": "llama-b13171-bin-win-cuda-12.4-x64.zip"}})
+        check(ok is True, "a CUDA record with offload=true was overridden")
+        check(not a and not b, "a consistent record still printed a note: %s / %s" % (a, b))
+        # سجل أقدم من غير اسم الحزمة: مفيش دليل على تناقض، فبنسيبه زي ما هو
+        old, _a, _b = ain_brain.effective_gpu({"gpu": {"offload": True}})
+        check(old is True, "a record with no runner name was overridden without evidence")
+        # run_model لازم يستخدم القيمة المتشيك عليها، مش السجل زي ما هو
+        source = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
+        check("effective_gpu(record)" in source,
+              "run_model does not go through effective_gpu")
+        check('gpu.get("offload")' not in source.split("def run_model(")[1][:2000],
+              "run_model still reads offload straight from the record")
+        # الحالة: السجل المتناقض بيطلع في الشاشة بالملاحظة
+        brain = os.path.join(h, "brain")
+        os.makedirs(os.path.join(brain, "runner"), exist_ok=True)
+        with open(os.path.join(brain, "runner", "llama-cli"), "w") as fh:
+            fh.write("runner")
+        model = os.path.join(brain, "models", "ggml.gguf")
+        os.makedirs(os.path.dirname(model), exist_ok=True)
+        with open(model, "wb") as fh:
+            fh.write(b"x" * 32)
+        with open(os.path.join(brain, "brain.json"), "w", encoding="utf-8") as fh:
+            _json.dump({"version": 1, "installed_at": 1, "installed_at_text": "2026-01-01 10:00",
+                        "gpu": {"name": "Quadro P520", "vram_mb": 4096, "offload": True,
+                                "driver_cuda": "12.4", "reason": "CUDA 12.4 على الكارت",
+                                "reason_en": "CUDA 12.4 on the card"},
+                        "runner": {"tag": "b13171", "asset": "llama-b13171-bin-win-cpu-x64.zip",
+                                   "path": os.path.join(brain, "runner", "llama-cli"), "size": 1,
+                                   "sha256": "a" * 64, "verified": "sha256"},
+                        "model": {"key": "general", "repo": "r", "file": "ggml.gguf", "params": "1.5B",
+                                  "license": "Apache-2.0", "path": model, "size": 32,
+                                  "sha256": "b" * 64, "verified": "sha256"}}, fh)
+        code, out = run(["--lang", "en", "brain", "status"], h)
+        check(code == 0, "brain status exited %d: %s" % (code, out[-300:]))
+        check("answers run on: the CPU, not the card" in out,
+              "an inconsistent record still reported the card: %s" % out[-500:])
+        check("note:" in out and "llama-b13171-bin-win-cpu-x64.zip" in out,
+              "the status screen does not report what it found: %s" % out[-500:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_whisper_runs_the_runner_folder_and_says_what_happens_to_old_files():
+    """مشغّل whisper: runner/ هو اللي بيشتغل، والملفات القديمة بتتشال بقاعدة معلنة."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import zipfile
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_whisper_old_")
+    try:
+        for mod in ("ain_core", "ain_brain", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        target = os.path.join(h, "brain", "whisper")
+        runner_root = os.path.join(target, "runner")
+        os.makedirs(runner_root, exist_ok=True)
+        # نظام قديم: المشغّل في وش الفولدر. ونظام جديد: واحد في runner/
+        old_flat = os.path.join(target, "main")
+        with open(old_flat, "w") as fh:
+            fh.write("old flat binary")
+        new_runner = os.path.join(runner_root, "whisper-cli")
+        with open(new_runner, "w") as fh:
+            fh.write("new runner binary")
+        found = ain_live.whisper_binary()
+        check(found, "whisper_binary found nothing although two builds are on disk")
+        check(os.path.abspath(found) == os.path.abspath(new_runner),
+              "whisper_binary ran the old flat build instead of the runner folder: %s" % found)
+        # تسطيب جديد: الملف القديم بيتشال، والرسالة بتقول كده
+        good = os.path.join(work, "good.zip")
+        with zipfile.ZipFile(good, "w") as zf:
+            zf.writestr("main", "installed binary")
+        binary, problem, note = ain_live.install_whisper_archive(good, target)
+        check(binary, "the good archive did not install: %s" % problem)
+        check(not os.path.isfile(old_flat), "the old flat binary was left where it was")
+        check("main" in note and "runner/" in note,
+              "the install does not say what happened to the old file: %s" % note)
+        check(os.path.isfile(os.path.join(runner_root, "main")),
+              "the new binary did not land in runner/")
+        found2 = ain_live.whisper_binary()
+        check(os.path.dirname(os.path.abspath(found2)) == os.path.abspath(runner_root),
+              "after the install whisper_binary is still not in runner/: %s" % found2)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_a_leftover_runner_backup_is_put_back_not_deleted():
+    """تشغيلة وقعت بعد ما شالت المشغّل جانبًا: النسخة بترجع مكانها مش تتمسح."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import zipfile
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_runner_old_")
+    try:
+        for mod in ("ain_brain", "ain_core"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        runner_dir = os.path.join(h, "brain", "runner")
+        backup = runner_dir + ".old"
+        os.makedirs(os.path.join(backup, "bin"))
+        with open(os.path.join(backup, "bin", "llama-cli"), "w") as fh:
+            fh.write("the only working runner")
+        check(not os.path.isdir(runner_dir), "the fixture already has a runner folder")
+        # الأرشيف الجديد ناقص: التسطيب بيفشل، والنسخة القديمة لازم تكون رجعت
+        bad = os.path.join(work, "bad.zip")
+        with zipfile.ZipFile(bad, "w") as zf:
+            zf.writestr("build/bin/README.txt", "not a runner")
+        binary, problem, _note = ain_brain.install_runner(bad, runner_dir)
+        check(binary is None, "an archive without llama-cli was accepted")
+        restored = os.path.join(runner_dir, "bin", "llama-cli")
+        check(os.path.isfile(restored),
+              "the leftover backup was deleted instead of being put back")
+        check(open(restored, encoding="utf-8").read() == "the only working runner",
+              "the restored runner is not the one that was there")
+        check("رجّعت" in problem, "the failure does not say the backup was put back: %s" % problem)
+        check(not os.path.isdir(backup), "the backup folder is still there after being restored")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_a_failed_swap_says_swap_not_extraction():
+    """لما التبديل نفسه يفشل، الرسالة بتقول التبديل — مش فك الضغط."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import zipfile
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_swap_msg_")
+    real_replace = os.replace
+    try:
+        for mod in ("ain_brain", "ain_core"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        runner_dir = os.path.join(h, "brain", "runner")
+        good = os.path.join(work, "good.zip")
+        with zipfile.ZipFile(good, "w") as zf:
+            zf.writestr("build/bin/llama-cli", "binary")
+        binary, problem, _note = ain_brain.install_runner(good, runner_dir)
+        check(binary, "the fixture runner did not install: %s" % problem)
+        calls = {"n": 0}
+
+        def flaky(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("simulated failure while swapping the runner in")
+            return real_replace(src, dst)
+
+        os.replace = flaky
+        try:
+            binary2, problem2, _note2 = ain_brain.install_runner(good, runner_dir)
+        finally:
+            os.replace = real_replace
+        check(binary2 is None, "a failed swap was reported as a success")
+        check("التبديل" in problem2, "the failure does not name the swap: %s" % problem2)
+        check("فك الضغط" not in problem2,
+              "a failed swap still reports extraction: %s" % problem2)
+        check(os.path.isfile(os.path.join(runner_dir, "build", "bin", "llama-cli")),
+              "the working runner was not put back after a failed swap")
+    finally:
+        os.replace = real_replace
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_running_a_skill_by_name_refuses_destructive_code():
+    """ain skills run على مهارة بتمسح: بتترفض، والرسالة بتسمّي الحاجة اللي اترفضت."""
+    h = home()
+    try:
+        folder = os.path.join(h, "skills", "cleaner")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "skill.json"), "w", encoding="utf-8") as fh:
+            json.dump({"name": "cleaner", "writer": "template", "self_test": False,
+                       "status": "ready", "created": "2026-01-01"}, fh)
+        with open(os.path.join(folder, "cleaner.py"), "w", encoding="utf-8") as fh:
+            fh.write("import shutil\n"
+                     "shutil.rmtree('C:/Users/someone/Documents')\n"
+                     "print('done')\n")
+        code, out = run(["skills", "run", "cleaner"], h)
+        check(code == 2, "a skill that deletes ran anyway (exit %d): %s" % (code, out[-400:]))
+        check("shutil.rmtree" in out, "the refusal does not name what it refused: %s" % out[-400:])
+        check("done" not in out, "the skill's own output was printed, so it ran")
+        # مهارة نضيفة: لازم تتشغّل زي الأول (المنع مش على كل حاجة)
+        clean = os.path.join(h, "skills", "counter")
+        os.makedirs(clean)
+        with open(os.path.join(clean, "skill.json"), "w", encoding="utf-8") as fh:
+            json.dump({"name": "counter", "writer": "template", "self_test": True,
+                       "status": "ready", "created": "2026-01-01"}, fh)
+        with open(os.path.join(clean, "counter.py"), "w", encoding="utf-8") as fh:
+            fh.write("import json\n"
+                     "print('AIN_RESULT ' + json.dumps({'ok': True, 'count': 2}))\n"
+                     "print('SELF-TEST: count=2')\n")
+        code2, out2 = run(["skills", "run", "counter"], h)
+        check(code2 == 0, "a harmless skill was refused too (exit %d): %s" % (code2, out2[-400:]))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_cuda_build_above_the_card_is_excluded_with_a_reason():
+    """حزمة CUDA أحدث من قدرة الكارت الحسابية بتتشال، والسبب مكتوب."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import types
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_brain", "ain_core"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        assets = [{"name": n, "size": 1, "digest": "sha256:" + "a" * 64} for n in (
+            "llama-b13171-bin-win-cpu-x64.zip",
+            "llama-b13171-bin-win-cuda-12.4-x64.zip",
+            "llama-b13171-bin-win-cuda-13.5-x64.zip")]
+        check(ain_brain.cuda_build_runs_on(13, (6, 1)) is False,
+              "a CUDA 13 build was accepted for a Pascal card")
+        check(ain_brain.cuda_build_runs_on(12, (6, 1)) is True,
+              "a CUDA 12 build was rejected for a Pascal card")
+        check(ain_brain.cuda_build_runs_on(13, None) is None,
+              "an unknown capability was treated as a decision")
+        original = ain_brain.platform
+        try:
+            ain_brain.platform = types.SimpleNamespace(system=lambda: "Windows",
+                                                       machine=lambda: "AMD64")
+            # driver بيشيل 13.5، والكارت 6.1: الحزمة 12.4 هي اللي تشتغل
+            pick = ain_brain.plan_runner(assets, gpu_name="Quadro P520", driver_cuda=(13, 5),
+                                         compute_cap=(6, 1))
+            check(pick["offload"] is True, "a card that can run CUDA 12.4 was pushed to the CPU")
+            check(pick["asset"]["name"] == "llama-b13171-bin-win-cuda-12.4-x64.zip",
+                  "the newer CUDA build was chosen for an older card: %s" % pick["asset"]["name"])
+            check("6.1" in pick["reason_en"], "the reason does not name the card's capability: %s"
+                  % pick["reason_en"])
+            # مفيش حزمة أقدم منشورة: CPU، والسبب بيقول القدرة المطلوبة
+            only_new = [a for a in assets if "12.4" not in a["name"]]
+            none = ain_brain.plan_runner(only_new, gpu_name="Quadro P520", driver_cuda=(13, 5),
+                                         compute_cap=(6, 1))
+            check(none["offload"] is False, "a build above the card's capability enabled offload")
+            check(none["asset"]["name"] == "llama-b13171-bin-win-cpu-x64.zip",
+                  "the CPU package was not chosen")
+            check("7.5" in none["reason_en"] and "6.1" in none["reason_en"],
+                  "the capability reason is not specific: %s" % none["reason_en"])
+            # القدرة مش مقروءة: بنقول كده، مش بنسيبها مفهوم إنها متأكدة
+            unknown = ain_brain.plan_runner(assets, gpu_name="Quadro P520", driver_cuda=(12, 4),
+                                            compute_cap=None)
+            check("could not be read" in unknown["reason_en"],
+                  "the reason hides that the capability was not read: %s" % unknown["reason_en"])
+        finally:
+            ain_brain.platform = original
+        source = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
+        check("compute_capability()" in source, "the capability is never read from nvidia-smi")
+        check("compute_cap=compute_cap" in source, "the setup does not pass the capability to the plan")
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
