@@ -2641,6 +2641,22 @@ def test_the_space_check_counts_the_extracted_runner_too():
         source = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
         check("need_total = download_footprint(" in source,
               "ain brain setup does not use the footprint for its free-space check")
+        # والنص التاني: الفحص بيتكرر بعد فك المشغّل وقبل تنزيل الموديل
+        check("after unpacking the runner, free space is" in source,
+              "free space is never re-checked after the runner is unpacked")
+        # والرقم الحقيقي بعد التنزيل من قايمة الأرشيف نفسه، مش النسبة
+        import zipfile as _zip
+        fixture = os.path.join(h, "arch.zip")
+        with _zip.ZipFile(fixture, "w", _zip.ZIP_DEFLATED) as zf:
+            zf.writestr("bin/llama-cli", "x" * 5000)
+            zf.writestr("lib/ggml.dll", "y" * 7000)
+        exact = ain_brain.archive_uncompressed_size(fixture)
+        check(exact == 12000,
+              "the unpacked size is not read from the archive index: %s" % exact)
+        check(ain_brain.archive_uncompressed_size(os.path.join(h, "nope.zip")) == 0,
+              "an unreadable archive did not fall back to zero")
+        check("the archive unpacks to" in source,
+              "the setup does not use the exact unpacked size when it has it")
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
