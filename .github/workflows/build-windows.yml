@@ -92,6 +92,35 @@ jobs:
       # الترتيب مهم: الإصدار بيتكتب الأول، وبعده القايمة بتتكتب من النسخة اللي
       # هتتشحن فعلاً. لو القايمة اتكتبت قبل تغيير الإصدار، بصمة package.json
       # بتتغيّر بعدها والقايمة ما بتطابقش، والتحديث الذاتي بيرفض النسخة.
+      # المحرّك بيتشحن جوه التطبيق. من غير الخطوة دي، النسخة اللي اتنشرت
+      # كانت بتحتوي Electron والنافذة بس، والنافذة بتدور على ain.py مش موجود.
+      # بايثون المضمّن: بيتنزّل ويتحقق من البصمة اللي في app/vendor/python/python.json
+      # قبل ما يتفك. التطبيق مش عايز يعتمد على اللي مسطّب على جهاز محمد.
+      - name: Bundle the Python runtime
+        shell: pwsh
+        run: |
+          $m = Get-Content 'app/vendor/python/python.json' -Raw | ConvertFrom-Json
+          $zip = Join-Path $env:RUNNER_TEMP 'python-embed.zip'
+          curl.exe -L -o $zip $m.url
+          $len = (Get-Item $zip).Length
+          if ($len -ne [int64]$m.bytes) { throw "حجم بايثون $len مش اللي في القايمة ($($m.bytes)). مفيش حاجة اتنشرت." }
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne ([string]$m.sha256).ToLower()) { throw "بصمة بايثون مش زي القايمة. مفيش حاجة اتنشرت." }
+          New-Item -ItemType Directory -Force 'app/python' | Out-Null
+          Expand-Archive -Path $zip -DestinationPath 'app/python' -Force
+          if (-not (Test-Path 'app/python/python.exe')) { throw 'python.exe مش موجود بعد فك الضغط.' }
+          Write-Host "python bundled: $($m.version)"
+
+      - name: Bundle the engine next to the app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force 'app/engine' | Out-Null
+          Copy-Item -Path 'ain*.py' -Destination 'app/engine' -Force
+          $n = (Get-ChildItem 'app/engine' -Filter *.py | Measure-Object).Count
+          Write-Host "engine files bundled: $n"
+          if (-not (Test-Path 'app/engine/ain.py')) { throw 'ain.py مش موجود جوه app/engine بعد النسخ. مفيش حاجة اتنشرت.' }
+          if ($n -lt 10) { throw "عدد ملفات المحرّك $n أقل من المتوقع. مفيش حاجة اتنشرت." }
+
       - name: Put the app where Electron looks for it, with its version set
         shell: pwsh
         run: |
