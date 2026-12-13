@@ -3576,6 +3576,62 @@ def test_the_download_does_not_start_without_yes():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_an_archive_link_cannot_write_outside_the_folder():
+    """F38: عضو رابط بيشاور بره الفولدر: الفك بيقف، ومفيش حاجة بتتكتب بره."""
+    import tarfile
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_link_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        outside = os.path.join(work, "outside")
+        os.makedirs(outside, exist_ok=True)
+        dest = os.path.join(work, "dest")
+        os.makedirs(dest, exist_ok=True)
+        archive = os.path.join(work, "evil.tar")
+        payload = os.path.join(work, "payload.txt")
+        with open(payload, "wb") as fh:
+            fh.write(b"pwned")
+        with tarfile.open(archive, "w") as tf:
+            link = tarfile.TarInfo("jump")
+            link.type = tarfile.SYMTYPE
+            link.linkname = os.path.join(outside)
+            tf.addfile(link)
+            through = tarfile.TarInfo("jump/pwned.txt")
+            through.size = 5
+            tf.addfile(through, io.BytesIO(b"pwned"))
+        try:
+            ain_brain.extract_archive(archive, dest)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("the archive with an escaping link was extracted")
+        check(not os.path.exists(os.path.join(outside, "pwned.txt")),
+              "a file was written outside the destination through a link member")
+
+        # أرشيف عادي فيه رابط جوه الفولدر نفسه لازم يتفك عادي
+        good = os.path.join(work, "good.tar")
+        with tarfile.open(good, "w") as tf:
+            data = tarfile.TarInfo("lib.so.1")
+            data.size = 3
+            tf.addfile(data, io.BytesIO(b"abc"))
+            inner = tarfile.TarInfo("lib.so")
+            inner.type = tarfile.SYMTYPE
+            inner.linkname = "lib.so.1"
+            tf.addfile(inner)
+        good_dest = os.path.join(work, "good_dest")
+        ain_brain.extract_archive(good, good_dest)
+        check(os.path.exists(os.path.join(good_dest, "lib.so.1")),
+              "an ordinary archive with an internal link was refused")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
