@@ -1129,14 +1129,18 @@ def test_runtime_guard_refuses_the_private_fork_entry():
 
 @test
 def test_a_request_the_recipes_do_not_answer_is_not_called_verified():
-    """طلب «عدّ الملفات في فولدر» مايتقالّوش VERIFIED من وصفة بتعدّ حاجة تانية."""
+    """طلب مفيش وصفة بتجاوبه مايتقالّوش VERIFIED.
+
+    الطلب هنا لازم يكون بره كل وصفة فعلاً: «عدّ الملفات في فولدر» بقى ليه وصفة
+    بترد عليه صح، فاستخدامه هنا كان بيقيس حاجة تانية خالص.
+    """
     h = home()
     folder = tempfile.mkdtemp(prefix="ain_fx_")
     try:
         for i in range(3):
             with open(os.path.join(folder, "f%d.bin" % i), "wb") as fh:
                 fh.write(b"x" * 100)
-        code, out = run(["skills", "build", "count the files in a folder and print the number",
+        code, out = run(["skills", "build", "rename every photo in this folder to its date",
                          "--args", folder], h)
         check("VERIFIED" not in out,
               "a request the tool cannot answer was stamped VERIFIED: %s" % out[-500:])
@@ -6416,6 +6420,94 @@ def test_the_units_layer_knows_every_count_word():
             check(out, "no English for a %d %s line: %r" % (n, word, line))
             check(not ain_msg_en.ARABIC.search(out),
                   "%d %s still comes back with Arabic: %r" % (n, word, out))
+
+
+@test
+def test_the_same_question_in_four_phrasings_reaches_the_same_recipe():
+    """السؤال الطبيعي بيوصل للوصفة اللي بتجاوبه، مهما اتصاغ - مش بكلمة مفتاحية."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_skill"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        pairs = [("count files by extension in this folder", "count_by_ext"),
+                 ("count how many files are in this folder", "count_by_ext"),
+                 ("how many files are in this folder", "count_by_ext"),
+                 ("what is taking up space in my folder", "biggest_folders")]
+        for need, want in pairs:
+            got = ain_skill.pick_recipe(need)
+            check(got is not None, "no recipe for %r" % (need,))
+            check(got["name"] == want,
+                  "%r reached %r, not %r" % (need, got["name"], want))
+        # نفس السؤال بالعربي لازم يوصل لنفس الوصفة
+        arabic = [("كام ملف في الفولدر ده", "count_by_ext"),
+                  ("عدد الملفات في الفولدر", "count_by_ext"),
+                  ("ايه اللي واخد مساحة في الفولدر", "biggest_folders"),
+                  ("عدد الملفات الاكبر من 10 ميجا", "count_threshold"),
+                  ("عدد كلمات الملف ده", "text_stats")]
+        for need, want in arabic:
+            got = ain_skill.pick_recipe(need)
+            check(got is not None, "no recipe for %r" % (need,))
+            check(got["name"] == want,
+                  "%r reached %r, not %r" % (need, got["name"], want))
+        # ومايتسرّعش لوصفة على طلب مش بتاعها
+        for need in ("rename every photo in this folder", "email me the list of files here",
+                     "what is the weather today"):
+            got = ain_skill.pick_recipe(need)
+            check(got is None,
+                  "%r was matched to a recipe that does not answer it: %r"
+                  % (need, (got or {}).get("name")))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_natural_count_question_builds_and_says_the_number():
+    """«كام ملف في الفولدر ده» بيتبني، بيطلّع العدد، والرقم بيتأكد على الفولدر اللي إدّيته."""
+    h = home()
+    folder = tempfile.mkdtemp(prefix="ain_fx_")
+    try:
+        for name in ("a.txt", "b.log", "c.log"):
+            with open(os.path.join(folder, name), "w") as fh:
+                fh.write("x")
+        code, out = run(["skills", "build", "count how many files are in this folder",
+                         "--args", folder], h)
+        check(code == 0, "the natural phrasing did not build: %s" % out[-500:])
+        check("3 files in the folder" in out,
+              "the count was not said out loud: %s" % out[-500:])
+        check("VERIFIED" in out,
+              "the count was not checked on the folder I gave: %s" % out[-500:])
+        after = out.split("VERIFIED", 1)[-1][:200]
+        check('"files": 3' in after, "the verified number is not 3: %s" % after)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@test
+def test_a_folder_question_that_names_no_folder_says_which_folder_it_counted():
+    """«الفولدر ده» من غير مسار: يقول أنه عدّ الفولدر اللي شغال فيه، مش يسيب الرقم مجهول المصدر."""
+    h = home()
+    try:
+        code, out = run(["skills", "build", "how many files are in this folder"], h)
+        check(code == 0, "the build failed with no path given: %s" % out[-500:])
+        check("did not name a folder" in out or "ماسمّاش فولدر" in out,
+              "nothing said the request named no folder: %s" % out[-500:])
+        check(ROOT in out,
+              "the folder that was actually counted is not named: %s" % out[-500:])
+        after = out.split('"root"', 1)[-1][:200]
+        check(ROOT in after, "the result is not about the folder that was named: %s" % after)
+        # طلب محتاج فولدر ومقالش ولا «ده» ولا «هنا»: يقول محتاج إيه بدل ما يعدّ حاجة تانية
+        code, out = run(["skills", "build", "count files by extension"], h)
+        check(code != 0, "a request with no folder to count still exited 0: %s" % out[-400:])
+        check("VERIFIED" not in out,
+              "a request with no folder was stamped VERIFIED: %s" % out[-400:])
+        check("needs a folder" in out or "محتاجة فولدر" in out,
+              "the tool did not say what the recipe needs: %s" % out[-400:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
 
 
 def main():
