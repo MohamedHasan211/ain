@@ -265,6 +265,8 @@ def truth_text_stats(args, scope=None):
 RECIPES = [
     {
         "name": "biggest_folders",
+        "does": ("أكبر الفولدرات جوه فولدر، وبكام ميجا كل واحد",
+                 "the biggest folders inside a folder, with their size"),
         "truth": truth_biggest_folders,
         "words": ["اكبر فولدر", "أكبر فولدر", "اكبر مجلد", "أكبر مجلد", "فولدرات",
                   "المجلدات", "folders", "biggest folder", "بتاكل مساحة", "بياكل مساحة"],
@@ -332,6 +334,8 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows)
     },
     {
         "name": "count_threshold",
+        "does": ("عدد الملفات الأكبر من حجم معيّن، وبتاخد الحجم والفولدر",
+                 "how many files are bigger than a given size, and it takes the size and the folder"),
         "scope_aware": True,
         "truth": truth_count_threshold,
         "words": ["larger than", "bigger than", "اكبر من", "أكبر من", "اكبر من كام", "size",
@@ -393,6 +397,8 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "count": count,
     },
     {
         "name": "count_by_ext",
+        "does": ("عدد الملفات لكل امتداد في فولدر، والعدد الكلي",
+                 "how many files of each extension are in a folder, and the total"),
         "scope_aware": True,
         "truth": truth_count_by_ext,
         "words": ["انواع الملفات", "أنواع الملفات", "نوع الملفات", "امتداد", "امتدادات",
@@ -443,6 +449,8 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "files": total,
     },
     {
         "name": "text_stats",
+        "does": ("عدد السطور والكلمات والحروف في ملف نصي",
+                 "lines, words and characters in a text file"),
         "truth": truth_text_stats,
         "words": ["كلمات", "سطور", "حروف", "words", "lines", "chars", "احصاء نص",
                   "إحصاء نص", "احصائيات نص"],
@@ -633,6 +641,76 @@ def pick_recipe(need):
 
 
 # ------------------------------------------------------------------ الكاتب
+RECIPE_NEEDS = {
+    "biggest_folders": ("folder", "space", "size"),
+    "count_threshold": ("file", "compare", "size"),
+    "count_by_ext": ("file", "count", "extension"),
+    "text_stats": ("text",),
+}
+
+
+def closest_recipe(need):
+    """أقرب وصفة للطلب، لو فيه معنيين مشتركين على الأقل.
+
+    معنى واحد مش كفاية: «rename every photo in this folder» فيه فولدر، وأقرب
+    وصفة ليها «أكبر الفولدرات» — وده مش قريب، فالأمانة إننا نقول مفيش.
+    """
+    found = concepts_in(need)
+    best = None
+    best_score = 0
+    for recipe in RECIPES:
+        wants = RECIPE_NEEDS.get(recipe["name"], ())
+        shared = [concept for concept in wants if concept in found]
+        if len(shared) < 2:
+            continue
+        if shared[0] not in ("file", "folder", "text") and not any(
+                concept in ("file", "folder", "text") for concept in shared):
+            continue
+        if len(shared) > best_score:
+            best, best_score = recipe, len(shared)
+    return best
+
+
+def brain_ready():
+    """الموديل المحلي متسطّب وجاهز؟ بنسأل من غير ما نرمي."""
+    try:
+        import ain_brain
+        return bool(ain_brain.is_installed())
+    except Exception:
+        return False
+
+
+def explain_no_recipe(need, quiet=False):
+    """«مفيش وصفة» بتتقال كإجابة، مش كعطل في الموديل.
+
+    الرد بيقول أقرب حاجة عندنا ومحتاجة إيه، أو بيقول صريح إن الطلب بره كل
+    الوصفات، وبيعرض اللي الأداة بتعمله. الموديل مش بيتذكر هنا خالص: ده
+    مشكلة عندنا، ومش إجابة عن سؤاله.
+    """
+    close = closest_recipe(need)
+    if not quiet:
+        say2("  مفيش وصفة عندي بتعمل الطلب ده زي ما هو مكتوب.",
+             "  I have no recipe that does this request as written.")
+        if close:
+            say2("  أقرب حاجة عندي: %s." % close["does"][0],
+                 "  the closest thing I have: %s." % close["does"][1])
+            say2("  ومحتاجة إن الطلب يقول %s. قولها كده: ain skills build \"%s\" --args <%s>"
+                 % (close.get("needs_arg") or "المُدخل", need,
+                    close.get("needs_arg") or "المُدخل"),
+                 "  and it needs the request to name a %s. Say it like this: ain skills build "
+                 "\"%s\" --args <%s>"
+                 % (close.get("needs_arg") or "input", need,
+                    close.get("needs_arg") or "input"))
+        else:
+            say2("  والطلب ده بره كل الوصفات اللي عندي، مش نسخة من حاجة قريبة منها.",
+                 "  and this request is outside every recipe I have, not a variant of a near one.")
+        say2("  اللي بعمله من غير كود: %s."
+             % " | ".join(recipe["does"][0] for recipe in RECIPES),
+             "  what I do without writing code: %s."
+             % " | ".join(recipe["does"][1] for recipe in RECIPES))
+    return close
+
+
 def write_template(recipe, variant=None):
     code = recipe["code"]
     if variant == "safe":
@@ -1261,8 +1339,22 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
     if not quiet:
         say("عين: محتاجة حاجة مش موجودة كأمر — هبنيها.")
         say("  الطلب: %s" % need)
-        say("  هدوّر الأول في اللي اتعلمته، وبعدين أكتب الكود وأشغّله.")
-        say("")
+
+    shape = pick_fixture(need)
+    recipe = pick_recipe(need)
+    # نطاق السؤال: المستوى الأول ولا كل حاجة تحت الفولدر. كلام المستخدم هو اللي
+    # بيحدد، ومفيش قبول للاتنين.
+    scope = scope_of(need)
+    if writer == "auto":
+        writer = "template" if recipe else "brain"
+    record["writer"] = writer
+    if writer == "brain" and not recipe and not brain_ready():
+        # مفيش وصفة ومفيش كاتب: بنقول اللي نقدر نعمله، ومابنبدأش بمحاولة كاتب
+        # هتفشل تلات مرات وتقول «الموديل مش متسطّب» على سؤال مش عن الموديل.
+        close = explain_no_recipe(need, quiet=quiet)
+        record["status"] = "no_recipe"
+        record["closest"] = close["name"] if close else None
+        return record
 
     sources = gather(need)
     record["sources"] = [{"source": s.get("source"), "chars": len(s.get("text") or "")}
@@ -1273,15 +1365,6 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
                 % (len(sources), "، ".join(str(s.get("source"))[:40] for s in sources)))
         else:
             say("  [بحث] مفيش مصدر في الذاكرة عن الحاجة دي، فهكتب من اللي أعرفه.")
-
-    shape = pick_fixture(need)
-    recipe = pick_recipe(need)
-    # نطاق السؤال: المستوى الأول ولا كل حاجة تحت الفولدر. كلام المستخدم هو اللي
-    # بيحدد، ومفيش قبول للاتنين.
-    scope = scope_of(need)
-    if writer == "auto":
-        writer = "template" if recipe else "brain"
-    record["writer"] = writer
 
     os.makedirs(folder, exist_ok=True)
     guard_write(folder)
@@ -1315,6 +1398,10 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
                      "  say it like this: ain skills build \"%s\" --args <%s>"
                      % (need, recipe.get("needs_arg")))
             return record
+
+    if not quiet:
+        say("  هدوّر الأول في اللي اتعلمته، وبعدين أكتب الكود وأشغّله.")
+        say("")
 
     prev_error = None
     last_run = None
@@ -1692,6 +1779,11 @@ def cmd_skills(args):
             say("تشوفها: ain skills show %s | تمسحها: ain skills remove %s"
                 % (record["name"], record["name"]))
             return 0
+        if record["status"] == "no_recipe":
+            say2("مفيش مهارة اتبنت.", "nothing was built.")
+            if record.get("closest"):
+                say2("أقرب حاجة: %s" % record["closest"], "closest: %s" % record["closest"])
+            return 2
         if record["status"] == "needs_input":
             say2("مفيش مهارة اتبنت: الوصفة محتاجة %s، ومحاولتش أخمّنه."
                  % record.get("needs_arg"),
