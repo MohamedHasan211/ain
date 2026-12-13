@@ -751,7 +751,7 @@ def test_installer_workflow_verifies_bytes_and_commit():
     check("Get-FileHash" in src, "the installed bytes are not compared")
     check("do not match the pinned commit" in src, "a byte mismatch does not fail the job")
     check("does not report the pinned commit" in src, "the installed revision is not asserted")
-    check("- '*.py'" in src, "code-only changes get no install verification route")
+    check("paths:" not in src, "some commits to main skip the install verification")
 
 
 @test
