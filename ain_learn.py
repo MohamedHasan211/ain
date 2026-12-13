@@ -234,7 +234,8 @@ def show_status():
     say("عين: التعلّم")
     if not state:
         say("  لسه مبدأش. أول موضوع: ain learn programming")
-        say("  المواضيع بترتيبه: %s" % " ← ".join(SUBJECTS))
+        # الترتيب بيتمشي من الأول للآخر، فالسهم لازم يشاور لقدام.
+        say("  المواضيع بترتيبه: %s" % " → ".join(SUBJECTS))
         say(READONLY_NOTE)
         return 0
     for subject in SUBJECTS:
