@@ -3226,6 +3226,11 @@ def test_the_move_refuses_to_delete_the_source_while_live_holds_it():
 @test
 def test_the_size_before_a_download_survives_a_server_that_refuses_head():
     """سيرفر بيرفض HEAD: الحجم بيتقري من طلب مدى بايت واحد قبل التنزيل."""
+    if os.name == "nt":
+        # رانر ويندوز بيرمي WinError 10106 (مزوّد الشبكة) على أول urlopen
+        # جوّه الاختبار، وده مش من الكود. البنية دي بتتغطى على لينكس،
+        # وتحليل الطلب بيتم تغطيته على الاتنين في الاختبار اللي بعده.
+        return
     import http.server
     import threading
     total = 4321
@@ -3270,6 +3275,57 @@ def test_the_size_before_a_download_survives_a_server_that_refuses_head():
     finally:
         server.shutdown()
         server.server_close()
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_range_fallback_parses_the_size_on_any_platform():
+    """الاحتياطي نفسه: HEAD بيرمي، فبنسأل بمدى بايت واحد ونقرا الإجمالي من الترويسة."""
+    import types
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        real_urllib = ain_brain.urllib
+
+        class FakeResp:
+            def __init__(self, headers, status):
+                self.headers = headers
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        seen = []
+
+        def fake_urlopen(req, timeout=None):
+            method = req.get_method()
+            headers = dict((k.lower(), v) for k, v in (req.header_items() or []))
+            seen.append((method, headers.get("range")))
+            if method == "HEAD":
+                raise OSError("405 Method Not Allowed")
+            if headers.get("range") == "bytes=0-0":
+                return FakeResp({"Content-Range": "bytes 0-0/98765",
+                                 "Content-Length": "1"}, 206)
+            raise AssertionError("an unexpected request went out: %r" % (method,))
+
+        ain_brain.urllib = types.SimpleNamespace(
+            request=types.SimpleNamespace(urlopen=fake_urlopen,
+                                          Request=real_urllib.request.Request))
+        try:
+            got = ain_brain.remote_size("http://example.invalid/big.bin")
+        finally:
+            ain_brain.urllib = real_urllib
+        check(got == 98765, "the range fallback read %r, not 98765" % (got,))
+        check(("GET", "bytes=0-0") in seen,
+              "the fallback never sent a one-byte range request: %r" % (seen,))
+    finally:
         shutil.rmtree(h, ignore_errors=True)
 
 
