@@ -75,6 +75,23 @@ jobs:
             Write-Host '#### failing tests' -ForegroundColor Yellow
             $bad | Select-Object -First 20 | ForEach-Object { Write-Host $_ }
           }
+          {
+            Write-Output '### engine tests (Python)'
+            Write-Output ''
+            Write-Output "exit $code"
+            Write-Output ''
+            Write-Output '```'
+            if ($bad) { $bad | Select-Object -First 20 }
+            Write-Output '```'
+            if ($code -ne 0) {
+              Write-Output ''
+              Write-Output '#### traceback lines'
+              Write-Output ''
+              Write-Output '```'
+              Get-Content suite.log -Encoding UTF8 | Select-String -Pattern 'Traceback|File "|Error|Exception' | Select-Object -Last 40 | ForEach-Object { $_.Line }
+              Write-Output '```'
+            }
+          } >> $env:GITHUB_STEP_SUMMARY
           if ($code -ne 0) { throw "the engine suite failed with exit $code - the failing tests are listed above and in suite.log" }
 
       - name: Download Electron
@@ -166,4 +183,17 @@ jobs:
           Compress-Archive -Path Ain -DestinationPath $name -CompressionLevel Optimal
           $sha = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
           "$sha  $name" | Set-Content "$name.sha256" -Encoding ASCII
-          gh release create "$env:INPUT_VERSION" "$name" "$name.sha256" --title "عين $ver" --notes "نسخة النافذة: الشاشة الأولى (اسأل)."
+          # خلاصة التحديث اللي التطبيق بيقراها. الرابط ثابت في كل إصدار:
+          # releases/latest/download/Ain-update.json — ومن غير أي توكن.
+          $size = (Get-Item $name).Length
+          $url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$env:INPUT_VERSION/$name"
+          $o = [ordered]@{
+            version = $ver
+            url = $url
+            sha256 = $sha
+            size = $size
+            notes = "نسخة النافذة: الشاشة الأولى (اسأل)."
+            at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          }
+          ($o | ConvertTo-Json) | Set-Content 'Ain-update.json' -Encoding UTF8
+          gh release create "$env:INPUT_VERSION" "$name" "$name.sha256" "Ain-update.json" --title "عين $ver" --notes "نسخة النافذة: الشاشة الأولى (اسأل)."
