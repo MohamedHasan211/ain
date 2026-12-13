@@ -560,6 +560,22 @@ def extract_file(path):
     return raw, "text"
 
 
+def docs_for_subject(docs, want):
+    """F61: تصفية المستندات على موضوع واحد.
+
+    `--subject` كان بيتقبل وبيتساب، فالبحث كان بيرجع من كل الموضوعات.
+    """
+    want = (want or "").strip()
+    if not want:
+        return docs
+    low = norm_ar(want)
+    return [d for d in docs if low in norm_ar(d.get("subject") or "")]
+
+
+def subjects_in(docs):
+    return sorted({d.get("subject") for d in docs if d.get("subject")})
+
+
 # ------------------------------------------------------------------ read
 def crawl_log(event, **fields):
     """سجل تنظيم السرعة: كل تعديل بيتكتب، والسبب معاه."""
@@ -583,13 +599,39 @@ def queue_path(host=None):
     return os.path.join(MEM_DIR, "queue-%s.json" % safe)
 
 
+def clean_pending(pending):
+    """F62: بيصلّح عناصر الطابور قبل ما القراية تعتمد عليها.
+
+    العنصر المفروض يكون [url, depth]. طابور اتعدّل بالإيد أو من نسخة قديمة
+    ممكن يكون فيه عنصر نص بس، أو عنصر تلاتة، أو حاجة مش مفهومة،
+    وكان `url, depth = pending[0]` بيوقع القراية كلها. بنصلّح اللي ينفع وبنشيل الباقي.
+
+    بيرجع (العناصر السليمة، عدد اللي اتشال).
+    """
+    good = []
+    bad = 0
+    for item in pending or []:
+        if isinstance(item, str):
+            good.append([item, 0])
+        elif isinstance(item, (list, tuple)) and item and isinstance(item[0], str):
+            depth = item[1] if len(item) > 1 and isinstance(item[1], int) else 0
+            good.append([item[0], depth])
+        else:
+            bad += 1
+    return good, bad
+
+
 def load_queue(host=None):
     data = read_json(queue_path(host))
     if data is None and host:
         legacy = read_json(os.path.join(MEM_DIR, "queue.json"))
         if legacy and legacy.get("host") == host:
             save_queue(legacy, host)
-            return legacy
+            data = legacy
+    if isinstance(data, dict) and "pending" in data:
+        data["pending"], bad = clean_pending(data.get("pending"))
+        if bad:
+            data["repaired"] = int(data.get("repaired") or 0) + bad
     return data
 
 
@@ -653,6 +695,9 @@ def cmd_read(args):
         if known.get("kind") == "page" and known.get("source"):
             already.add(known["source"])
     pending = queue["pending"]
+    if queue.get("repaired"):
+        say("  (%s في الطابور مش مفهومين، اتشالوا عشان القراية تكمل.)" % pages_word(queue["repaired"]))
+        queue.pop("repaired", None)
     if seed not in done and all(item[0] != seed for item in pending):
         pending.insert(0, [seed, 0])
 
@@ -1233,10 +1278,15 @@ def cmd_ask(args):
     shown = [w for w in args.words if w.strip()]
     words = [norm_ar(w) for w in shown]
     words = [w for w in words if w]
+    want = getattr(args, "subject", None)
     if getattr(args, "answer", False):
         docs = load_index()
         if not docs:
             say("الذاكرة فاضية. اقرا صفحة أو ضيف ملف الأول: ain read <url> / ain add <path>")
+            return 2
+        docs = docs_for_subject(docs, want)
+        if not docs:
+            say("مفيش حاجة في الذاكرة تحت الموضوع ده: %s" % want)
             return 2
         hits = retrieve_question(" ".join(shown), docs)
         return answer_flow(args, shown, docs, hits)
@@ -1247,6 +1297,15 @@ def cmd_ask(args):
     if not docs:
         say("الذاكرة فاضية. اقرا صفحة أو ضيف ملف الأول: ain read <url> / ain add <path>")
         return 2
+    if want:
+        docs = docs_for_subject(docs, want)
+        if not docs:
+            say("مفيش حاجة في الذاكرة تحت الموضوع ده: %s" % want)
+            names = subjects_in(load_index())
+            say("الموضوعات اللي عندي: %s" % ("، ".join(names) if names else "مفيش ولا موضوع مسجل"))
+            say(READONLY_NOTE)
+            return 0
+        say("بدوّر في موضوع: %s" % want)
     if not getattr(args, "answer", False):
         say("ده بحث في النص اللي عندي، مش إجابة. مفيش موديل هنا بيقرا ويرد.")
     say("بدوّر على: %s في %s." % (" + ".join(shown), docs_word(len(docs))))
