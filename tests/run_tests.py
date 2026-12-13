@@ -5589,10 +5589,21 @@ def test_every_exercised_command_speaks_english_in_english_mode():
             ["goal", "list"],
             ["live", "status"],
             ["vec", "status"],
+            ["ui", "log"],
+            ["resolve", "render", os.path.join(tree, "no-such-clip.mp4")],
+            ["do", "organize", tree],
+            ["do", "find", "note1"],
+            ["do", "open", "no-such-file-xyz.txt"],
+            ["do", "delete", os.path.join(tree, "a.txt")],
+            ["do", "undo", os.path.join(h, "logs", "no-such-log.jsonl")],
+            ["do", "logs"],
         ]
         if os.name != "nt":
             # خطوط الحرارة والبطارية بتطلع على ويندوز بس، ومش متأكدين من سطورها هنا۔
             commands.insert(7, ["health"])
+            # قفل برنامج وكتابة في نافذة بيعملوا شغل حقيقي على ويندوز (بيقفلوا
+            # نافذة، وبيكتبوا في اللي في المقدمة)، فبيتجرّبوا هنا بس.
+            commands.extend([["do", "close", "notepad"], ["do", "write", "hello"]])
         for args in commands:
             code, out = run(args, h)
             bad = [line for line in out.split("\n") if arabic.search(line)]
@@ -5602,6 +5613,83 @@ def test_every_exercised_command_speaks_english_in_english_mode():
     finally:
         shutil.rmtree(h, ignore_errors=True)
         shutil.rmtree(tree, ignore_errors=True)
+
+@test
+def test_ui_speaks_english_with_the_fake_backend():
+    """F01: أوامر التحكم في الواجهة كلها إنجليزي في الوضع الإنجليزي.
+
+    ويندوز الحقيقي مش موجود هنا، فبنستخدم الخلفية الوهمية اللي الأداة نفسها
+    بتوفرها (AIN_UI_FAKE): نفس الأسطر اللي المستخدم بيشوفها، من غير أي نافذة.
+    """
+    import re as _re
+    h = home()
+    arabic = _re.compile("[\u0600-\u06ff]")
+    fake = os.path.join(h, "ui_fake.json")
+    try:
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write('{"windows": [{"title": "Notepad", "pid": 4242, "exe": "notepad.exe",'
+                     ' "controls": ['
+                     '{"name": "Save", "type": "Button", "patterns": ["InvokePattern"]},'
+                     '{"name": "Editor", "type": "Edit", "patterns": ["ValuePattern"]}]}]}')
+        env = {"AIN_UI_FAKE": fake}
+        for args in (["ui", "windows"],
+                     ["ui", "tree", "--pid", "4242"],
+                     ["ui", "click", "Save", "--pid", "4242"],
+                     ["ui", "set", "Editor", "hello", "--pid", "4242"],
+                     ["ui", "click", "Missing", "--pid", "4242"],
+                     ["ui", "log"]):
+            code, out = run(args, h, env_extra=env)
+            bad = [line for line in out.split("\n") if arabic.search(line)]
+            check(not bad,
+                  "ain %s printed Arabic in English mode: %r (exit %r)"
+                  % (" ".join(args), bad[:3], code))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_the_footer_describes_the_file_it_points_at():
+    """F01: جملة الفوتر لازم توصف الملف اللي بتشاور عليه صح، في الوضعين.
+
+    الملف هو السجل العربي زي ما هو (say بيسجّل السطر العربي، والشاشة بتاخد
+    الترجمة)، فالاختبار بيسأل الملف نفسه: لو فيه عربي، الجملة لازم تقول عربي،
+    ولو ما فيهوش، ما تقولش. كده أي تغيير في say بيكسر الوصف يبان هنا.
+    """
+    import re as _re
+    h = home()
+    arabic = _re.compile("[\u0600-\u06ff]")
+    try:
+        for lang in ("en", "ar"):
+            code, out = run(["--lang", lang, "status", "--save"], h)
+            found = _re.search(r"-> (\S+\.txt)", out)
+            check(found, "no output file was named in %s mode: %r" % (lang, out[-300:]))
+            with open(found.group(1), "r", encoding="utf-8-sig") as fh:
+                body = fh.read()
+            has_arabic = bool(arabic.search(body))
+            claims_arabic = "Arabic text is in that file" in out
+            check(has_arabic == claims_arabic,
+                  "%s mode: the footer says the file is Arabic=%r but the file holds Arabic=%r"
+                  % (lang, claims_arabic, has_arabic))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_lang_help_does_not_promise_what_auto_does_not_do():
+    """F01: مساعدة --lang ما تقولش إن auto بيتبع الكونسول.
+
+    decide_lang بيرجّع إنجليزي دايمًا لـ auto، فالجملة القديمة كانت بتوعد بحاجة
+    الأداة ما بتعملهاش. الاختبار بيمسك الوعد الكاذب في اللغتين.
+    """
+    h = home()
+    try:
+        code, out = run(["--lang", "en", "--help"], h)
+        check("by the console" not in out and "according to the console" not in out,
+              "the English --lang help still says auto follows the console")
+        code_ar, out_ar = run(["--lang", "ar", "--help"], h)
+        check("حسب الكونسول" not in out_ar,
+              "the Arabic --lang help still says auto follows the console")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
 
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
