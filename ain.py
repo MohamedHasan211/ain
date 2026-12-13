@@ -7,11 +7,13 @@ import time
 from datetime import datetime
 
 MAX_DEPTH = 64
+DUP_MAX_MB = 2048
 
 from ain_core import (
     VERSION,
     say2,
     out_config as ain_core_out_config,
+    out_lang as ain_core_out_lang,
     out_facts,
     fact,
     HOME,
@@ -41,6 +43,42 @@ from ain_core import (
     skip_dir_reason,
     norm_ar,
 )
+
+# ---------------------------------------------------------------- اللغة
+def _pick(ar, en):
+    """الكلام اللي بيتكتب على الشاشة بلغة الواجهة اللي اتظبطت للأمر."""
+    try:
+        return en if ain_core_out_lang() == "en" else ar
+    except Exception:
+        return ar
+
+
+PROGRESS_WIDTH = 72
+
+
+def progress(ar, en, width=PROGRESS_WIDTH):
+    """سطر تقدّم على الشاشة بس (بـ\r)، بلغة الواجهة، ومايدخلش ملف المخرجات.
+
+    قبل كده كان بيتكتب عربي خام بـsys.stdout.write، فسطر التقدّم ماكانش بيعدي
+    على طبقة اللغة خالص: الوضع الإنجليزي كان بيطلّع عربي على الشاشة.
+    """
+    text = _pick(ar, en)
+    pad = " " * max(0, width - len(text))
+    try:
+        sys.stdout.write("\r" + text + pad)
+        sys.stdout.flush()
+    except UnicodeEncodeError:
+        pass
+
+
+def progress_clear(width=PROGRESS_WIDTH):
+    """بيمسح سطر التقدّم من الشاشة."""
+    try:
+        sys.stdout.write("\r" + " " * width + "\r")
+        sys.stdout.flush()
+    except UnicodeEncodeError:
+        pass
+
 
 # ---------------------------------------------------------------- config
 def default_config():
@@ -79,6 +117,31 @@ def hash_file(path, limit_bytes):
     return h.hexdigest()
 
 
+REPARSE_ATTR = 0x400
+
+
+def dir_identity(path):
+    """هوية الفولدر الحقيقية: بعد فك أي رابط، وبنفس شكل حروف النظام.
+
+    المقارنة كانت بالمسار المكتوب، ونفس الفولدر بييجي بمسار جديد كل لفة من
+    جوه رابط، فالمشي كان بيرجع لنفس الشجرة من أول وجديد.
+    """
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except OSError:
+        return os.path.normcase(os.path.abspath(path))
+
+
+def is_link_dir(entry, st):
+    """فولدر رابط: junction أو symlink أو أي reparse point. مش بنمشي وراه."""
+    if getattr(st, "st_file_attributes", 0) & REPARSE_ATTR:
+        return True
+    try:
+        return os.path.islink(entry.path)
+    except OSError:
+        return False
+
+
 def scan(roots, hash_max_bytes, hash_cache, verbose=True):
     files = {}
     skipped = []
@@ -91,6 +154,7 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
     progress_shown = False
     walked_roots = []
     missing_roots = []
+    overlap_roots = []
     visited = set()
 
     for root in roots:
@@ -98,11 +162,15 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
         if not os.path.isdir(root):
             missing_roots.append(root)
             continue
+        if dir_identity(root) in visited:
+            # مسار جوه مسار تاني: الملفات بتتعد مرة واحدة، مش مرتين.
+            overlap_roots.append(root)
+            continue
         walked_roots.append(root)
         stack = [(root, 0)]
         while stack:
             current, depth = stack.pop()
-            real = os.path.normcase(os.path.abspath(current))
+            real = dir_identity(current)
             if real in visited:
                 # جذر جوه جذر تاني: الملفات بتتعد مرة واحدة، مش مرتين.
                 continue
@@ -121,29 +189,47 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
             seen_dirs += 1
             for entry in entries:
                 try:
+                    try:
+                        dst = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        dst = None
                     if entry.is_dir(follow_symlinks=False):
                         reason = skip_dir_reason(entry.name)
                         if reason:
                             excluded_dirs += 1
                             continue
-                        try:
-                            if has_hidden_attr(entry.stat(follow_symlinks=False)):
-                                excluded_dirs += 1
-                                continue
-                        except OSError:
-                            pass
+                        if dst is not None and is_link_dir(entry, dst):
+                            # الرابط بيلف على نفس الشجرة بمسار جديد كل مرة.
+                            skipped.append([entry.path,
+                                            "فولدر رابط (junction/symlink): مش بمشي وراه"])
+                            continue
+                        if dst is not None and has_hidden_attr(dst):
+                            excluded_dirs += 1
+                            continue
                         stack.append((entry.path, depth + 1))
                         continue
                     if not entry.is_file(follow_symlinks=False):
+                        # مش ملف عادي: ممكن يكون رابط لفولدر أو junction. بنقوله
+                        # ومانمشيش وراه، بدل ما يتشال في السر.
+                        if dst is not None and is_link_dir(entry, dst):
+                            try:
+                                points_at_dir = os.path.isdir(entry.path)
+                            except OSError:
+                                points_at_dir = False
+                            if points_at_dir:
+                                skipped.append([entry.path,
+                                                "فولدر رابط (junction/symlink): مش بمشي وراه"])
                         continue
                 except OSError:
                     skipped.append([entry.path, "مقدرتش أقرا بيانات الملف"])
                     continue
-                try:
-                    st = entry.stat(follow_symlinks=False)
-                except OSError:
-                    skipped.append([entry.path, "مقدرتش أقرا بيانات الملف"])
-                    continue
+                st = dst
+                if st is None:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        skipped.append([entry.path, "مقدرتش أقرا بيانات الملف"])
+                        continue
                 if has_hidden_attr(st):
                     hidden_files += 1
                     continue
@@ -166,12 +252,12 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
             if verbose and (time.time() - last_report) > 2.0:
                 last_report = time.time()
                 progress_shown = True
-                sys.stdout.write("\r  ... جارٍ العد: %s في %s"
-                                 % (files_word(len(files)), dirs_word(seen_dirs)))
-                sys.stdout.flush()
+                progress("  ... جارٍ العد: %s في %s"
+                         % (files_word(len(files)), dirs_word(seen_dirs)),
+                         "  ... counting: %d files in %d folders"
+                         % (len(files), seen_dirs))
     if verbose and progress_shown:
-        sys.stdout.write("\r" + " " * 70 + "\r")
-        sys.stdout.flush()
+        progress_clear()
     return {
         "files": files,
         "skipped": skipped,
@@ -179,6 +265,7 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
         "dirs": seen_dirs,
         "roots": walked_roots,
         "missing_roots": missing_roots,
+        "overlap_roots": overlap_roots,
         "excluded_dirs": excluded_dirs,
         "hidden_files": hidden_files,
         "duration": time.time() - started,
@@ -210,7 +297,7 @@ def ask_roots_first_run(home):
     say("  اكتب مسار أو أكتر مفصولين بفاصلة. مثال: %s  أو  D:\\" % home)
     say("  لو سيبتها فاضية هستخدم فولدر المستخدم: %s" % home)
     try:
-        answer = input("المسارات: ").strip()
+        answer = input(_pick("المسارات: ", "Paths: ")).strip()
     except (EOFError, KeyboardInterrupt):
         answer = ""
     say("")
@@ -292,6 +379,9 @@ def cmd_index(args):
         say("  واستثنيت %s مخفي." % files_word(result["hidden_files"]))
     if result["missing_roots"]:
         say("  مسارات مش موجودة (اتخطيت): %s" % "، ".join(result["missing_roots"]))
+    if result.get("overlap_roots"):
+        say("  مسارات جوه مسارات تانية (اتعدّت مرة واحدة، مش مرتين): %s"
+            % "، ".join(result["overlap_roots"]))
     if result["skipped"]:
         n_skip = len(result["skipped"])
         if n_skip == 1:
@@ -475,6 +565,11 @@ def cmd_big(args):
     if not index:
         say("مفيش فهرسة لسه. شغّل: ain index")
         return 2
+    if args.n is None or args.n < 1:
+        # -n 0 كان بيطبع هيدر وبس، و-n -1 كان بيطبع الكل ما عدا الأخير.
+        say2("عدد الملفات لازم يكون 1 أو أكتر، مش %s." % args.n,
+             "the number of files has to be 1 or more, not %s." % args.n)
+        return 2
     items = sorted(index["files"].items(), key=lambda kv: -kv[1]["s"])[: args.n]
     say("أكبر %s في فهرسة %s (من إجمالي %s):"
         % (files_word(args.n), index["scanned_at_text"], human(index["total_bytes"])))
@@ -498,17 +593,39 @@ def cmd_dup(args):
         return 2
     cache = read_json(HASHES_PATH, {}) or {}
     files = index["files"]
-    say("عين بيبصم الملفات دلوقت عشان يلاقي المتكرر. ده بيقرا الملفات كلها، ومش بيلمس حاجة.")
+    cap_mb = getattr(args, "max_mb", None)
+    if cap_mb is None:
+        cap_mb = DUP_MAX_MB
+    if cap_mb < 1:
+        say2("حد المقارنة لازم يكون 1 ميجا أو أكتر، مش %s." % cap_mb,
+             "the comparison limit has to be 1 MB or more, not %s." % cap_mb)
+        return 2
+    cap_bytes = cap_mb * 1024 * 1024
+    say("عين بيبصم الملفات دلوقت عشان يلاقي المتكرر. ده بيقرا الملفات، ومش بيلمس حاجة.")
     by_size = {}
+    empty_files = 0
     for path, info in files.items():
+        if info["s"] == 0:
+            # ملف فاضي: مالوش محتوى يتقارن، ومش بيوفّر مساحة لو اتشال.
+            empty_files += 1
+            continue
         by_size.setdefault(info["s"], []).append(path)
     candidates = [p for group in by_size.values() if len(group) > 1 for p in group]
+    too_big = [p for p in candidates if files[p]["s"] > cap_bytes]
+    candidates = [p for p in candidates if files[p]["s"] <= cap_bytes]
     skipped_hash = []
     new_cache = dict(cache)
     hashed_now = 0
     started = time.time()
     by_hash = {}
-    for path in candidates:
+    last_report = started
+    total_candidates = len(candidates)
+    for done, path in enumerate(candidates, 1):
+        if time.time() - last_report > 0.5:
+            # التقدّم على الشاشة: قبل كده الأمر كان بيقف ساكت على فيديو كبير.
+            last_report = time.time()
+            progress("  ... بيبصم %d من %d" % (done, total_candidates),
+                     "  ... hashing %d of %d" % (done, total_candidates))
         info = files[path]
         cached = cache.get(path)
         digest = None
@@ -516,9 +633,10 @@ def cmd_dup(args):
             digest = cached[2]
         else:
             try:
-                digest = hash_file(path, 1 << 62)
+                digest = hash_file(path, cap_bytes)
                 hashed_now += 1
-                new_cache[path] = [info["s"], info["m"], digest]
+                if digest:
+                    new_cache[path] = [info["s"], info["m"], digest]
             except PermissionError:
                 skipped_hash.append((path, "الويندوز رفض القراءة"))
                 continue
@@ -527,6 +645,8 @@ def cmd_dup(args):
                 continue
         if digest:
             by_hash.setdefault(digest, []).append(path)
+    if total_candidates:
+        progress_clear()
     if hashed_now:
         write_json(HASHES_PATH, new_cache)
 
@@ -553,6 +673,19 @@ def cmd_dup(args):
         say("%s مقدرتش أبصمهم (صلاحيات):" % files_word(len(skipped_hash)))
         for path, reason in skipped_hash[:10]:
             say("  - %s  (%s)" % (path, reason))
+    if empty_files:
+        say("")
+        say("  استثنيت %s فاضي (صفر بايت): مالوش محتوى يتقارن، ومش بيوفّر مساحة."
+            % files_word(empty_files))
+    if too_big:
+        say("")
+        say("  %s أكبر من حد المقارنة (%s)، فمقارنتهم اتخطيت:"
+            % (files_word(len(too_big)), human(cap_bytes)))
+        for path in too_big[:10]:
+            say("    %s  (%s)" % (path, human(files[path]["s"])))
+        if len(too_big) > 10:
+            say("    و%s غيرهم." % files_word(len(too_big) - 10))
+        say("  عايز تقارنهم؟ زوّد الحد: ain dup --max-mb %d" % (cap_mb * 2))
     say("")
     say("بصمت دلوقت %s، والباقي كان محفوظ من قبل." % files_word(hashed_now))
     say("عين مابيمسحش المتكرر. بيعرضه وبس، والقرار ليك.")
@@ -875,6 +1008,8 @@ def build_parser():
 
     pd = sub.add_parser("dup", help="الملفات المتطابقة بالبصمة")
     pd.add_argument("--limit", type=int, default=30)
+    pd.add_argument("--max-mb", type=int, default=DUP_MAX_MB,
+                    help="أكبر حجم يتقارن بالبصمة (ميجا). الأكبر منه بيتخطى ويتقال.")
     pd.set_defaults(func=cmd_dup)
 
     ps = sub.add_parser("status", help="آخر فهرسة وحجم البيانات")
