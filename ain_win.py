@@ -296,17 +296,29 @@ def main_window():
                 asked = threading.Event()
 
                 def ask():
-                    from tkinter import messagebox
-                    answer["yes"] = bool(messagebox.askyesno(
-                        "ain", "Delete this?\n\n%s\n\nIt goes to the Recycle Bin." %
-                        "\n".join(args[2:])))
-                    asked.set()
+                    # try/finally: لو الديالوج نفسه رمى (مفيش شاشة، خطأ Tk)،
+                    # لازم الحدث يتفتح، وإلا الوركر يستنى للأبد والنافذة تتقفل.
+                    try:
+                        from tkinter import messagebox
+                        answer["yes"] = bool(messagebox.askyesno(
+                            "ain", "Delete this?\n\n%s\n\nIt goes to the Recycle Bin." %
+                            "\n".join(args[2:])))
+                    except Exception as exc:
+                        answer["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:160])
+                        answer["yes"] = False
+                    finally:
+                        asked.set()
 
                 root.after(0, ask)
-                asked.wait()
+                if not asked.wait(timeout=120):
+                    # الديالوج ماردش: ده «لأ»، مش انتظار أبدي.
+                    answer["yes"] = False
+                    answer["error"] = answer.get("error") or "the confirmation dialog did not answer"
                 confirmed = confirm_args(args, answer["yes"])
                 if confirmed is None:
                     emit("cancelled: nothing was deleted.")
+                    if answer.get("error"):
+                        emit("(the confirmation could not be shown: %s)" % answer["error"])
                     return
                 args = confirmed
             emit("(" + note + ")")
