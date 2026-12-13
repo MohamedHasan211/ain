@@ -5965,6 +5965,80 @@ def test_the_doctor_speaks_the_language_ain_was_asked_for():
         shutil.rmtree(h, ignore_errors=True)
 
 
+
+@test
+def test_the_count_lines_are_english_in_every_form():
+    """كل سطر فيه عدد لازم يبقى إنجليزي في الصيغ الأربعة للعدد.
+
+    العربي بيقول "مستند واحد"، "مستندين"، "3 مستندات"، "11 مستند" - أربع
+    صيغ. القواعد كانت مكتوبة على "مستند" بس، فسطر زي
+    "الذاكرة دلوقت: مستند واحد، 52 حرف." كان بيطلع عربي في وضع الإنجليزي
+    والخلاصة تقول "سطر لسه مش إنجليزي". الاختبار بيسأل دوال الكلمات نفسها
+    بكل صيغة بتطلعها، فصيغة جديدة بتفشل هنا.
+    """
+    sys.path.insert(0, ROOT)
+    import ain_core
+    import ain_msg_en
+    lines = []
+    for n in (0, 1, 2, 3, 11):
+        docs = ain_core.docs_word(n)
+        files = ain_core.files_word(n)
+        lines += [
+            "بدوّر على: contract في %s." % docs,
+            "لقيت 2 مقطع في %s. النص اللي اتقرا: 40 حرف." % docs,
+            "اتفتش في %s." % docs,
+            "الذاكرة دلوقت: %s، 52 حرف." % docs,
+            "الذاكرة دلوقت: %s (3 صفحات، 2 ملفات)، 52 حرف." % docs,
+            "لقيت %s في فهرسة 2026-01-01 10:00." % files,
+            "مفيش ملفات متطابقة بالبصمة. بصمت %s." % files,
+            "بصمت دلوقت %s، والباقي كان محفوظ من قبل." % files,
+        ]
+    for line in lines:
+        out = ain_msg_en.translate(line)
+        check(out, "no English rule for this line: %r" % line)
+        check(not ain_msg_en.ARABIC.search(out),
+              "this line is still Arabic in English mode: %r -> %r" % (line, out))
+        # قاعدة واحدة بس لكل سطر: ميكانيكيتين شغّالين على نفس الصيغة هو الطريق
+        # اللي بتضيع فيه صيغة عدد بعد كده.
+        hits = [i for i, (pattern, _) in enumerate(ain_msg_en.COMPILED)
+                if pattern.match(line)]
+        check(len(hits) == 1,
+              "this line is covered by %d rules, not one: %r" % (len(hits), line))
+
+
+@test
+def test_his_own_words_are_not_counted_as_untranslated():
+    """كلام محمد نفسه ما يتحسبش "لسه مش إنجليزي"، ومايتحطش عليه [ar].
+
+    ملف عربي الاسم والنص، وسؤال بكلمة عربية في وضع الإنجليزي: السطر حوالين
+    كلمته لازم يبقى إنجليزي، وكلمته تفضل زي ما هي، واسم ملفه يفضل زي ما هو،
+    والخلاصة ما تقولش "سطر لسه مش إنجليزي" - الخلاصة دي للترجمة الناقصة،
+    مش لكلامه هو.
+    """
+    h = home()
+    src = home()
+    try:
+        name = "مستندات.txt"
+        with open(os.path.join(src, name), "w", encoding="utf-8") as fh:
+            fh.write("كلمة واحدة هنا\nسطر تاني\n")
+        code, out = run(["add", os.path.join(src, name)], h)
+        check(code == 0, "ain add failed: %r" % out[:300])
+        code, out = run(["--lang", "en", "ask", "كلمة"], h)
+        check(code == 0, "ain ask failed: %r" % out[:300])
+        check("[ar]" not in out, "his own words were marked as untranslated: %r" % out[:600])
+        check("not yet in English" not in out,
+              "his own words were counted as a translation failure: %r" % out[:600])
+        check("looking for: كلمة in one document." in out,
+              "the sentence around his word is not English: %r" % out[:600])
+        check("    | كلمة واحدة هنا" in out,
+              "his text did not come through as he wrote it: %r" % out[:600])
+        check(name in out, "his file name was not printed as it is: %r" % out[:600])
+        check("documents.txt" not in out,
+              "the tool translated inside his file name: %r" % out[:600])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(src, ignore_errors=True)
+
 @test
 def test_the_help_says_what_delete_can_do():
     """HIGH-3: المساعدة ما تقولش "مفيش مسح خالص" وفيه --permanent بيمسح نهائي.
@@ -6120,28 +6194,37 @@ def test_the_english_table_covers_the_paths_a_test_cannot_run():
 
 
 @test
-def test_a_rule_never_returns_arabic_inside_an_english_line():
-    """MED-2: قاعدة بتلتقط اسم عربي ما ترجّعش سطر نص-نص كأنه إنجليزي.
+def test_a_rule_keeps_his_words_and_flags_only_its_own_leftovers():
+    """MED-2 معدّل: القاعدة ما تترجمش جوه كلامه، والتسريب الحقيقي بيتحسب.
 
-    السطر النص-نص أخطر من سطر عربي معاه [ar]: واحد بيقول الحقيقة، والتاني
-    بيقول إنه اتترجم وهو لسه فيه عربي.
+    العربي في سطر زي "  أكواد: 8 ملفات، 224 بايت" هو اسم فولدر موجود على
+    الديسك، مش ترجمة ناقصة: بيتطبع زي ما هو، من غير [ar] ومن غير ما يتحسب
+    في "لسه مش إنجليزي". العربي اللي بيفضل من نص القاعدة نفسها هو التسريب،
+    وده اللي بيتحسب.
     """
     if ROOT not in sys.path:
         sys.path.insert(0, ROOT)
     import ain_msg_en
-    arabic = re.compile("[\u0600-\u06ff]")
-    lines = [
-        "  أكواد: 8 ملفات، 224 بايت (0%)",
-        "  صور: ملفين، 341.8 كيلو (5%)",
-        "  مستندات: 21 ملفات، 5.7 ميجا (83%)",
+    # 1) اسم الفولدر واسم الملف بيتسابوا زي ما هما، والسطر حواليهم إنجليزي
+    pairs = [
+        ("  أكواد: 8 ملفات، 224 بايت (0%)", "  أكواد: 8 files, 224 B (0%)"),
+        ("  الملف: مستندات.txt", "  file: مستندات.txt"),
+        ("  الملف: /tmp/a/مستندات.txt", "  file: /tmp/a/مستندات.txt"),
+        ("بدوّر على: كلمة في 3 مستندات.", "looking for: كلمة in 3 documents."),
     ]
-    for line in lines:
+    for line, expected in pairs:
         got = ain_msg_en.translate(line)
-        if got is None:
-            continue
-        check(not arabic.search(got),
-              "translate() returned Arabic inside a line it called English: %r -> %r"
-              % (line, got))
+        check(got == expected,
+              "%r came back as %r, expected %r" % (line, got, expected))
+    # 2) العربي اللي جاي من نص القاعدة نفسها لسه تسريب
+    synthetic = re.compile(r"^أهلاً (.+)$")
+    check(not ain_msg_en._arabic_only_from_captures(
+        synthetic, "أهلاً x", "أهلاً x"),
+        "Arabic left over from the rule's own text was treated as his data")
+    # 3) سطر مالوش قاعدة خالص لسه بيتحسب (الاختبار اللي تحت بيسأل العلامة)
+    check(ain_msg_en.translate("سطر عربي مالوش أي قاعدة ترجمة هنا خالص ١٢٣") is None,
+          "a line with no rule at all was reported as translated")
+
 
 @test
 def test_do_write_stops_when_the_focus_moves():
@@ -6972,6 +7055,73 @@ def test_the_health_state_line_is_english_in_every_shape():
               "the health line is still Arabic: %r -> %r" % (line, out))
         check("disk" in out, "the health line lost the disk: %r" % out)
 
+
+@test
+def test_the_read_round_says_what_happened_inside_it():
+    """crawl.log كان بيتكتب ومحدش بيقراه: الجولة بقت تقول اللي حصل جواها.
+
+    الشرطين: بيقرا اللي مكتوب بالفعل (مفيش كتابة جديدة)، ولو مفيش حاجة تتقال
+    ما بيطبعش سطر أصفار.
+    """
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        for mod in ("ain_core", "ain_mem"):
+            sys.modules.pop(mod, None)
+        import ain_mem
+        import importlib
+        importlib.reload(ain_mem)
+        mem_dir = os.path.join(h, "memory")
+        os.makedirs(mem_dir, exist_ok=True)
+        now = time.time()
+        rows = [
+            {"t": now - 5, "event": "switch", "host": "example.test", "url": "/a"},
+            {"t": now - 4, "event": "slow", "host": "example.test", "url": "/a"},
+            {"t": now - 3, "event": "slow", "host": "example.test", "url": "/b"},
+            {"t": now - 2, "event": "stop", "host": "example.test", "why": "time"},
+            {"t": now - 1, "event": "slow", "host": "other.test", "url": "/c"},
+        ]
+        with open(os.path.join(mem_dir, "crawl.log"), "w", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row) + "\n")
+        d = ain_mem.round_digest("example.test", now - 10)
+        check(d["switch"] == 1 and d["slow"] == 2 and d["stop"] == "time",
+              "the digest did not read what the round wrote: %r" % (d,))
+        # جولة نضيفة: مفيش سطر
+        clean = ain_mem.round_digest("clean.test", now - 10)
+        check(not clean["switch"] and not clean["slow"] and not clean["stop"],
+              "a clean round has something to say: %r" % (clean,))
+        import io
+        import contextlib
+        ain_core = sys.modules.get("ain_core") or __import__("ain_core")
+        ain_core.out_config(mode="file", lang="en", cmd="ain read")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ain_mem.say_round_digest("clean.test", now - 10)
+        check(buf.getvalue().strip() == "",
+              "a clean round printed a line of zeroes: %r" % buf.getvalue())
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            ain_mem.say_round_digest("example.test", now - 10)
+        printed = buf2.getvalue()
+        check("method switches: 1" in printed and "slow pages: 2" in printed,
+              "the round summary is not English: %r" % printed)
+        check("stopped: out of time" in printed,
+              "the stop reason is not English: %r" % printed)
+        # السبب التاني اللي اللوج بيكتبه جملة إنجليزي فيها رقم: بيتقال كلمة مقفولة
+        with open(os.path.join(mem_dir, "crawl.log"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"t": now + 1, "event": "stop",
+                                 "host": "example.test",
+                                 "why": "3 refusals in a row"}) + "\n")
+        buf3 = io.StringIO()
+        with contextlib.redirect_stdout(buf3):
+            ain_mem.say_round_digest("example.test", now - 10)
+        check("stopped: the site refused" in buf3.getvalue(),
+              "the refusal stop reason leaked as it was written: %r" % buf3.getvalue())
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
 
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
