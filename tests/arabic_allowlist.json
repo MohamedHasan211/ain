@@ -102,6 +102,18 @@
    "scope": "WATCH_WORDS",
    "count": 5,
    "why": "the words that mean watch this, matched against the goal text"
+  },
+  {
+   "file": "ain_brain.py",
+   "scope": "REFUSAL",
+   "count": 1,
+   "why": "the exact phrase the model is told to produce and that the code compares against; translating it would break the comparison"
+  },
+  {
+   "file": "ain_brain.py",
+   "scope": "SYS_PROMPT",
+   "count": 1,
+   "why": "the instruction sent to the model, in Arabic on purpose; never printed to him"
   }
  ],
  "allowed": [
@@ -128,6 +140,12 @@
    "line": 1171,
    "text": "اجمع",
    "why": "words the self-check fixture is matched on; never printed"
+  },
+  {
+   "file": "ain_mem.py",
+   "line": 1158,
+   "text": "ال",
+   "why": "the Arabic definite article, stripped as a prefix before matching"
   }
  ]
 }
