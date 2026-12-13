@@ -65,6 +65,45 @@ def code_path(name):
     return os.path.join(skill_dir(name), name + ".py")
 
 
+def code_line_count(path):
+    """عدد سطور كود المهارة، أو None لو الملف مش موجود.
+
+    قبل كده كان open(...).read() من غير إغلاق، وكان بيقع لو الملف اختفى بين
+    البناء والطبع.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return len(fh.read().splitlines())
+    except OSError:
+        return None
+
+
+def write_attempt_log(path, rows):
+    """attempts.jsonl: كل محاولة مرة واحدة.
+
+    قبل كده كان بيتفتح بالإضافة في كل بناء، فإعادة نفس البناء كانت بتضيف نفس
+    السطر تاني. دلوقتي السطر اللي موجود بنفس النص مابيتكتبش تاني، ومحاولات
+    البناءات اللي فاتت بتفضل في الملف.
+    """
+    seen = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if line and line not in seen:
+                    seen.append(line)
+    except OSError:
+        seen = []
+    for row in rows:
+        line = json.dumps(row, ensure_ascii=False)
+        if line in seen:
+            continue
+        seen.append(line)
+    with open_out(path, "w", encoding="utf-8", newline="\n") as fh:
+        for line in seen:
+            fh.write(line + "\n")
+
+
 def load_meta(name):
     return read_json(meta_path(name))
 
@@ -350,13 +389,14 @@ def request_number(need):
 
 
 RISKY_CALLS = ("os.remove", "os.unlink", "os.rmdir", "shutil.rmtree", "os.rename",
-                "os.replace", "subprocess.", "os.system", "shutil.move", "os.chmod")
+                "os.replace", "subprocess.", "os.system", "shutil.move", "os.chmod",
+                "os.popen", "os.truncate")
 
 # الحاجات اللي مش بنشغّل كود فيها أبدًا: مسح، أوامر نظام، شبكة، صلاحيات.
 # نفس القايمة بتتطبّق على المسار التلقائي وعلى التشغيل بالاسم.
 BLOCKED_ACTIONS = ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir",
-                   "os.system", "subprocess", "network", "os.chmod",
-                   "os.rename", "os.replace", "shutil.move")
+                   "os.system", "os.popen", "subprocess", "network", "os.chmod",
+                   "os.rename", "os.replace", "shutil.move", "os.truncate")
 
 
 def code_actions(script):
@@ -410,22 +450,37 @@ def same_value(a, b):
         return False
 
 
-# حارس الكتابة اللي بيتحط جنب السكربت وقت التشغيل. الفحص النصي مش حبس: ده
-# اللي بيمنع الكتابة فوق ملف موجود فعلًا، حتى لو الطريقة مش في قايمة الأسماء.
-WRITE_GUARD = '''# ain write guard: a skill may create a new file, not replace an existing one.
+# حارس التشغيل اللي بيتحط جنب السكربت. الفحص النصي مش حبس، والحارس ده بيبدأ
+# مع العملية نفسها قبل أول سطر من السكربت: بيمنع الكتابة فوق ملف موجود، والمسح،
+# والنقل، وتغيير الصلاحيات، وتشغيل أي عملية تانية، برّه فولدر شغل السكربت.
+WRITE_GUARD = '''# ain runtime guard: this starts before the skill's first line.
+# A skill may create files and work inside its own scratch folder. It may not
+# replace an existing file, delete or move anything outside that folder, change
+# permissions, or start another process.
 import builtins
 import io
 import os
 
 _real_open = builtins.open
+_SCRATCH = os.path.realpath(os.getcwd())
+
+
+def _inside(path):
+    try:
+        full = os.path.realpath(os.fsdecode(os.fspath(path)))
+    except (TypeError, ValueError):
+        return False
+    return full == _SCRATCH or full.startswith(_SCRATCH + os.sep)
 
 
 def _check(path, mode):
     if not isinstance(path, (str, bytes, os.PathLike)):
         return
     mode = mode or "r"
-    # "x" بينشئ ملف جديد أو يفشل لو موجود، فمش خطر. "w" و"+" بيستبدلوا المحتوى.
-    if "x" in mode or not ("w" in mode or "+" in mode):
+    # "x" بينشئ ملف جديد أو يفشل لو موجود، فمش خطر. "w" و"+" و"a" بيغيّروا ملف موجود.
+    if "x" in mode or not ("w" in mode or "+" in mode or "a" in mode):
+        return
+    if _inside(path):
         return
     try:
         exists = os.path.exists(path)
@@ -443,6 +498,51 @@ def _guarded_open(file, mode="r", *a, **k):
 
 builtins.open = _guarded_open
 io.open = _guarded_open
+
+
+def _refuse(what):
+    def _blocked(*a, **k):
+        raise PermissionError(
+            "عين: المهارة دي مش بتعمل كده / ain: a skill may not %s" % what)
+    return _blocked
+
+
+def _guard_path(what, real):
+    def _wrapped(*a, **k):
+        target = a[0] if a else k.get("path", ".")
+        if _inside(target):
+            return real(*a, **k)
+        raise PermissionError(
+            "عين: المهارة دي مش بتمسح أو بتنقل حاجة برّه فولدر شغلها / "
+            "ain: a skill may not %s outside its own scratch folder: %s" % (what, target))
+    return _wrapped
+
+
+for _name in ("remove", "unlink", "rmdir", "removedirs", "chmod", "truncate", "mkfifo"):
+    _real = getattr(os, _name, None)
+    if _real is not None:
+        setattr(os, _name, _guard_path("delete, move or change " + _name, _real))
+
+for _name in ("rename", "replace"):
+    _real = getattr(os, _name, None)
+    if _real is not None:
+        setattr(os, _name, _guard_path("move with os." + _name, _real))
+
+os.system = _refuse("run commands")
+os.popen = _refuse("run commands")
+
+try:
+    import subprocess
+    subprocess.Popen = _refuse("run commands")
+except ImportError:
+    pass
+
+try:
+    import shutil
+    shutil.rmtree = _guard_path("delete a folder tree", shutil.rmtree)
+    shutil.move = _guard_path("move a file or folder", shutil.move)
+except ImportError:
+    pass
 '''
 
 
@@ -864,10 +964,9 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         "code": last_run["code"], "result": last_run.get("result"),
         "out": last_run["out"][-1500:], "seconds": round(last_run["seconds"], 2)}
     write_json(meta_path(slug), record)
-    with open_out(os.path.join(folder, "attempts.jsonl"), "a", encoding="utf-8") as fh:
-        for attempt_rec in record["attempts"]:
-            fh.write(json.dumps(dict(attempt_rec, need=need,
-                                     at=record["updated"]), ensure_ascii=False) + "\n")
+    write_attempt_log(os.path.join(folder, "attempts.jsonl"),
+                      [dict(attempt_rec, need=need, at=record["updated"])
+                       for attempt_rec in record["attempts"]])
     return record
 
 
@@ -1016,8 +1115,11 @@ def cmd_skills(args):
                          "  (%d more output lines are not shown here; all of them are in attempts.jsonl)"
                          % (len(rows) - 12))
             say("")
-            say("الكود اللي كتبته: %s (%s سطر)"
-                % (code_path(record["name"]), len(open(code_path(record["name"]), encoding="utf-8").read().splitlines())))
+            code_file = code_path(record["name"])
+            code_lines = code_line_count(code_file)
+            say("الكود اللي كتبته: %s (%s)"
+                % (code_file, "%s سطر" % code_lines if code_lines is not None
+                   else "الملف مش موجود دلوقتي"))
             say("شغّلها تاني: ain skills run %s -- <المدخلات>" % record["name"])
             say("تشوفها: ain skills show %s | تمسحها: ain skills remove %s"
                 % (record["name"], record["name"]))
