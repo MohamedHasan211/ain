@@ -22,5 +22,24 @@ jobs:
           python-version: "3.12"
       - name: ain version
         run: python ain.py --version
+      - name: how PowerShell passes values after -Command
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          # الدليل على الطريقة اللي ain بينادي بيها سكربتات PowerShell:
+          # كل اللي بعد -Command بيتحسب جزء من نص الأمر، فباراميتر السكربت
+          # مايتعباش. الحاجة اللي بتوصل صح هي متغيّر البيئة.
+          $ErrorActionPreference = 'Continue'
+          function Probe([string]$Label, [string]$Script, [string[]]$Extra) {
+            $out = & powershell -NoProfile -NonInteractive -Command $Script @Extra 2>&1 | Out-String
+            $line = "probe $Label -> " + ($out.Trim() -replace "`r?`n", " | ")
+            Write-Host $line
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $line
+          }
+          Probe 'appended-after-command' 'param([string]$X) Write-Output ("got [" + $X + "]")' @('-X', 'hi')
+          $env:AIN_PROBE = 'hi'
+          Probe 'value-from-environment' 'param([string]$X = $env:AIN_PROBE) Write-Output ("got [" + $X + "]")' @()
+          Probe 'both-at-once' 'param([string]$X = $env:AIN_PROBE) Write-Output ("got [" + $X + "]")' @('-X', 'hi')
+
       - name: regression tests
         run: python tests/run_tests.py
