@@ -54,6 +54,7 @@ DEFAULTS = {
     "keep_days": 30,         # بعد كده اللوج اليومي بيتقفل ومش بيتلمس
     "log_cap_mb": 200,       # لو اليوم وصل لكده، بيوقف الصوت ويقول
     "whisper_model": "ggml-base.bin",
+    "whisper_lang": "ar",
 }
 
 NOTE_LIVE = ("كل حاجة على الجهاز: مفيش أي حاجة بتطلع منه. "
@@ -320,7 +321,7 @@ def window_now():
                 exe = os.path.basename(path_buf.value)
         finally:
             kernel32.CloseHandle(handle)
-    return {"title": title, "exe": exe, "pid": int(pid.value)}
+    return {"title": title, "exe": exe, "pid": int(pid.value), "hwnd": int(hwnd)}
 
 
 # ------------------------------------------------------------------ UIA text (via powershell, one long-lived process)
@@ -338,16 +339,29 @@ while ($true) {
       if ($walk.Current.Name) { $name = $walk.Current.Name; break }
       $walk = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($walk)
     }
+    # نافذة المقدمة: بنطلع من العنصر اللي عليه التركيز لحد أعلى أب من نوع Window.
+    $top = $el
+    $window = ''
+    for ($i = 0; $i -lt 12 -and $top -ne $null; $i++) {
+      $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($top)
+      if ($parent -eq $null) { break }
+      $top = $parent
+      if ($top.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window) { $window = $top.Current.Name; break }
+    }
     $text = ''
     try {
       $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
-      $doc = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+      # النص من نافذة المقدمة بس. قبل كده كان بيخد أول Document على الديسكتوب كله،
+      # فكان بيسجّل نص نافذة تانية مع اسم العنصر اللي عليه التركيز.
+      $doc = $null
+      if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { $doc = $el }
+      if ($doc -eq $null -and $top -ne $null) { $doc = $top.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) }
       if ($doc -ne $null) {
         $tp = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         if ($tp -ne $null) { $text = $tp.DocumentRange.GetText(1200) }
       }
     } catch { }
-    $line = @{ name = $name; type = $el.Current.ControlType.ProgrammaticName; text = $text } | ConvertTo-Json -Compress
+    $line = @{ name = $name; window = $window; type = $el.Current.ControlType.ProgrammaticName; text = $text } | ConvertTo-Json -Compress
     if ($line -ne $prev) { Write-Output $line; [Console]::Out.Flush(); $prev = $line }
   } catch {
     Write-Output (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress); [Console]::Out.Flush()
@@ -428,6 +442,20 @@ def whisper_binary():
             if name in WHISPER_NAMES:
                 return os.path.join(base, name)
     return None
+
+
+def whisper_lang():
+    """لغة التفريغ. الافتراضي عربي زي ما كان، بس بقى متسجل في الحالة وبيتغير.
+
+    قبل كده كانت `-l ar` مكتوبة جوه الأمر، فمكانش فيه طريقة تفرّغ كلام إنجليزي بشكل صح.
+    """
+    st = load_state()
+    return (st.get("whisper_lang") or DEFAULTS["whisper_lang"]).strip() or DEFAULTS["whisper_lang"]
+
+
+def whisper_cmd(binary, model, wav, lang=None):
+    """أمر whisper.cpp باللغة اللي متسجلة (أو auto للكشف التلقائي)."""
+    return [binary, "-m", model, "-f", wav, "-l", lang or whisper_lang(), "-nt", "--no-prints"]
 
 
 def whisper_model():
@@ -519,7 +547,7 @@ class AudioTap:
         binary = whisper_binary()
         model = whisper_model()
         try:
-            out = subprocess.run([binary, "-m", model, "-f", wav, "-l", "ar", "-nt", "--no-prints"],
+            out = subprocess.run(whisper_cmd(binary, model, wav),
                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
         except Exception as exc:
             return None, str(exc)
@@ -1063,6 +1091,7 @@ def cmd_live_setup(args):
     target = whisper_dir()
     os.makedirs(target, exist_ok=True)
     want = getattr(args, "model", None) or DEFAULTS["whisper_model"].replace("ggml-", "").replace(".bin", "")
+    lang = (getattr(args, "lang", None) or DEFAULTS["whisper_lang"]).strip() or DEFAULTS["whisper_lang"]
     if want not in WHISPER_MODELS:
         want = "base"
     model_file, model_url = WHISPER_MODELS[want]
@@ -1070,6 +1099,7 @@ def cmd_live_setup(args):
     say("عين: تجهيز السمع")
     say("  المشغّل: whisper.cpp (ترخيصه MIT)، بيتنزّل من إصدارات ggml-org/whisper.cpp.")
     say("  الموديل: %s (ترخيصه MIT كذلك، من ggerganov/whisper.cpp على Hugging Face)." % model_file)
+    say("  لغة التفريغ: %s%s" % (lang, "  (ممكن تغيرها بـ--lang، و auto يخليه يكشف لوحده)" if lang == DEFAULTS["whisper_lang"] else ""))
     say("  المكان: %s" % target)
     say("")
 
@@ -1177,6 +1207,7 @@ def cmd_live_setup(args):
 
     st = load_state()
     st["whisper_model"] = model_file
+    st["whisper_lang"] = lang
     st["whisper_model_sha256"] = model_sha
     if runner_sha_used:
         st["whisper_runner_sha256"] = runner_sha_used
@@ -1217,6 +1248,8 @@ def add_subcommands(sub):
     q.set_defaults(func=cmd_live_cost)
 
     q = dsub.add_parser("setup", help="ينزّل whisper.cpp وموديل التفريغ (جوه فولدر البيانات)")
+    q.add_argument("--lang", default=None,
+                   help="لغة التفريغ: ar (افتراضي)، en، أو auto للكشف التلقائي")
     q.add_argument("--model", default=None, choices=[None, "base", "small"],
                    help="base = ١٤٨ ميجا (افتراضي)، small = ٤٨٨ ميجا وأدق في العربي")
     q.set_defaults(func=cmd_live_setup)
