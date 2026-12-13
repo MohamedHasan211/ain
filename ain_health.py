@@ -13,6 +13,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -264,29 +265,51 @@ def judge(row, previous):
 
 
 # ------------------------------------------------------------------ safe actions
+LIVE_LOG_RE = re.compile(r"^log-\d{4}-\d{2}-\d{2}\.jsonl$")
+UNDO_KEEP = 60 * 24 * 3600
+
+
+def _live_running():
+    """عين live شغال دلوقت؟ القفل هو اللي يجاوب، مش وجود ملف."""
+    try:
+        import ain_live
+        return bool(ain_live.is_running())
+    except Exception:
+        return False
+
+
 def safe_actions():
-    """اللي عين مسموح له يعمله لوحده: ينضّف اللي هو عمله، ويقفل اللي هو بدأه."""
+    """اللي عين مسموح له يعمله لوحده: ينضّف اللي هو عمله، ويقفل اللي هو بدأه.
+
+    اللي بيتشال هنا هو لوجات ain live اليومية بس، بالاسم والتاريخ، وأقدم من
+    ٦٠ يوم. لوجات `ain do` (اللي `ain do undo` بيرجع منها) مش بتتلمس هنا خالص،
+    عشان الترجيع ما يقفش من غير ما حد يقول. وchunk.wav بتاع التسجيل بيتساب
+    لو ain live شغال وبيكتب فيه دلوقت.
+    """
     done = []
-    # ملفات مؤقتة عين عملها بنفسه
-    temp_patterns = [os.path.join(HOME, "live", "chunk.wav"),
-                     os.path.join(HOME, "auto", "bench-cache.json")]
+    skipped = []
     freed = 0
-    for path in temp_patterns:
-        if os.path.isfile(path):
+
+    chunk = os.path.join(HOME, "live", "chunk.wav")
+    if os.path.isfile(chunk):
+        if _live_running():
+            skipped.append("سجل الصوت شغال دلوقت، فسايب الـchunk مكانه")
+        else:
             try:
-                size = os.path.getsize(path)
-                os.remove(path)
+                size = os.path.getsize(chunk)
+                os.remove(chunk)
                 freed += size
-                done.append("شلت ملف مؤقت عين عمله: %s (%s)" % (os.path.basename(path), human(size)))
+                done.append("شلت ملف مؤقت عين عمله: chunk.wav (%s)" % human(size))
             except OSError:
                 pass
-    # لوجات قديمة أوي (أكتر من ٦٠ يوم) — بتاعت عين نفسه
-    cutoff = time.time() - 60 * 24 * 3600
-    for folder in (os.path.join(HOME, "live"), os.path.join(HOME, "logs")):
-        if not os.path.isdir(folder):
-            continue
-        for name in os.listdir(folder):
-            path = os.path.join(folder, name)
+
+    cutoff = time.time() - UNDO_KEEP
+    live_dir = os.path.join(HOME, "live")
+    if os.path.isdir(live_dir):
+        for name in sorted(os.listdir(live_dir)):
+            if not LIVE_LOG_RE.match(name):
+                continue
+            path = os.path.join(live_dir, name)
             try:
                 if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
                     size = os.path.getsize(path)
@@ -295,9 +318,14 @@ def safe_actions():
                     done.append("شلت لوج قديم بتاعي: %s (%s)" % (name, human(size)))
             except OSError:
                 pass
+
+    kept = os.path.join(HOME, "logs")
+    if os.path.isdir(kept) and any(n.endswith(".jsonl") for n in os.listdir(kept)):
+        done.append("لوجات ain do (اللي ain do undo بيرجع منها) زي ما هي، مش بتتمسح")
+
     if freed:
         done.append("المجموع اللي اتحرر: %s" % human(freed))
-    return done
+    return done + skipped
 
 
 # ------------------------------------------------------------------ commands
