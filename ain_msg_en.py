@@ -207,6 +207,7 @@ RULES = [
     (r"^      لو الجهاز كان مقفول في الميعاد، بتشتغل أول ما يرجع \(StartWhenAvailable\)\.$",
      "      if the machine was off at that time it runs as soon as it is back (StartWhenAvailable)."),
     (r"^      سقف التعلّم في الجولة: (.+)\.$", r"      learning cap per round: \1."),
+    (r"^  سقف التعلّم في الجولة: (.+)$", r"  learning cap per round: \1"),
     (r"^      التسجيل فشل \(كود (\d+)\): (.+)$", r"      registration failed (code \1): \2"),
     (r"^      المهمة اتسجلت: (.+)$", r"      task registered: \1"),
     (r"^      إزالتها بأمر واحد: ain auto remove$", "      remove it with one command: ain auto remove"),
