@@ -2606,11 +2606,13 @@ def test_delete_without_yes_touches_nothing():
         check(code == 0, "the plan-only delete exited %d: %s" % (code, out[-300:]))
         check(os.path.isfile(keep), "a delete without --yes removed the file")
         check("with --yes" in out, "the plan does not say how to execute it: %s" % out[-400:])
-        code2, out2 = run(["--lang", "en", "do", "delete", keep, "--yes"], h)
+        # المسح النهائي مش بيعتمد على سلة المحذوفات، فبينجح على أي نظام؛
+        # سلة المحذوفات نفسها مش موجودة على مشغّل ويندوز المستضاف.
+        code2, out2 = run(["--lang", "en", "do", "delete", keep, "--permanent", "--yes"], h)
         check(code2 == 0, "the confirmed delete exited %d: %s" % (code2, out2[-300:]))
         check(not os.path.exists(keep), "the confirmed delete did not remove the file")
         # والملف اللي مش موجود بيتقال إنه مش موجود، مش نجاح
-        code3, out3 = run(["--lang", "en", "do", "delete", keep, "--yes"], h)
+        code3, out3 = run(["--lang", "en", "do", "delete", keep, "--permanent", "--yes"], h)
         check(code3 != 0, "deleting a missing path exited 0: %s" % out3[-300:])
         shutil.rmtree(work, ignore_errors=True)
     finally:
