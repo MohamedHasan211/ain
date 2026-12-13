@@ -241,8 +241,49 @@ def _pid_alive(pid):
 
 
 def _cmdline_args(cmdline):
-    """أجزاء سطر الأمر ككلمات، عشان نقارن مسار كامل مش جزء من كلمة."""
-    return [a for a in re.split(r"[\0\s]+", cmdline or "") if a]
+    """أجزاء سطر الأمر ككلمات، واللي بين علامتين تنصيص بيفضل كلمة واحدة.
+
+    قبل كده كان بيقسم على أي مسافة، فمسار فيه مسافة (C:\\Users\\Mohammed Hassan\\...)
+    كان بيتقطع نصين، ومفيش حاجة بتساوي المسار الكامل — فالقفل كان بيتقال عليه
+    "مش نسخة عين" على أي جهاز اسم المستخدم فيه مسافة.
+    """
+    words, cur, quoted = [], [], False
+    for ch in cmdline or "":
+        if ch == '"':
+            quoted = not quoted
+            cur.append(ch)
+        elif ch in " \t\r\n\0" and not quoted:
+            if cur:
+                words.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        words.append("".join(cur))
+    return words
+
+
+def _unquote(word):
+    word = (word or "").strip()
+    if len(word) >= 2 and word[0] == '"' and word[-1] == '"':
+        return word[1:-1]
+    return word
+
+
+def _same_path(a, b):
+    """نفس الملف؟ بنقارن المسار النهائي، مش النص.
+
+    realpath بيحل الاسم القصير (8.3) والرابط، وnormcase بيوحّد الحالة على
+    ويندوز، فـC:\\PROGRA~1\\ain و C:\\Program Files\\ain يبقوا واحد.
+    """
+    if not a or not b:
+        return False
+    try:
+        left = os.path.normcase(os.path.realpath(os.path.abspath(a)))
+        right = os.path.normcase(os.path.realpath(os.path.abspath(b)))
+        return left == right
+    except Exception:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 def _is_the_recorded_ain(cmdline, entry):
@@ -254,11 +295,8 @@ def _is_the_recorded_ain(cmdline, entry):
     """
     if not entry:
         return False
-    want = {entry, os.path.abspath(entry), os.path.normcase(os.path.abspath(entry))}
-    args = _cmdline_args(cmdline)
-    for arg in args:
-        cand = {arg, os.path.abspath(arg), os.path.normcase(os.path.abspath(arg))}
-        if cand & want:
+    for arg in _cmdline_args(cmdline):
+        if _same_path(_unquote(arg), entry):
             return True
     return False
 
