@@ -1192,6 +1192,145 @@ def test_installer_fallback_installs_the_integrity_files():
     check(raw[:3] == b"\xef\xbb\xbf", "install.ps1 lost its BOM (PowerShell 5.1 would misread it)")
 
 
+@test
+def test_every_ain_core_name_a_module_uses_is_imported():
+    """الاسم اللي جاي من ain_core ولازم يتستورد: لو اتنسي، الأمر بيقع وقت الحاجة له.
+
+    ده اللي حصل مع say2 في ain_mem: التحقق كان بيدور على النص في الملف،
+    فالاسم الناقص عدّى، والأمر كان هيقع أول مرة يوصل للسطر ده.
+    """
+    import ast
+    import glob as _glob
+    core_src = open(os.path.join(ROOT, "ain_core.py"), encoding="utf-8").read()
+    core_tree = ast.parse(core_src)
+    core_names = set()
+    for node in core_tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            core_names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    core_names.add(target.id)
+    problems = []
+    for path in sorted(_glob.glob(os.path.join(ROOT, "*.py"))):
+        name = os.path.basename(path)
+        if name == "ain_core.py":
+            continue
+        tree = ast.parse(open(path, encoding="utf-8").read())
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "") == "ain_core":
+                imported |= {(a.asname or a.name) for a in node.names}
+            elif isinstance(node, ast.Import):
+                imported |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        local_defs = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        local_defs |= {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                       for t in n.targets if isinstance(t, ast.Name)}
+        local_defs |= {a.arg for n in ast.walk(tree) if isinstance(n, ast.arguments)
+                       for a in list(n.args) + list(n.kwonlyargs)}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+                continue
+            if node.id in core_names and node.id not in imported and node.id not in local_defs:
+                problems.append("%s uses %s" % (name, node.id))
+    check(not problems, "a module uses an ain_core name it never imported: %s"
+          % sorted(set(problems))[:8])
+
+
+@test
+def test_a_big_page_is_read_and_the_cut_is_said():
+    """صفحة أكبر من حد القراية: الأمر بينجح، بيقول إنها اتقصت، واللي اتقرا بيتحفظ."""
+    import http.server
+    import threading
+    marker = "zebraquuxmarker"
+    long_word = "hippopotamustoken"
+    page = ("<html><head><title>synthetic big page</title></head><body>"
+            "<p>the unique marker %s is here</p>" % marker
+            + "<p>" + ("%s " % long_word) * 60 + "</p>"
+            + "<div>" + ("padding words here " * 200) * 1400 + "</div></body></html>")
+    check(len(page.encode("utf-8")) > 5 * 1024 * 1024, "the synthetic page is not bigger than the read limit")
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/big"):
+                body = page.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d/big.html" % server.server_address[1]
+    h = home()
+    try:
+        code, out = run(["read", url], h, timeout=300)
+        check(code == 0, "reading a big page exited %d: %s" % (code, out[-400:]))
+        check("bigger than" in out and "only its first part is saved" in out,
+              "the cut page was not reported: %s" % out[-500:])
+        # اللي اتقرا لازم يفضل: الكلمة اللي في أول الصفحة لازم تتلاقي بعد كده.
+        code, out = run(["ask", marker], h, timeout=300)
+        check(code == 0, "searching the saved page exited %d: %s" % (code, out[-300:]))
+        check(marker in out, "the saved page lost the content from its first part: %s" % out[-400:])
+        check("synthetic big page" in out, "the saved page lost its title")
+    finally:
+        server.shutdown()
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_long_search_result_says_it_is_cut():
+    """نتيجة بحث طويلة: المقطع بيتعرض مقصوص، والقص بيتقال، والكلام المتوقع موجود."""
+    import http.server
+    import threading
+    long_word = "rhinocerostoken"
+    page = ("<html><head><title>synthetic long line</title></head><body>"
+            "<p>" + ("%s " % long_word) * 60 + "</p>"
+            "<p>a short line that is fine</p></body></html>")
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/long"):
+                body = page.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d/long.html" % server.server_address[1]
+    h = home()
+    try:
+        code, out = run(["read", url], h, timeout=300)
+        check(code == 0, "reading the synthetic page exited %d: %s" % (code, out[-400:]))
+        check("bigger than" not in out, "a small page was reported as cut: %s" % out[-400:])
+        code, out = run(["ask", long_word], h, timeout=300)
+        check(code == 0, "searching exited %d: %s" % (code, out[-400:]))
+        check(long_word in out, "the search result lost the expected content: %s" % out[-500:])
+        check("longer than 300 characters" in out,
+              "a line cut at 300 characters was not reported: %s" % out[-600:])
+        check("longer than 700 characters" in out,
+              "a passage cut at 700 characters was not reported: %s" % out[-600:])
+    finally:
+        server.shutdown()
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
