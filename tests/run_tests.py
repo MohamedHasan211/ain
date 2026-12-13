@@ -2633,8 +2633,11 @@ def test_the_space_check_counts_the_extracted_runner_too():
         import ain_brain
         importlib.reload(ain_brain)
         total = ain_brain.download_footprint(100, 50, [1000, 200])
-        check(total == 100 + 50 + 150 + 1200,
-              "the footprint does not count the extracted runner: %s" % total)
+        # الأرشيف (150) + اللي بيتفك منه بنسبة ain_brain.EXTRACT_RATIO + الموديلات (1200)
+        want = 150 + int(150 * ain_brain.EXTRACT_RATIO) + 1200
+        check(total == want, "the footprint does not count the extracted runner: %s" % total)
+        check(ain_brain.EXTRACT_RATIO > 1.0,
+              "the extraction ratio says an archive unpacks to itself or less")
         source = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
         check("need_total = download_footprint(" in source,
               "ain brain setup does not use the footprint for its free-space check")
@@ -2752,6 +2755,62 @@ def test_a_reader_that_raises_does_not_stop_the_recording():
         check("reader_restart" in source, "a dead reader is never restarted")
     finally:
         shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_live_stop_refuses_a_process_that_only_looks_like_ain():
+    """قفل حقيقي ماسكه مساعد، والسجل بيشاور على عملية اسمها فيه «ain»: ما تتقتلش."""
+    if os.name == "nt":
+        return  # القفل على ويندوز msvcrt؛ الحالة دي بتتغطى على لينكس
+    import fcntl
+    import importlib
+    import time as _time
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_lock_")
+    helper = victim = None
+    try:
+        for mod in ("ain_core", "ain_brain", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        lock_path = ain_live._lock_handle()
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        # مساعد بيمسك القفل فعلًا، زي ain شغال
+        code = ("import fcntl, sys, time\n"
+                "fh = open(sys.argv[1], 'w')\n"
+                "fcntl.flock(fh, fcntl.LOCK_EX)\n"
+                "print('locked', flush=True)\n"
+                "time.sleep(120)\n")
+        helper = subprocess.Popen([sys.executable, "-c", code, lock_path],
+                                  stdout=subprocess.PIPE, text=True)
+        helper.stdout.readline()
+        # العملية اللي المفروض ما تتقتلش: مسارها فيه «main» واسمها فيه «ain»
+        fake_dir = os.path.join(work, "main")
+        os.makedirs(fake_dir, exist_ok=True)
+        fake = os.path.join(fake_dir, "ain_fake.py")
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write("import time\ntime.sleep(120)\n")
+        victim = subprocess.Popen([sys.executable, fake])
+        _time.sleep(0.5)
+        record = os.path.join(os.path.dirname(lock_path), "live.lock")
+        # سجل من غير مسار ain (شكل قديم): الفحص القديم كان بيعتمد على كلمة
+        # «ain» في سطر الأمر، فالعملية دي كانت بتعدي وتتقتل.
+        with open(record, "w", encoding="utf-8") as fh:
+            json.dump({"pid": victim.pid, "home": os.path.abspath(h), "started": 0}, fh)
+        code_run, out = run(["--lang", "en", "live", "stop"], h)
+        check(victim.poll() is None,
+              "live stop killed a process whose path merely contains ain")
+        check("will not stop anything" in out or "not the ain copy" in out,
+              "the refusal is not explained: %s" % out[-400:])
+        check(code_run == 2, "the refusal exited %d, not 2" % code_run)
+    finally:
+        for proc in (victim, helper):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def main():
