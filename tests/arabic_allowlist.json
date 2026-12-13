@@ -4,13 +4,13 @@
   {
    "file": "ain_skill.py",
    "scope": "CONCEPTS",
-   "count": 30,
+   "count": 28,
    "why": "concept names the user's own words are matched against; never printed"
   },
   {
    "file": "ain_skill.py",
    "scope": "RECIPES",
-   "count": 27,
+   "count": 26,
    "why": "recipe keyword lists, argument slot names and the generated skill source; the source is written to disk and only shown back as code, never translated"
   },
   {
@@ -58,7 +58,7 @@
   {
    "file": "ain_win.py",
    "scope": "words",
-   "count": 30,
+   "count": 31,
    "why": "stop words handed to _words() so the leftover words are the argument"
   },
   {
@@ -78,12 +78,6 @@
    "scope": "AR_DOWNLOADS",
    "count": 1,
    "why": "the words that mean the downloads folder, matched against the request"
-  },
-  {
-   "file": "ain_do.py",
-   "scope": "TYPE_AR",
-   "count": 7,
-   "why": "folder names organize creates on disk; printing the English name would name a folder that is not there"
   },
   {
    "file": "ain_do.py",
@@ -152,12 +146,6 @@
    "line": 1171,
    "text": "اجمع",
    "why": "words the self-check fixture is matched on; never printed"
-  },
-  {
-   "file": "ain_mem.py",
-   "line": 1158,
-   "text": "ال",
-   "why": "the Arabic definite article, stripped as a prefix before matching"
   }
  ]
 }
