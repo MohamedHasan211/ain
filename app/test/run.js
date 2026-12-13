@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+'use strict';
+/* عين — اختبارات النافذة. كل اختبار هنا بيحمي حاجة اتدفعت تمنها:
+   الحساب بالظبط، اختيار الموديل اللي بيدخل، الإعدادات واللي اتسأل، وقايمة
+   ملفات التحديث. اللي بيفشل لما الفيكس يترجع هو الاختبار الوحيد اللي بيسوى. */
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const ROOT = path.join(__dirname, '..');
+const math = require(path.join(ROOT, 'math.js'));
+const lm = require(path.join(ROOT, 'localmodel.js'));
+const storeMod = require(path.join(ROOT, 'store.js'));
+const updater = require(path.join(ROOT, 'updater.js'));
+const i18n = require(path.join(ROOT, 'ui', 'i18n.js'));
+const basisMod = require(path.join(ROOT, 'basis.js'));
+
+const CASES = [];
+function test(name, fn) { CASES.push({ name: name, fn: fn }); }
+function tmp(prefix) { return fs.mkdtempSync(path.join(os.tmpdir(), prefix || 'ain-app-')); }
+
+/* ---------- الحساب ---------- */
+test('الحساب بالظبط: 0.1 + 0.2 = 0.3 مش 0.30000000000000004', function () {
+  const r = math.evaluate('0.1+0.2');
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.value, '0.3');
+  assert.strictEqual(r.exact, true);
+});
+
+test('الأرقام العربية بتتحسب: ١٢ × ٧ = ٨٤', function () {
+  const r = math.evaluate('١٢ × ٧');
+  assert.strictEqual(r.value, '84');
+  assert.strictEqual(r.steps.length, 1);
+});
+
+test('الأولوية والأقواس: 2+3*4 و (2+3)*4', function () {
+  assert.strictEqual(math.evaluate('2+3*4').value, '14');
+  assert.strictEqual(math.evaluate('(2+3)*4').value, '20');
+  assert.strictEqual(math.evaluate('2+3*4').steps.length, 2);
+});
+
+test('الأس: 2^10 = 1024 والأس السالب بيترفض', function () {
+  assert.strictEqual(math.evaluate('2^10').value, '1024');
+  assert.strictEqual(math.evaluate('2^-1').ok, false);
+});
+
+test('القسمة اللي مش بتنتهي بتتعرض كسر ومقرّبة، مش رقم مزيّف', function () {
+  const r = math.evaluate('1/3');
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.exact, false);
+  assert.strictEqual(r.fraction, '1/3');
+  assert.strictEqual(r.value, '0.333333');
+});
+
+test('القسمة على صفر بتفشل برسالة، ومفيش ناتج', function () {
+  const r = math.evaluate('5/0');
+  assert.strictEqual(r.ok, false);
+  assert.ok(/صفر/.test(r.error), 'الرسالة لازم تقول القسمة على صفر: ' + r.error);
+  assert.strictEqual(r.value, undefined);
+});
+
+test('الأرقام الكبيرة بتفضل دقيقة بعد حد الـfloat', function () {
+  const r = math.evaluate('9007199254740993+1');
+  assert.strictEqual(r.value, '9007199254740994');
+});
+
+test('كل عملية في السؤال بتظهر في الخطوات', function () {
+  const r = math.evaluate('1+2*3+4');
+  assert.strictEqual(r.operations, 3);
+  assert.strictEqual(r.steps.length, 3);
+  assert.strictEqual(r.steps[2].result, '11');
+});
+
+test('السؤال اللي فيه معادلة بيتلقط، واللي مفيهوش بيتساب', function () {
+  const a = math.findExpression('لو عندي ١٢ × ٧ كام؟');
+  assert.ok(a && a.value === '84', 'المعادلة ما اتلقطتش');
+  assert.strictEqual(math.findExpression('اشرح الفرق بين list و tuple'), null);
+  assert.strictEqual(math.findExpression('سنة ٢٠٢٦'), null);
+});
+
+test('السؤال اللي بيبدأ بقوس بيتحسب كامل، مش من غير القوس', function () {
+  const r = math.findExpression('(٢٤٠ + ٦٠) ÷ ٣ + 2^3');
+  assert.ok(r, 'المعادلة اللي في قوس ما اتلقطتش خالص');
+  assert.strictEqual(r.value, '108');
+  assert.strictEqual(r.steps.length, 4);   /* + / ^ + */
+  const r2 = math.findExpression('احسب (2+3)*4');
+  assert.ok(r2 && r2.value === '20', 'القوس في وسط الجملة ضاع');
+});
+
+test('اللي مش مفهوم بيترفض، مش بيتقدّر', function () {
+  assert.strictEqual(math.evaluate('12 +').ok, false);
+  assert.strictEqual(math.evaluate('(1+2').ok, false);
+  assert.strictEqual(math.evaluate('12 $ 3').ok, false);
+});
+
+/* ---------- اختيار الموديل ---------- */
+const MANIFEST = lm.readManifest(path.join(ROOT, 'vendor', 'llm'));
+const ENV = function (ramGb, freeBytes) { return { ramGb: ramGb, freeBytes: freeBytes, diskMarginBytes: 536870912, lang: 'ar' }; };
+
+test('أكبر موديل بيدخل في الرام هو اللي بيتختار', function () {
+  assert.strictEqual(lm.pickFit(MANIFEST, ENV(4, 1e12)).model.id, 'qwen-1.5b');
+  assert.strictEqual(lm.pickFit(MANIFEST, ENV(8, 1e12)).model.id, 'qwen-3b');
+  assert.strictEqual(lm.pickFit(MANIFEST, ENV(16, 1e12)).model.id, 'allam-7b');
+});
+
+test('المساحة الفاضية بتمنع التحميل اللي مش هيكمّل', function () {
+  const f = lm.pickFit(MANIFEST, ENV(32, 2000000000));
+  assert.ok(f.model && f.model.bytes <= 2000000000, 'اختار موديل أكبر من المساحة');
+});
+
+test('لغة الواجهة بتغلب الحجم: عربي ما بياخدش موديل إنجليزي بحت', function () {
+  const ar = lm.pickFit(MANIFEST, ENV(4, 1e12));
+  assert.strictEqual(ar.model.id, 'qwen-1.5b');
+  const en = lm.pickFit(MANIFEST, { ramGb: 4, freeBytes: 1e12, lang: 'en' });
+  assert.strictEqual(en.model.id, 'qwen-coder-1.5b');
+});
+
+test('جهاز صغير أوي: بيقول المطلوب بالظبط بدل ما يحمّل حاجة مش هتشتغل', function () {
+  const f = lm.pickFit(MANIFEST, ENV(1, 1e12));
+  assert.strictEqual(f.model, null);
+  assert.strictEqual(f.reason, 'nothing-fits');
+  assert.ok(f.need && f.need.minRamGb > 1, 'لازم يقول أقل رام مطلوب');
+});
+
+test('موديل من غير بصمة ما بيتختارش أبداً', function () {
+  const meta = { models: { bad: { id: 'bad', label: 'x', bytes: 999, url: 'https://example.test/x.gguf', sha256: '', minRamGb: 1 } } };
+  assert.strictEqual(lm.pickFit(meta, ENV(64, 1e12)).model, null);
+  assert.strictEqual(lm.filled(meta.models.bad), false);
+});
+
+test('الحالة بتقول الموديل محتاج كام رام — عشان الشاشة ما تقولش «بيدخل» وهي مش عارفة', function () {
+  const mk = function (ramGb) {
+    return lm.createLocalModel({ dir: path.join(ROOT, 'vendor', 'llm'), dataDir: tmp(), ramGb: ramGb, freeBytes: 1e12, manifest: MANIFEST });
+  };
+  const big = mk(16).status();
+  assert.ok(big.model, 'على ١٦ جيجا لازم يلاقي موديل');
+  assert.strictEqual(big.model.minRamGb, 16);
+  const chosen = mk(2);
+  chosen.setChosen({ fileName: 'x.gguf', id: 'qwen-1.5b', label: 'Q', bytes: 1117320736 });
+  const st = chosen.status();
+  assert.strictEqual(st.model.minRamGb, 4, 'الموديل المختار لازم يجيب حده من القايمة');
+  assert.ok(st.model.minRamGb > st.env.ramGb, 'الحالة لازم تبيّن إنه مش داخل');
+});
+
+test('كل موديل في القايمة له بصمة وحجم وترخيص ورابط', function () {
+  const models = MANIFEST.models || {};
+  const ids = Object.keys(models);
+  assert.ok(ids.length >= 4, 'القايمة فيها موديلات أقل من المتوقع');
+  ids.forEach(function (id) {
+    const m = models[id];
+    assert.ok(/^[0-9a-f]{64}$/.test(m.sha256), id + ': البصمة مش sha256');
+    assert.ok(m.bytes > 0, id + ': الحجم صفر');
+    assert.ok(/^https:\/\//.test(m.url), id + ': الرابط مش https');
+    assert.ok(m.license, id + ': مفيش ترخيص');
+    assert.ok(m.minRamGb > 0, id + ': مفيش حد رام');
+  });
+});
+
+/* ---------- الإعدادات واللي اتسأل ---------- */
+test('الإعدادات: العربي هو الأصل، واللي بيتكتب بيرجع زي ما هو', function () {
+  const dir = tmp();
+  const st = storeMod.createStore({ dir: dir });
+  assert.strictEqual(st.settings().lang, 'ar');
+  st.setSettings({ lang: 'en', modelDir: 'D:\\models' });
+  const again = storeMod.createStore({ dir: dir }).settings();
+  assert.strictEqual(again.lang, 'en');
+  assert.strictEqual(again.modelDir, 'D:\\models');
+  assert.ok(!fs.existsSync(path.join(dir, 'settings.json.tmp')), 'ملف مؤقت فضل مكانه');
+});
+
+test('اللي اتسأل بيتحفظ بترتيبه، والقديم بيتشال عند الحد', function () {
+  const dir = tmp();
+  const st = storeMod.createStore({ dir: dir });
+  for (let i = 0; i < storeMod.MAX_EXCHANGES + 5; i++) {
+    st.addExchange({ question: 'q' + i, answer: 'a' + i, lang: 'ar' });
+  }
+  const items = st.exchanges();
+  assert.strictEqual(items.length, storeMod.MAX_EXCHANGES);
+  assert.strictEqual(items[items.length - 1].question, 'q' + (storeMod.MAX_EXCHANGES + 4));
+  assert.strictEqual(items[0].question, 'q5');
+});
+
+test('الأساس بيتخزن مع الرد: الحساب والموديل', function () {
+  const dir = tmp();
+  const st = storeMod.createStore({ dir: dir });
+  const w = math.findExpression('١٢ × ٧');
+  const basis = basisMod.buildBasis({ working: w, lines: [{ text: '12 × 7 = 84', exact: true }], modelLabel: 'ALLaM ٧ مليار' });
+  st.addExchange({ question: '١٢ × ٧', answer: 'الناتج 84.', basis: basis });
+  const back = storeMod.createStore({ dir: dir }).exchanges()[0];
+  assert.strictEqual(back.basis.length, 2);
+  assert.strictEqual(back.basis[0].kind, 'computation');
+  assert.strictEqual(back.basis[0].data.value, '84');
+  assert.strictEqual(back.basis[0].data.lines[0].text, '12 × 7 = 84');
+  assert.strictEqual(back.basis[1].kind, 'model');
+  assert.strictEqual(back.basis[1].detail, 'ALLaM ٧ مليار');
+});
+
+test('الشاشة ما بتقفلش الباب على الأنواع الجاية: صف «مقاطع من الذاكرة» بيفضل زي ما هو', function () {
+  const dir = tmp();
+  const st = storeMod.createStore({ dir: dir });
+  st.addExchange({ question: 'q', answer: 'a', basis: [
+    { kind: 'memory', detail: '3 passages', data: [{ n: 1, src: 'x.md' }] },
+    { kind: 'something-new', detail: 'صف من مرحلة لسه ما اتبنتش' }
+  ] });
+  const back = storeMod.createStore({ dir: dir }).exchanges()[0];
+  assert.strictEqual(back.basis.length, 2);
+  assert.strictEqual(back.basis[0].kind, 'memory');
+  assert.strictEqual(back.basis[1].kind, 'something-new');
+  assert.strictEqual(back.basis[1].detail, 'صف من مرحلة لسه ما اتبنتش');
+});
+
+test('الأساس الواقف بيتشال، والصفوف الغلط ما بتكسرش الشاشة', function () {
+  assert.deepStrictEqual(basisMod.normalizeBasis(null), []);
+  assert.deepStrictEqual(basisMod.normalizeBasis([null, 5, {}, { kind: '' }]), []);
+  const ok = basisMod.normalizeBasis([{ kind: 'model', detail: 'm' }]);
+  assert.deepStrictEqual(ok, [{ kind: 'model', detail: 'm', data: null }]);
+});
+
+test('الحساب من غير موديل بيعمل صف واحد بس، ومن غير حساب ما بيعملش صف', function () {
+  const w = math.findExpression('2+2');
+  assert.strictEqual(basisMod.buildBasis({ working: w, lines: [{ text: '2 + 2 = 4', exact: true }] }).length, 1);
+  assert.strictEqual(basisMod.buildBasis({}).length, 0);
+  assert.strictEqual(basisMod.buildBasis({ modelLabel: 'm' })[0].kind, 'model');
+});
+
+/* ---------- التحديث ---------- */
+test('التحديث بيقبل ملف عين بس، مش ملف راكزا', function () {
+  assert.strictEqual(updater.REPO.repo, 'ain');
+  assert.strictEqual(updater.ASSET_RE.test('Ain-App-0.1.0.zip'), true);
+  assert.strictEqual(updater.ASSET_RE.test('Rakza-App-1.2.0.zip'), false);
+  assert.strictEqual(updater.STATUS_NAME, 'ain-update-status.json');
+});
+
+test('مقارنة الإصدارات بالأرقام مش بالحروف', function () {
+  assert.strictEqual(updater.cmpVer('1.2.0', '1.10.0'), -1);
+  assert.strictEqual(updater.cmpVer('2.0.0', '1.9.9'), 1);
+  assert.strictEqual(updater.cmpVer('1.0.0', '1.0.0'), 0);
+});
+
+test('قايمة الملفات: شجرة سليمة بتعدي، وأي بايت مختلف بيفشل', function () {
+  const dir = tmp('ain-upd-');
+  const appDir = path.join(dir, 'app');
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ version: '0.1.0' }));
+  const body = 'hello';
+  fs.writeFileSync(path.join(appDir, 'ui.js'), body);
+  const sha = crypto.createHash('sha256').update(body).digest('hex');
+  const man = { version: '0.1.0', files: { 'package.json': { size: fs.statSync(path.join(appDir, 'package.json')).size, sha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(appDir, 'package.json'))).digest('hex') }, 'ui.js': { size: body.length, sha256: sha } } };
+  fs.writeFileSync(path.join(appDir, 'ui-manifest.json'), JSON.stringify(man));
+
+  assert.strictEqual(updater.verifyTree(appDir, '0.1.0').ok, true);
+
+  fs.writeFileSync(path.join(appDir, 'ui.js'), 'hellO');
+  const bad = updater.verifyTree(appDir, '0.1.0');
+  assert.strictEqual(bad.ok, false);
+  assert.strictEqual(bad.code, 'HASH_MISMATCH');
+  assert.strictEqual(bad.file, 'ui.js');
+
+  fs.writeFileSync(path.join(appDir, 'ui.js'), body);
+  assert.strictEqual(updater.verifyTree(appDir, '9.9.9').code, 'VERSION_MISMATCH');
+  fs.unlinkSync(path.join(appDir, 'ui-manifest.json'));
+  assert.strictEqual(updater.verifyTree(appDir, '0.1.0').code, 'NO_MANIFEST');
+});
+
+test('مساعد التحديث بيرجّع app_prev وبيسمّي ملف الحالة بتاع عين', function () {
+  const ps = updater.helperScript();
+  assert.ok(ps.indexOf('ain-update-status.json') >= 0, 'اسم ملف الحالة مش بتاع عين');
+  assert.ok(ps.indexOf('app_prev') >= 0, 'مفيش رجوع للنسخة القديمة');
+  assert.ok(ps.indexOf("Get-Process -Name 'Ain'") >= 0, 'بيستنى عملية اسمها غلط');
+  assert.ok(ps.indexOf('Rakza') < 0, 'الاسم القديم فضل جوه المساعد');
+});
+
+/* ---------- الكلام على الشاشة ---------- */
+test('كل نص على الشاشة موجود بالعربي والإنجليزي', function () {
+  assert.deepStrictEqual(i18n.missingKeys(), []);
+});
+
+test('مفيش نص عربي في نسخة الإنجليزي', function () {
+  const ar = i18n.STRINGS.ar;
+  Object.keys(ar).forEach(function (k) {
+    const en = i18n.STRINGS.en[k];
+    assert.ok(!/[\u0600-\u06FF]/.test(en), 'الإنجليزي بتاع ' + k + ' فيه عربي: ' + en);
+  });
+});
+
+/* ---------- الحارس: النسخة ما تجيبش اسم راكزا معاها ---------- */
+test('شجرة النافذة مفيهاش اسم مستودع راكزا ولا ملفاته', function () {
+  const bad = [];
+  function walk(dir) {
+    fs.readdirSync(dir, { withFileTypes: true }).forEach(function (d) {
+      const f = path.join(dir, d.name);
+      if (d.isDirectory()) { if (d.name !== 'node_modules') walk(f); return; }
+      if (!/\.(js|json|html|css|ps1|yml|md)$/.test(d.name)) return;
+      /* الملف ده نفسه فيه النص اللي بندوّر عليه (الاختبار بيسمّي المستودع
+         القديم عشان يتأكد إنه مش مقبول)، فهو المستثنى الوحيد. */
+      if (path.resolve(f) === path.resolve(__filename)) return;
+      const txt = fs.readFileSync(f, 'utf8');
+      if (/rakza-tashkhees|Rakza-App-/i.test(txt)) bad.push(path.relative(ROOT, f));
+    });
+  }
+  walk(ROOT);
+  assert.deepStrictEqual(bad, [], 'الملفات دي لسه بتشاور على مستودع راكزا: ' + bad.join(', '));
+});
+
+test('ملفات الواجهة موجودة ومش فاضية، والقايمة بتشاور على main.js', function () {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.strictEqual(pkg.main, 'main.js');
+  ['main.js', 'preload.js', 'ui/index.html', 'ui/app.js', 'ui/ui.css', 'ui/theme.css', 'ui/i18n.js'].forEach(function (f) {
+    const p = path.join(ROOT, f);
+    assert.ok(fs.existsSync(p), f + ' ناقص');
+    assert.ok(fs.statSync(p).size > 0, f + ' فاضي');
+  });
+});
+
+test('الواجهة بتشتغل من غير صلاحيات نود، والجسر هو الوحيد', function () {
+  const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(/nodeIntegration:\s*false/.test(main), 'nodeIntegration مفتوح');
+  assert.ok(/contextIsolation:\s*true/.test(main), 'contextIsolation مقفول');
+  const pre = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8');
+  assert.ok(/contextBridge\.exposeInMainWorld\('ain'/.test(pre), 'الجسر مش مسمّى ain');
+  const html = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
+  assert.ok(/Content-Security-Policy/.test(html), 'مفيش CSP في الصفحة');
+});
+
+test('النافذة ما بتبعتش ولا بتمسح حاجة: مفيش أفعال في الجسر', function () {
+  const pre = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8');
+  assert.ok(pre.indexOf('delete') < 0, 'الجسر فيه فعل مسح');
+  assert.ok(pre.indexOf('send(') < 0 || pre.indexOf('ipcRenderer.send(') < 0, 'الجسر بيبعت أحداث للعملية الرئيسية');
+  const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(main.indexOf("runAin(['status']") >= 0, 'المحرّك بيتنادى بأمر قراءة بس');
+  assert.ok(!/runAin\(\['do'/.test(main), 'الشاشة دي بتنده أمر فعل من عيلة do');
+});
+
+/* ---------- المشغّل ---------- */
+function run() {
+  let pass = 0, fail = 0;
+  CASES.forEach(function (c) {
+    try { c.fn(); console.log('ok    ' + c.name); pass++; }
+    catch (e) { console.log('FAIL  ' + c.name + '\n      ' + (e && e.message || e)); fail++; }
+  });
+  console.log('\n' + pass + ' passed, ' + fail + ' failed');
+  return fail ? 1 : 0;
+}
+
+if (require.main === module) process.exit(run());
+module.exports = { run: run, CASES: CASES };
