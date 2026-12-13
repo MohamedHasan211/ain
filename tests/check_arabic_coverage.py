@@ -34,6 +34,20 @@ because the suite already has the repo root on sys.path, so the import succeeds
 there either way. That failure is caught only by running this file as a script,
 which is how it is meant to run, and that is what the self-check is for.
 
+How an allowlist entry is decided, so the next person follows this instead of
+inventing their own rule. Find the line that uses the string and read what
+happens to it: if it reaches the screen - say(), print(), an exception that
+prints, argparse help - it is a message and it needs a rule or a paired English,
+never an entry here. If it never reaches the screen (a word compared against what
+the user typed, a stopword set, a regex, a folder name that exists on disk, a
+script written out to a file, a prompt sent to a model, a phrase the code
+compares against), it is data and gets an entry with one line saying which of
+those it is. When you cannot tell, run the command that uses it and look at the
+output; do not guess in either direction. Prefer one scope entry naming a table
+or a function over many exact entries, because the scope entry pins a count and
+an exact entry only pins one line. Never add an entry because a rule is hard to
+write: that is the one reason that is always wrong.
+
 Usage:
     python tests/check_arabic_coverage.py            # gate: exit 1 on a gap
     python tests/check_arabic_coverage.py --report   # counts, and the gaps, exit 0
