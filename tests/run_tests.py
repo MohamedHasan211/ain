@@ -4369,6 +4369,55 @@ def test_a_broken_queue_item_does_not_stop_the_crawl():
 
 
 
+
+@test
+def test_the_installer_prints_no_arabic_in_english_mode():
+    """F08: الإنستولر في الوضع الإنجليزي ما يطبعش عربي من غير Say-Pair أو شرط اللغة."""
+    import re as _re
+    path = os.path.join(ROOT, "install.ps1")
+    with open(path, encoding="utf-8-sig") as fh:
+        lines = fh.read().split("\n")
+    arabic = _re.compile("[\u0600-\u06ff]")
+    bad = []
+    for n, line in enumerate(lines, 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if not arabic.search(line):
+            continue
+        if "Say-Pair" in line or "AIN_UI_LANG" in line or "AIN_LANG" in line:
+            continue
+        window = "\n".join(lines[max(0, n - 4):n])
+        if "if ($AIN_UI_LANG -eq 'ar')" in window:
+            continue
+        bad.append((n, s[:80]))
+    check(not bad,
+          "install.ps1 prints Arabic in English mode on lines: %r" % (bad,))
+
+
+@test
+def test_the_installer_registers_nothing_without_being_asked():
+    """F30: مفيش مهمة مجدولة ولا Run key من غير ما هو يقول (لازم -Register)."""
+    path = os.path.join(ROOT, "install.ps1")
+    with open(path, encoding="utf-8-sig") as fh:
+        text = fh.read()
+    check("[switch]$Register" in text,
+          "the installer has no way to ask for the automatic round and the live log")
+    guard = text.find("if ($Register)")
+    check(guard != -1, "nothing in the installer asks before registering")
+    for call in ('cmd /c "ain auto setup"', 'cmd /c "ain live install"'):
+        at = text.find(call)
+        check(at != -1, "the installer no longer mentions %s" % call)
+        check(at > guard,
+              "%s still runs without being asked for" % call)
+    tail = text[guard:]
+    for words in ("ain auto setup", "ain live install",
+                  "nothing is learned or watched", "nothing is recorded while you work"):
+        check(words in tail,
+              "the installer does not tell him about %r when it registers nothing" % (words,))
+
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
