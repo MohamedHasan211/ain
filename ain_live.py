@@ -802,8 +802,9 @@ def cmd_live_status(args):
         say("  النهاردة: مفيش أي سطر")
     size = os.path.getsize(log_path()) if os.path.isfile(log_path()) else 0
     say("  حجم لوج النهاردة: %s" % human(size))
-    say("  البص على النافذة كل %d ثانية، النص كل %d ثانية، الصوت %s."
-        % (st["window_secs"], st["uia_secs"], "شغال" if st["audio"] else "مقفول"))
+    # MED-5: السطر ده كان بيوصف الإعدادات كأنها شغالة، جنب "شغال دلوقت: لأ".
+    say("  الإعدادات لما يشتغل: النافذة كل %d ثانية، نصها كل %d ثانية، الصوت %s."
+        % (st["window_secs"], st["uia_secs"], "مفتوح" if st["audio"] else "مقفول"))
     say("  أوامر: ain live stop / ain live day / ain live cost")
     say(NOTE_LIVE)
     return 0
