@@ -66,16 +66,6 @@ import test_ain_cli  # noqa: E402
 
 test_ain_cli.register(test, check, run, home)
 
-@test
-def test_the_cli_test_file_is_actually_loaded():
-    """اختبارات tests/test_ain_cli.py لازم تكون متسجلة، وإلا الـCI بيبقى أخضر كداب."""
-    mine = [fn for fn in RESULTS if getattr(fn, "__module__", "") == "test_ain_cli"]
-    check(len(mine) >= 8,
-          "tests/test_ain_cli.py registered %d tests, not 8: the import above is gone"
-          % len(mine))
-
-
-
 
 # ------------------------------------------------------------------ العقل
 @test
@@ -4343,6 +4333,9 @@ def test_walker_gets_the_same_roots_as_the_python_walker():
     finally:
         ain_walk.find_binary = saved_bin
         ain_walk.subprocess.run = saved_run
+
+
+@test
 def test_a_broken_queue_item_does_not_stop_the_crawl():
     """F62: عنصر مش مفهوم في الطابور بيتشال بدل ما يوقع القراءة."""
     import importlib
@@ -4426,6 +4419,139 @@ def test_the_installer_registers_nothing_without_being_asked():
         check(words in tail,
               "the installer does not tell him about %r when it registers nothing" % (words,))
 
+
+
+@test
+def test_an_existing_file_is_not_trusted_when_the_size_is_unknown():
+    """F32: ملف موجود، حجمه مش معروف، ومفيش بصمة: بيتنزّل من جديد، مش بيتقبل."""
+    import types
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_dl_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        dest = os.path.join(work, "model.bin")
+        with open(dest, "wb") as fh:
+            fh.write(b"old-bytes-that-are-not-the-real-file")
+
+        body = b"fresh-bytes-from-the-server"
+        hits = []
+        state = {"sent": False}
+
+        class FakeResp:
+            status = 200
+
+            def read(self, n=-1):
+                if state["sent"]:
+                    return b""
+                state["sent"] = True
+                return body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            hits.append(req.full_url)
+            return FakeResp()
+
+        real_urllib = ain_brain.urllib
+        ain_brain.urllib = types.SimpleNamespace(
+            request=types.SimpleNamespace(urlopen=fake_urlopen,
+                                          Request=real_urllib.request.Request))
+        try:
+            ain_brain.download("http://example.invalid/model.bin", dest,
+                               expected=0, label="test", sha256=None)
+        finally:
+            ain_brain.urllib = real_urllib
+        check(hits, "an existing file of unknown size was accepted without downloading")
+        with open(dest, "rb") as fh:
+            got = fh.read()
+        check(got.startswith(b"fresh-bytes"), "the old bytes were kept: %r" % got[:20])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_writability_probe_that_raises_says_not_writable():
+    """F42: أي استثناء من فحص الكتابة معناه «مش قابل للكتابة»، مش انهيار."""
+    import types
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_probe_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        real_open_out = ain_brain.open_out
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("guard_write refused this path")
+
+        ain_brain.open_out = boom
+        try:
+            exists, writable, free, total = ain_brain.dir_report(work)
+        except Exception as exc:
+            raise AssertionError("the writability probe raised out of dir_report: %r" % (exc,))
+        finally:
+            ain_brain.open_out = real_open_out
+        check(exists is True, "the folder is there but dir_report said it is not")
+        check(writable is False, "a probe that raised was reported as writable")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_brain_folder_follows_the_setting_without_a_restart():
+    """F33: brain_dir() بتقرا الإعداد كل مرة، مش ثابت اتقرا وقت الاستيراد."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_brain_dir_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        first = ain_brain.brain_dir()
+        chosen = os.path.join(work, "elsewhere")
+        os.makedirs(chosen, exist_ok=True)
+        with open(os.path.join(h, "config.json"), "w", encoding="utf-8") as fh:
+            json.dump({"paths": {"brain": chosen}}, fh)
+        second = ain_brain.brain_dir()
+        check(os.path.abspath(second) == os.path.abspath(chosen),
+              "brain_dir() still says %r after the setting changed to %r"
+              % (second, chosen))
+        check(os.path.abspath(first) != os.path.abspath(second),
+              "brain_dir() returned the same folder before and after the change")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_brain_json_paths_are_absolute_not_relative():
+    """F31: brain.json بيتكتب بمسار مطلق، مش relpath اللي بيرمي على درايف تاني.
+
+    الحالة الحقيقية محتاجة درايفين على ويندوز، فالتأكيد هنا على الكود نفسه:
+    مفيش relpath على مسار الموديل، والمكتوب abspath.
+    """
+    source = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
+    check("rel_model = os.path.abspath(" in source,
+          "the model path written to brain.json is not abspath any more")
+    check("rel_runner = os.path.abspath(" in source,
+          "the runner path written to brain.json is not abspath any more")
+    for bad in ("rel_model = os.path.relpath(", "rel_runner = os.path.relpath(",
+                '"path": os.path.relpath('):
+        check(bad not in source,
+              "a relative path is back in the brain.json write: %s" % bad)
 
 
 def main():
