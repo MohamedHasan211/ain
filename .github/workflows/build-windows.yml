@@ -39,15 +39,32 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Engine tests (Python)
-        shell: pwsh
-        run: |
-          python ain.py --version
-          python tests/run_tests.py
-
+      # اختبارات النافذة الأول: لما تشتغل جوه خطوة بايثون، فشلها بيبان كفشل
+      # «Engine tests» ومخرجاته بتضيع. كخطوة لوحدها، اسم الاختبار اللي فشل
+      # ومخرجاته بيبانوا في اللوج زي ما هما.
       - name: App shell tests (node)
         shell: pwsh
         run: node app/test/run.js
+
+      - name: Engine tests (Python)
+        shell: pwsh
+        env:
+          AIN_SKIP_NODE_TESTS: '1'
+        run: |
+          python ain.py --version
+          # المخرج في ملف، وأسماء الاختبارات اللي فشلت بتتطبع لوحدها: «exit 1»
+          # لوحدها مش بتقول أي اختبار، والكونسول مش بيقدر يعرض العربي.
+          $ErrorActionPreference = 'Continue'
+          python tests/run_tests.py *> suite.log
+          $code = $LASTEXITCODE
+          Get-Content suite.log -Encoding UTF8 | Select-Object -Last 60
+          $bad = Get-Content suite.log -Encoding UTF8 | Where-Object { $_ -match '^(FAIL|ERROR) ' }
+          if ($bad) {
+            Write-Host ''
+            Write-Host '#### failing tests' -ForegroundColor Yellow
+            $bad | Select-Object -First 20 | ForEach-Object { Write-Host $_ }
+          }
+          if ($code -ne 0) { throw "the engine suite failed with exit $code - the failing tests are listed above and in suite.log" }
 
       - name: Download Electron
         shell: pwsh
