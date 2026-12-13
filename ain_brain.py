@@ -285,12 +285,21 @@ def download(url, dest, expected=0, label="", sha256=None):
 def install_runner(archive_path, runner_dir, extra_archives=()):
     """بيفك المشغّل في فولدر جانبي، وبيبدّل بس لما يلاقي llama-cli جواه.
 
-    بيرجع (مسار المشغّل أو None، رسالة). لو الفك فشل أو مفيش مشغّل، الفولدر
-    القديم بيفضل زي ما هو: التثبيت الشغال مايتلمسش.
+    بيرجع (مسار المشغّل أو None، الرسالة، ملاحظة). لو الفك فشل أو مفيش مشغّل،
+    الفولدر القديم بيفضل زي ما هو: التثبيت الشغال مايتلمسش. ولو لقى نسخة
+    متشالة جانبًا ومفيش مشغّل، بيرجّعها الأول.
     """
     staging = runner_dir + ".new"
+    backup = runner_dir + ".old"
     if os.path.isdir(staging):
         shutil.rmtree(staging, ignore_errors=True)
+    # لو تشغيلة قديمة وقعت بعد ما شالت المشغّل جانبًا، النسخة دي هي الوحيدة
+    # اللي موجودة: بترجع مكانها بدل ما تتمسح.
+    recovered = False
+    if not os.path.isdir(runner_dir) and os.path.isdir(backup):
+        os.replace(backup, runner_dir)
+        recovered = True
+    stage = "فك الضغط"
     try:
         extract_archive(archive_path, staging)
         for extra in extra_archives:
@@ -305,11 +314,12 @@ def install_runner(archive_path, runner_dir, extra_archives=()):
                 break
         if not found:
             shutil.rmtree(staging, ignore_errors=True)
-            return None, "مفيش llama-cli جوه الأرشيف، والمشغّل القديم فضل مكانه زي ما هو."
+            prefix = "رجّعت مشغّل قديم كان متشال جانبًا. " if recovered else ""
+            return None, prefix + "مفيش llama-cli جوه الأرشيف، والمشغّل القديم فضل مكانه زي ما هو.", ""
         rel = os.path.relpath(found, staging)
         # بنشيل القديم جانبًا الأول، وبعدين بنبدّل. لو التبديل نفسه فشل، القديم
         # بيرجع مكانه: مفيش لحظة يبقى فيها الجهاز من غير مشغّل شغال.
-        backup = runner_dir + ".old"
+        stage = "التبديل"
         if os.path.isdir(backup):
             shutil.rmtree(backup, ignore_errors=True)
         had_old = os.path.isdir(runner_dir)
@@ -322,10 +332,12 @@ def install_runner(archive_path, runner_dir, extra_archives=()):
                 os.replace(backup, runner_dir)
             raise
         shutil.rmtree(backup, ignore_errors=True)
-        return os.path.join(runner_dir, rel), ""
+        note = "رجّعت مشغّل قديم كان متشال جانبًا (%s)." % os.path.basename(runner_dir) if recovered else ""
+        return os.path.join(runner_dir, rel), "", note
     except Exception as exc:
         shutil.rmtree(staging, ignore_errors=True)
-        return None, "فشل فك الضغط: %s — والمشغّل القديم فضل مكانه زي ما هو." % exc
+        prefix = "رجّعت مشغّل قديم كان متشال جانبًا. " if recovered else ""
+        return None, prefix + "فشل %s: %s — والمشغّل القديم فضل مكانه زي ما هو." % (stage, exc), ""
 
 
 def extract_archive(path, dest):
@@ -388,6 +400,38 @@ def driver_cuda_version():
     return None
 
 
+# أقل قدرة حسابية (compute capability) كل إصدار CUDA كبير محتاجها.
+# CUDA 13 ساب Maxwell وPascal وVolta، فبتبدأ من 7.5.
+CUDA_MIN_COMPUTE = {13: (7, 5), 12: (5, 0), 11: (5, 0)}
+
+
+def compute_capability():
+    """(major، minor) لقدرة الكارت الحسابية من nvidia-smi، أو None لو مش مقروءة.
+
+    مش كل إصدارات الـdriver بتطبع الحقل ده؛ لو مش موجود بنقول إننا مقدرناش
+    نقراه بدل ما نخمّن.
+    """
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+                             capture_output=True, timeout=15)
+        lines = (out.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+        if lines:
+            match = re.match(r"(\d+)\.(\d+)", lines[0].strip())
+            if match:
+                return (int(match.group(1)), int(match.group(2)))
+    except Exception:
+        pass
+    return None
+
+
+def cuda_build_runs_on(major, cap):
+    """هل حزمة CUDA بالإصدار الكبير ده تشتغل على كارت بقدرة حسابية cap؟"""
+    need = CUDA_MIN_COMPUTE.get(int(major))
+    if need is None or cap is None:
+        return None
+    return tuple(cap) >= tuple(need)
+
+
 def split_assets(assets):
     """يفصل حزم التنفيذ عن حزم الـruntime (cudart).
 
@@ -402,7 +446,7 @@ def split_assets(assets):
     return main, runtime
 
 
-def pick_asset(assets, want_gpu=False, driver_cuda=None):
+def pick_asset(assets, want_gpu=False, driver_cuda=None, compute_cap=None):
     """يختار حزمة التنفيذ، ومعاها حزمة الـruntime لو محتاجة.
 
     بيرجع dict: {"asset": حزمة التنفيذ أو None، "runtime": حزمة cudart أو None،
@@ -429,6 +473,7 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None):
     if want_gpu and pattern:
         best = None
         too_new = []
+        too_weak = []
         for asset in main:
             match = re.search(pattern, asset["name"])
             if not match or match.group(3) != arch:
@@ -436,6 +481,11 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None):
             version = (int(match.group(1)), int(match.group(2)))
             if driver_cuda and version > driver_cuda:
                 too_new.append(version)
+                continue
+            runs = cuda_build_runs_on(version[0], compute_cap)
+            if runs is False:
+                # الكارت أقدم من إصدار CUDA ده: الحزمة مش هتشتغل عليه.
+                too_weak.append(version)
                 continue
             if best is None or version > best[0]:
                 best = (version, asset)
@@ -453,6 +503,12 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None):
         if driver_cuda is None:
             why = "مقدرتش أقرا إصدار CUDA بتاع الـdriver من nvidia-smi"
             why_en = "could not read the driver's CUDA version from nvidia-smi"
+        elif too_weak:
+            need = CUDA_MIN_COMPUTE.get(min(too_weak)[0], ("?", "?"))
+            why = ("قدرة الكارت الحسابية %d.%d، وأقل حزمة CUDA منشورة محتاجة %d.%d"
+                   % (compute_cap[0], compute_cap[1], need[0], need[1]))
+            why_en = ("the card is compute capability %d.%d and the oldest published CUDA build needs %d.%d"
+                      % (compute_cap[0], compute_cap[1], need[0], need[1]))
         elif too_new:
             why = ("الـdriver بيشيل CUDA %d.%d، وأقل حزمة CUDA منشورة محتاجة %d.%d"
                    % (driver_cuda[0], driver_cuda[1], min(too_new)[0], min(too_new)[1]))
@@ -469,7 +525,7 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None):
     return {"asset": None, "runtime": None, "why": why, "why_en": why_en}
 
 
-def plan_runner(assets, gpu_name=None, driver_cuda=None):
+def plan_runner(assets, gpu_name=None, driver_cuda=None, compute_cap=None):
     """قرار المشغّل كله في مكان واحد: الحزمة، الـruntime، وهل نعتمد على الكارت.
 
     القاعدة: مفيش offload إلا لو الحزمة نفسها CUDA، وإصدار الـdriver مقروء
@@ -480,7 +536,8 @@ def plan_runner(assets, gpu_name=None, driver_cuda=None):
     """
     # من غير إصدار driver مقروء مفيش توافق نعرف نتأكد منه: CPU.
     want_gpu = bool(gpu_name) and driver_cuda is not None
-    picked = pick_asset(assets, want_gpu=want_gpu, driver_cuda=driver_cuda)
+    picked = pick_asset(assets, want_gpu=want_gpu, driver_cuda=driver_cuda,
+                        compute_cap=compute_cap)
     asset = picked.get("asset")
     offload = bool(asset) and bool(gpu_name) and "cuda" in (asset.get("name") or "").lower()
     if not gpu_name:
@@ -495,6 +552,13 @@ def plan_runner(assets, gpu_name=None, driver_cuda=None):
             version, gpu_name, driver_cuda[0], driver_cuda[1])
         reason_en = "CUDA%s on the %s card (the driver supports CUDA %d.%d)" % (
             version, gpu_name, driver_cuda[0], driver_cuda[1])
+        if compute_cap:
+            reason_ar += "، وقدرته الحسابية %d.%d" % compute_cap
+            reason_en += ", compute capability %d.%d" % compute_cap
+        else:
+            # مقدرناش نقرا القدرة الحسابية: بنقول ده، مش بنسيب حد يفهم إننا اتأكدنا منها.
+            reason_ar += ". قدرتة الكارت الحسابية مش مقروءة من nvidia-smi، فالتأكيد على إصدار الـdriver بس"
+            reason_en += ". The card's compute capability could not be read from nvidia-smi, so this rests on the driver version alone"
     elif gpu_name and driver_cuda is None:
         reason_ar = ("CPU: مقدرتش أقرا إصدار CUDA بتاع الـdriver من nvidia-smi، "
                      "فمش هعتمد على الكارت والرد هيبقى على المعالج")
@@ -507,6 +571,30 @@ def plan_runner(assets, gpu_name=None, driver_cuda=None):
         reason_en += ", so answers run on the CPU, not on the card"
     return {"asset": asset, "runtime": picked.get("runtime"), "offload": offload,
             "reason_ar": reason_ar, "reason_en": reason_en}
+
+
+def effective_gpu(record):
+    """هل نعتمد على الكارت فعلًا؟ من السجل نفسه، ومتأكدين من اسم المشغّل.
+
+    سجلات النسخة اللي فاتت كانت بتكتب offload=true مع حزمة معالج، فالأعلام
+    كانت بتطلب طبقات على الكارت من مشغّل معالج. بنصلّحها وقت القراءة، وبنقول
+    إن السجل مش متسق — من غير ما نعدّل ملف المستخدم في السكوت.
+
+    بيرجع (offload: bool، ملاحظة عربي، ملاحظة إنجليزي). الملاحظة فاضية لو
+    السجل متسق.
+    """
+    record = record or {}
+    gpu = record.get("gpu") or {}
+    runner = record.get("runner") or {}
+    asset = str(runner.get("asset") or "")
+    recorded = bool(gpu.get("offload"))
+    if recorded and asset and "cuda" not in asset.lower():
+        return False, (
+            "السجل بيقول إن الرد على الكارت، والمشغّل المتسطّب حزمة معالج (%s). "
+            "مشيت على إن الرد على المعالج، وملفك زي ما هو." % asset), (
+            "The record says answers run on the card, but the installed build is a CPU package (%s). "
+            "I am treating answers as running on the CPU, and your file is unchanged." % asset)
+    return recorded, "", ""
 
 
 def launch_flags(offload, max_tokens, ctx, threads):
@@ -736,7 +824,9 @@ def cmd_setup(args):
              "(GitHub's limit resets on its own); if it repeats, check the connection.")
         return 2
     driver_cuda = driver_cuda_version()
-    plan = plan_runner(release.get("assets", []), gpu_name=gpu_name, driver_cuda=driver_cuda)
+    compute_cap = compute_capability() if gpu_name else None
+    plan = plan_runner(release.get("assets", []), gpu_name=gpu_name, driver_cuda=driver_cuda,
+                       compute_cap=compute_cap)
     asset = plan.get("asset")
     runtime_asset = plan.get("runtime")
     use_gpu = bool(plan.get("offload"))
@@ -922,8 +1012,10 @@ def cmd_setup(args):
                  "  The runtime package download failed: %s" % exc)
             return 2
     say("  بفك الضغط جوه %s" % runner_dir)
-    binary, problem = install_runner(path, runner_dir,
-                                     extra_archives=[runtime_path] if runtime_path else [])
+    binary, problem, note = install_runner(path, runner_dir,
+                                           extra_archives=[runtime_path] if runtime_path else [])
+    if note:
+        say2("  %s" % note, "  %s" % note)
     if not binary:
         say2("  %s" % problem, "  %s" % problem)
         return 2
@@ -976,6 +1068,7 @@ def cmd_setup(args):
         "version": 1,
         "gpu": {"name": gpu_name, "vram_mb": vram_mb, "offload": use_gpu,
                 "driver_cuda": ("%d.%d" % driver_cuda) if driver_cuda else "",
+                "compute_cap": ("%d.%d" % compute_cap) if compute_cap else "",
                 "reason": plan["reason_ar"], "reason_en": plan["reason_en"]},
         "installed_at": time.time(),
         "installed_at_text": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1045,10 +1138,13 @@ def cmd_status(args):
     say("  حجم الموديل على القرص: %s" % human(model.get("size", 0)))
     say("  المشغّل: llama.cpp %s (%s)" % (runner.get("tag", "؟"), runner.get("asset", "؟")))
     gpu = data.get("gpu") or {}
+    offload, note_ar, note_en = effective_gpu(data)
     say2("  المشغّل اللي اتختار: %s" % (gpu.get("reason") or "مش مسجّل"),
          "  the build that was chosen: %s" % (gpu.get("reason_en") or gpu.get("reason") or "not recorded"))
-    say2("  الرد على: %s" % ("الكارت" if gpu.get("offload") else "المعالج (مش الكارت)"),
-         "  answers run on: %s" % ("the graphics card" if gpu.get("offload") else "the CPU, not the card"))
+    say2("  الرد على: %s" % ("الكارت" if offload else "المعالج (مش الكارت)"),
+         "  answers run on: %s" % ("the graphics card" if offload else "the CPU, not the card"))
+    if note_ar:
+        say2("  ملاحظة: %s" % note_ar, "  note: %s" % note_en)
     say("  المسار: %s" % os.path.dirname(data["model_path"]))
     exists, writable, free, total = dir_report(brain_dir())
     if exists:
@@ -1092,12 +1188,13 @@ def run_model(binary, model_path, question, passages, max_tokens=160, ctx=1536):
                              for i, p in enumerate(passages))
         user = "السؤال: %s\n\nالمقاطع:\n%s\n\nالإجابة:" % (question, ctx_text)
     threads = str(max(1, min(cpu_count(), 8)))
-    gpu = (read_json(brain_json_path()) or {}).get("gpu") or {}
+    record = read_json(brain_json_path()) or {}
+    offload, _note_ar, _note_en = effective_gpu(record)
     cmd = [binary, "-m", model_path]
     if passages is not None:
         cmd += ["-sys", SYS_PROMPT]
     cmd += ["-p", user]
-    cmd += launch_flags(bool(gpu.get("offload")), max_tokens, ctx, threads)
+    cmd += launch_flags(offload, max_tokens, ctx, threads)
     started = time.time()
     try:
         proc = subprocess.run(cmd, capture_output=True, env=env, timeout=600,
