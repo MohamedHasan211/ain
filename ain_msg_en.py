@@ -584,6 +584,108 @@ RULES = [
     (r"^تشوف كود واحدة: ain skills show <الاسم> \| تمسحها: ain skills remove <الاسم>$",
      "see one's code: ain skills show <name> | remove it: ain skills remove <name>"),
     # --- ain source / learn / auto / goal / live (status surfaces)
+    # --- ain brain
+    (r"^\ \ (.+):\ الملف\ الموجود\ مش\ سليم\ \((.+)\)،\ هينزل\ من\ جديد\.$",
+     r"\1: the file there is not intact (\2), downloading it again."),
+    (r"^\ \ (.+):\ الجزء\ اللي\ نزل\ قبل\ كده\ مش\ سليم،\ هينزل\ من\ الأول\.$",
+     r"\1: the part downloaded before is not intact, starting again from the beginning."),
+    (r"^\ \ (.+):\ فيه\ جزء\ نازل\ \((.+)\)،\ هكمّل\ من\ عنده\.$",
+     r"\1: there is a part downloaded (\2), I will continue from there."),
+    (r"^\ \ اتقطع\ التحميل\.\ الجزء\ محفوظ\ في:\ (.+)$",
+     r"the download was cut off. The part is saved in: \1"),
+    (r"^\ \ نفس\ الأمر\ هيكمّل\ من\ عنده،\ مش\ من\ الأول\.$",
+     r"the same command will continue from there, not from the start."),
+    (r"^حفظت\ المسار\ في\ الإعدادات\ بس\ مش\ رجع\ زي\ ما\ هو\ \((.+)\)\.\ مش\ هكمل\.$",
+     r"saved the path in the settings but it did not come back as it was (\1). I will not go on."),
+    (r"^هحط\ الملفات\ في:\ (.+)\ \ \(اتحفظ\ في\ الإعدادات،\ فمش\ محتاج\ تقولها\ تاني\)$",
+     r"I will put the files in: \1  (saved in the settings, so you do not have to say it again)"),
+    (r"^\ \ الفاضي\ على\ الدرايف:\ (.+)\ من\ (.+)\.$",
+     r"free on the drive: \1 of \2."),
+    (r"^\ \ (.+)\ \ \((.+)\)\ \ الترخيص:\ (.+)$",
+     r"\1  (\2)  license: \3"),
+    (r"^\ \ بصمة\ الأرشيف\ منشورة\ \((.+)\.\.\.\)،\ وهتتأكد\ بعد\ التنزيل\.$",
+     r"the archive's fingerprint is published (\1...), and it will be confirmed after the download."),
+    (r"^\ \ فشل\ التحميل:\ (.+)$",
+     r"the download failed: \1"),
+    (r"^\ \ نفس\ الأمر\ هيكمّل\ من\ الجزء\ اللي\ نزل\.$",
+     r"the same command will continue from the part that came down."),
+    (r"^\ \ بصمة\ الملف\ منشورة\ \((.+)\.\.\.\)،\ وهتتأكد\ بعد\ التنزيل\.$",
+     r"the file's fingerprint is published (\1...), and it will be confirmed after the download."),
+    (r"^\ \ فشل\ التحميل:\ (.+)$",
+     r"the download failed: \1"),
+    (r"^\ \ نفس\ الأمر\ هيكمّل\ من\ الجزء\ اللي\ نزل\.$",
+     r"the same command will continue from the part that came down."),
+    (r"^\ \ المشغّل\ رد\ بخطأ:\ (.+)$",
+     r"the runner answered with an error: \1"),
+    (r"^\ \ العقل\ مش\ جاهز\.\ الذاكرة\ والبحث\ شغالين\ زي\ ما\ هم\.$",
+     r"the brain is not ready. Memory and search work as they are."),
+    (r"^\ \ الموديل\ العام\ فضل\ مكانه\ \((.+)\):\ بيجاوب\ على\ الأسئلة،\ وموديل\ الكود\ بيكتب\.$",
+     r"the general model stayed where it was (\1): it answers questions, and the code model writes."),
+    (r"^\ \ الموديل\ القديم\ مسجّل\ بره\ فولدر\ العقل\ \((.+)\)،\ فمش\ هلمسه\.$",
+     r"the old model is registered outside the brain folder (\1), so I will not touch it."),
+    (r"^\ \ شلت\ الموديل\ القديم\ بعد\ ما\ الجديد\ اتأكد\ إنه\ شغال:\ (.+)$",
+     r"removed the old model after the new one was confirmed working: \1"),
+    (r"^\ \ الموديل\ القديم\ لسه\ موجود\ \(مقدرتش\ أشيله\):\ (.+)$",
+     r"the old model is still there (I could not remove it): \1"),
+    (r"^\ \ الموديل:\ (.+)\ \((.+)\ براميترز،\ Q4_K_M\)$",
+     r"the model: \1 (\2 parameters, Q4_K_M)"),
+    (r"^\ \ اتسطب:\ (.+)\ \((.+)\)$",
+     r"installed: \1 (\2)"),
+    (r"^\ \ التقدير:\ الموديل\ بيحتاج\ حوالي\ (.+)\ وقت\ الشغل\.$",
+     r"the estimate: the model needs about \1 while it works."),
+    (r"^\ \ الفاضي\ دلوقت\ أقل\ من\ كده\.\ اقفل\ شوية\ برامج،\ أو\ سيبها\ على\ مهلها\.$",
+     r"the free memory now is less than that. Close a few programs, or leave it to take its time."),
+    (r"^\ \ الفاضي\ كفاية\ ليه\.$",
+     r"there is enough free memory for it."),
+    (r"^\ \ مقدرتش\ أقرا\ رام\ الجهاز\ على\ النظام\ ده\.$",
+     r"could not read the machine's RAM on this system."),
+    (r"^\ \ اللي\ العقل\ واخد\ على\ القرص:\ (.+)\ في\ (.+)$",
+     r"what the brain takes on disk: \1 in \2"),
+    (r"^\ \ بنسخ\ (.+)\ من\ (.+)\ إلى\ (.+)$",
+     r"copying \1 from \2 to \3"),
+    (r"^\ \ اتأكدت\ من\ كل\ ملف\ \(حجم،\ وبصمة\ للملفات\ الصغيرة\)\.$",
+     r"checked every file (size, and a fingerprint for the small ones)."),
+    (r"^\ \ (.+)\ (.+)\ \ \(الافتراضي\)$",
+     r"\1 \2  (the default)"),
+    (r"^مفتاح\ مش\ معروف:\ (.+)\ \(المتاح:\ (.+)\)$",
+     r"unknown key: \1 (available: \2)"),
+    (r"^اكتب\ المسار:\ ain\ config\ set\ (.+)\ D:\\ain\-data$",
+     r"type the path: ain config set \1 D:\ain-data"),
+    (r"^مش\ هحط\ البيانات\ في\ مكان\ مش\ موجود،\ ومش\ هرجع\ للافتراضي\ في\ السر\.$",
+     r"I will not put the data somewhere that is not there, and I will not go back to the default silently."),
+    (r"^الفولدر\ مش\ قابل\ للكتابة:\ (.+)$",
+     r"the folder is not writable: \1"),
+    (r"^هو\ هو\ المكان\ الحالي:\ (.+)$",
+     r"that is the current place: \1"),
+    (r"^القديم\ زي\ ما\ هو\.\ مفيش\ حاجة\ اتغيرت\ في\ الإعدادات\.$",
+     r"the old one is as it was. Nothing changed in the settings."),
+    (r"^كتبت\ الإعدادات\ بس\ مش\ رجعت\ زي\ ما\ هي\ \((.+)\)\.\ راجع\ (.+)$",
+     r"wrote the settings but they did not come back as they were (\1). Check \2"),
+    (r"^\ \ الإعدادات\ اتقرت\ تاني:\ (.+)\ =\ (.+)$",
+     r"the settings were read again: \1 = \2"),
+    (r"^استخدم:\ ain\ config\ list\ \ أو\ \ ain\ config\ set\ <brain\|memory>\ <path>$",
+     r"use: ain config list  or  ain config set <brain|memory> <path>"),
+    (r"^موديلات\ عين\.\ كلها\ Apache\-2\.0،\ وكلها\ بتشتغل\ في\ نفس\ الفولدر\.$",
+     r"ain models. All Apache-2.0, and all work in the same folder."),
+    (r"^جهازك:\ رام\ (.+)\ \(فاضي\ (.+)\)،\ ([\d.]+)\ معالج(.+)\.$",
+     r"your machine: RAM \1 (free \2), \3 processors\4."),
+    (r"^\ \ \ \ \ \ \ التنزيل:\ (.+)$",
+     r"download: \1"),
+    (r"^\ \ \ \ \ \ \ يحتاج\ رام:\ حوالي\ (.+)،\ أو\ (.+)\ على\ الكارت\.$",
+     r"needs RAM: about \1, or \2 on the card."),
+    (r"^\ \ \ \ \ \ \ على\ الجهاز\ ده:\ مش\ هيلاقي\ رام\ كفاية\.$",
+     r"on this machine: it will not find enough RAM."),
+    (r"^\ \ \ \ \ \ \ على\ الجهاز\ ده:\ الفاضي\ دلوقت\ أقل\ من\ كده\.$",
+     r"on this machine: the free memory now is less than that."),
+    (r"^تركيب:\ ain\ brain\ setup\ \-\-model\ 7b$",
+     r"install: ain brain setup --model 7b"),
+    (r"^الموديل\ القديم\ بيتشال\ بعد\ ما\ الجديد\ يتأكد\ إنه\ شغال،\ مش\ قبله\.$",
+     r"the old model is removed after the new one is confirmed working, not before."),
+    # --- ain brain: سطر الموديل مع الترخيص
+    (r"^  (.+)  \((.+)\)  الترخيص: (.+)$",
+     r"  \1  (\2)  license: \3"),
+    # --- ain brain: قايمة الموديلات. اللي جوه الأقواس كلام مكتوب عن الموديل
+    # نفسه (بيانات)، فبيتطبع زي ما هو وما بيتحسبش ترجمة ناقصة.
     (r"^عين: المصادر$", "ain: sources"),
     (r"^  ([a-z]+) \(.+\):$", r"  \1:"),
     # --- ain dup
@@ -905,6 +1007,9 @@ PHRASES = [
     ("احمي اللابتوب: المساحة والحرارة والبطارية", "protect the laptop: space, heat and battery"),
     ("من أقل من دقيقة", "less than a minute"),
     ("أقل من 0.1 ثانية", "under 0.1 s"), ("أقل من دقيقة", "less than a minute"),
+    ("حجمه مش معروف", "its size is not known"),
+    ("مش معروف دلوقت", "not known right now"),
+    ("النسخة مش مطابقة بالبصمة", "the copy does not match by fingerprint"),
     ("مجموعة واحدة", "1 group"), ("مجموعتين", "2 groups"),
     ("مجموعات", "groups"), ("مجموعة", "group"),
     ("اتضافوا", "added"), ("اتضاف", "added"),
@@ -988,6 +1093,17 @@ def _arabic_inside_a_name(line):
         if ARABIC.search(m.group(0)):
             return True
     return False
+
+
+def _sub_keeping_data(pattern, repl, line):
+    """بيبدّل بالقاعدة وبيعدّي الناتج على طبقة الوحدات.
+
+    حماية البيانات اللي جوه الالتقاط بتحصل في مكانين تانيين: المسارات وأسماء
+    الملفات في _protect_paths، والنص الطويل اللي بيتعرض زي ما هو بيتطبع بـ
+    say_data من مكانه. المحاولة إننا نخمّن من طول النص كانت بتسيب جمل عربي
+    كاملة من غير ترجمة، فأتشالت.
+    """
+    return _units(pattern.sub(repl, line))
 
 
 def _arabic_only_from_captures(pattern, line, out):
@@ -1089,7 +1205,7 @@ def translate(line):
     line = line.lstrip("\ufeff")
     for pattern, repl in COMPILED:
         if pattern.match(line):
-            out = _units(pattern.sub(repl, line))
+            out = _sub_keeping_data(pattern, repl, line)
             if ARABIC.search(out):
                 # القاعدة اتطابقت بس النتيجة لسه فيها عربي. لو العربي كله جاي
                 # من اللي القاعدة لقطته، يبقى ده كلام محمد نفسه والسطر خلاص
@@ -1104,7 +1220,7 @@ def translate(line):
         lead = line[: len(line) - len(line.lstrip())]
         for pattern, repl in COMPILED_ANY:
             if pattern.match(stripped):
-                out = lead + _units(pattern.sub(repl, stripped))
+                out = lead + _sub_keeping_data(pattern, repl, stripped)
                 if ARABIC.search(out):
                     if _arabic_only_from_captures(pattern, stripped, out):
                         return out
