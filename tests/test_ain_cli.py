@@ -494,3 +494,19 @@ def register(test, check, run, home):
         gone = [entry for entry in manifest
                 if entry.endswith(".py") and not os.path.isfile(os.path.join(root, entry))]
         check(not gone, "ain.files lists %s, which is not in the repo" % ", ".join(gone))
+
+    @test
+    def test_the_documented_install_line_is_the_one_that_survives_a_bom():
+        """السطر اللي في README وفي هيدر install.ps1 لازم يكون الشكل اللي مايتكسرش:
+        المحتوى بيرجع وعلامة BOM في أوله، و irm | iex بينفّذ أول سطر كأنه أمر."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        readme = io.open(os.path.join(root, "README.md"), encoding="utf-8").read()
+        header = io.open(os.path.join(root, "install.ps1"), encoding="utf-8-sig").read()
+        for name, text in (("README.md", readme), ("install.ps1", header)):
+            check("powershell -NoProfile -ExecutionPolicy Bypass -File" in text,
+                  "%s does not show the install line that works: the file downloaded and run "
+                  "with -File, so its BOM and its param block are read like any script" % name)
+            check("install.ps1 | iex" not in text,
+                  "%s still shows irm | iex, which failed on a real Windows machine: the "
+                  "response starts with a BOM, so the first line runs as a command and param "
+                  "is no longer the first statement" % name)
