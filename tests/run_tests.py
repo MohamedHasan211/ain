@@ -66,6 +66,16 @@ import test_ain_cli  # noqa: E402
 
 test_ain_cli.register(test, check, run, home)
 
+@test
+def test_the_cli_test_file_is_actually_loaded():
+    """اختبارات tests/test_ain_cli.py لازم تكون متسجلة، وإلا الـCI بيبقى أخضر كداب."""
+    mine = [fn for fn in RESULTS if getattr(fn, "__module__", "") == "test_ain_cli"]
+    check(len(mine) >= 8,
+          "tests/test_ain_cli.py registered %d tests, not 8: the import above is gone"
+          % len(mine))
+
+
+
 
 # ------------------------------------------------------------------ العقل
 @test
