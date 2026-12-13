@@ -72,13 +72,46 @@ PAIRED_CALLS = ("t", "say2", "_pick")
 
 
 def load_allowlist():
+    """(exact entries by (file, text), scope entries by (file, scope))."""
+    exact, scopes = {}, {}
     if not os.path.isfile(ALLOWLIST):
-        return {}
+        return exact, scopes
     with io.open(ALLOWLIST, encoding="utf-8") as f:
         raw = json.load(f)
-    out = {}
     for item in raw.get("allowed", []):
-        out[(item["file"], item["text"])] = item.get("why") or ""
+        # keyed by line too: the same word can be data in one place and a message in
+        # another, and an entry here must not cover an occurrence nobody looked at.
+        exact[(item["file"], item.get("line"), item["text"])] = item.get("why") or ""
+    for item in raw.get("scopes", []):
+        scopes[(item["file"], item["scope"])] = (item.get("count", -1), item.get("why") or "")
+    return exact, scopes
+
+
+def _scope_of(tree):
+    """The name a literal sits under: a module-level assignment, or a function."""
+    parent = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+    out = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        name = None
+        p = parent.get(node)
+        while p is not None:
+            if name is None and isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = p.name
+            if name is None and isinstance(p, ast.Assign):
+                for target in p.targets:
+                    if isinstance(target, ast.Name):
+                        name = target.id
+                        break
+                    if isinstance(target, ast.Attribute):
+                        name = target.attr
+                        break
+            p = parent.get(p)
+        out[id(node)] = name or "<module>"
     return out
 
 
@@ -151,6 +184,21 @@ def _help_line(literal):
     return ain_help_en.HELP_EN.get(literal)
 
 
+def _tuple_pairs(tree):
+    """Arabic followed by an English string in the same tuple: the pair is the point."""
+    found = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Tuple) or len(node.elts) < 2:
+            continue
+        for first, second in zip(node.elts, node.elts[1:]):
+            if isinstance(first, ast.Constant) and isinstance(first.value, str) \
+                    and ARABIC.search(first.value) \
+                    and isinstance(second, ast.Constant) and isinstance(second.value, str) \
+                    and not ARABIC.search(second.value) and second.value.strip():
+                found.add(id(first))
+    return found
+
+
 def _docstrings(tree):
     found = set()
     for node in ast.walk(tree):
@@ -168,8 +216,11 @@ def scan_file(path):
         source = f.read()
     tree = ast.parse(source)
     docstrings = _docstrings(tree)
-    paired = _paired_literals(tree) | _table_keys(tree)
-    allow = load_allowlist()
+    paired = _paired_literals(tree) | _table_keys(tree) | _tuple_pairs(tree)
+    allow, scopes = load_allowlist()
+    scope_of = _scope_of(tree)
+    scope_hits = {}
+    scope_gaps = {}
     found = {"translated": [], "paired": [], "allowed": [], "unaccounted": []}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
@@ -192,11 +243,21 @@ def scan_file(path):
         if help_en is not None:
             found["translated"].append((line, literal, "HELP_EN: " + help_en[:60]))
             continue
-        why = allow.get((os.path.basename(path), literal))
+        why = allow.get((os.path.basename(path), line, literal))
         if why:
             found["allowed"].append((line, literal, why))
             continue
+        scope_name = scope_of.get(id(node), "<module>")
+        if (os.path.basename(path), scope_name) in scopes:
+            scope_hits[scope_name] = scope_hits.get(scope_name, 0) + 1
+            found["allowed"].append((line, literal, "scope " + scope_name))
+            continue
         found["unaccounted"].append((line, literal, ""))
+        scope_name = scope_of.get(id(node), "<module>")
+        scope_gaps[scope_name] = scope_gaps.get(scope_name, 0) + 1
+    found["scope_hits"] = scope_hits
+    found["scope_gaps"] = scope_gaps
+    found["scopes"] = scopes
     return found
 
 
@@ -246,6 +307,22 @@ def self_check():
     return problems
 
 
+SCOPE_SEEN = {}
+SCOPE_DECLARED = {}
+ALL_SCOPES = []
+
+
+def scope_problems(declared):
+    """A scope entry whose count no longer matches: the list changed, so decide again."""
+    problems = []
+    for (name, scope), (count, _why) in sorted(declared.items()):
+        actual = SCOPE_SEEN.get((name, scope), 0)
+        if count != actual:
+            problems.append("%s:%s is allowlisted for %d Arabic strings but now holds %d"
+                            % (name, scope, count, actual))
+    return problems
+
+
 def coverage():
     """(totals, per_file, gaps) over every user-facing module."""
     totals = {"translated": 0, "paired": 0, "allowed": 0, "unaccounted": 0}
@@ -256,6 +333,12 @@ def coverage():
         if not os.path.isfile(path):
             continue
         found = scan_file(path)
+        for scope, hits in (found.get("scope_hits") or {}).items():
+            SCOPE_SEEN[(name, scope)] = hits
+        for (fname, scope), spec in (found.get("scopes") or {}).items():
+            if fname == name:
+                SCOPE_DECLARED[(fname, scope)] = spec
+        ALL_SCOPES.append((name, found.get("scope_gaps") or {}))
         for key in totals:
             totals[key] += len(found[key])
         per_file.append((name, len(found["translated"]), len(found["paired"]),
@@ -274,11 +357,24 @@ def main(argv):
             print("  " + problem)
         return 2
     totals, per_file, gaps = coverage()
+    drift = scope_problems(SCOPE_DECLARED)
+    if drift:
+        print("an allowlisted scope changed size, so its reason has to be looked at again:")
+        for problem in drift:
+            print("  " + problem)
+        return 2
     print("arabic string coverage: %d translated, %d paired, %d accounted data, "
           "%d unaccounted" % (totals["translated"], totals["paired"],
                               totals["allowed"], totals["unaccounted"]))
     print("not scanned, by name: %s (the translation tables themselves)"
           % ", ".join(TABLES))
+    if "--scopes" in argv:
+        print("")
+        print("unaccounted per scope (file, scope, count):")
+        for name, found in ALL_SCOPES:
+            for scope, count in sorted(found.items(), key=lambda kv: -kv[1]):
+                print("  %-16s %-26s %4d" % (name, scope, count))
+        return 0
     if report:
         print("")
         print("%-16s %10s %7s %7s %11s" % ("file", "translated", "paired", "data", "unaccounted"))
