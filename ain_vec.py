@@ -98,6 +98,9 @@ def free_port():
 
 
 class Engine:
+    START_ATTEMPTS = 3
+    READY_SECONDS = 180
+
     def __init__(self):
         self.proc = None
         self.port = None
@@ -109,22 +112,49 @@ class Engine:
         path = model_path()
         if not os.path.isfile(path):
             raise RuntimeError("موديل المتجهات مش متسطّب (شغّل: ain vec setup)")
-        self.port = free_port()
-        args = [binary, "-m", path, "--embedding", "--port", str(self.port),
-                "-c", "512", "-b", "512", "-ub", "512", "--no-webui"]
-        self.proc = subprocess.Popen(args, cwd=os.path.dirname(binary),
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.time() + 180
+        # F84: البورت بيتحجز ساعة وبعدين المشغّل بيفتحه بعدين، فممكن حد ياخده
+        # في النص. دلوقتي لو المشغّل وقف فورًا، بنجرّب بورت تاني مش بنستسلم.
+        last = None
+        for _attempt in range(self.START_ATTEMPTS):
+            self.port = free_port()
+            args = [binary, "-m", path, "--embedding", "--port", str(self.port),
+                    "-c", "512", "-b", "512", "-ub", "512", "--no-webui"]
+            self.proc = subprocess.Popen(args, cwd=os.path.dirname(binary),
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ok, why = self._wait_ready()
+            if ok:
+                return self
+            last = why
+            self._stop()
+        raise RuntimeError("المشغّل مقامش بعد %d محاولات: %s" % (self.START_ATTEMPTS, last))
+
+    def _wait_ready(self):
+        """(نجح؟، السبب). بيرجع بسرعة لو المشغّل نفسه وقف (بورت مأخوذ مثلًا)."""
+        deadline = time.time() + self.READY_SECONDS
         while time.time() < deadline:
             if self.proc.poll() is not None:
-                raise RuntimeError("المشغّل وقف فورًا (كود %s)" % self.proc.returncode)
+                return False, "وقف فورًا (كود %s)" % self.proc.returncode
             try:
                 with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=2) as r:
                     if r.status == 200:
-                        return self
+                        return True, ""
             except Exception:
                 time.sleep(0.5)
-        raise RuntimeError("المشغّل مقامش في الوقت المتوقع")
+        return False, "مقامش في الوقت المتوقع"
+
+    def _stop(self):
+        if not self.proc:
+            return
+        try:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=10)
+                except Exception:
+                    self.proc.kill()
+        except Exception:
+            pass
+        self.proc = None
 
     def __exit__(self, *exc):
         if self.proc and self.proc.poll() is None:
