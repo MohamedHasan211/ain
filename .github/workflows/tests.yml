@@ -84,6 +84,50 @@ jobs:
           case "$out" in
             *Traceback*) echo "ain live status printed a traceback"; exit 1 ;;
           esac
+      - name: the documented install line, exactly as documented
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          # السطر اللي في README وفي هيدر install.ps1 بيتنفّذ هنا زي ما هو، على ويندوز
+          # حقيقي، في LOCALAPPDATA مؤقت عشان مايتلخبطش مع أي خطوة تانية.
+          # ده الاختبار اللي كان ناقص: install.yml بينده install.ps1 بـ -File، فمسار
+          # irm | iex نفسه ماكانش متغطّي، وهو اللي وقع على جهاز المستخدم.
+          $ErrorActionPreference = 'Continue'
+          Write-Host "powershell $($PSVersionTable.PSVersion)"
+          $url = 'https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1'
+          $scratch = Join-Path $env:RUNNER_TEMP 'ain-doc-line'
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          # تشخيص: إيه اللي irm بيرجّعه فعلًا، وأول سطر لوحده بيتنفّذ ولا لأ.
+          $probe = irm $url
+          $isArray = $probe -is [array]
+          if ($isArray) { $first = [string]$probe[0] } else { $first = ("$probe" -split "`r?`n")[0] }
+          $codes = (($first.ToCharArray() | Select-Object -First 3 | ForEach-Object { [int]$_ }) -join ',')
+          $line1 = 'runs clean'
+          try { Invoke-Expression $first } catch { $line1 = "fails: $($_.Exception.Message)" }
+          Write-Host "irm: $($probe.GetType().Name) is-array=$isArray count=$(@($probe).Count) first code points $codes"
+          Write-Host "line 1 on its own: $line1"
+          $env:LOCALAPPDATA = $scratch
+          # ---------- السطر المنشور، من غير أي تغيير ----------
+          $p = Join-Path $env:TEMP 'ain-install.ps1'; irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
+          # ----------------------------------------------------
+          $exe = Join-Path $scratch 'ain\ain.cmd'
+          $landed = Test-Path $exe
+          $v = ''
+          if ($landed) { $v = (& $exe --version 2>&1 | Out-String).Trim() }
+          Write-Host "installed file present: $landed"
+          Write-Host "installed copy says: $v"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @(
+            '### the documented install line (Windows)',
+            '',
+            "powershell: $($PSVersionTable.PSVersion)",
+            "irm returns: $($probe.GetType().Name), is-array=$isArray, count=$(@($probe).Count), first line code points: $codes",
+            "line 1 on its own: $line1",
+            "installed file present: $landed",
+            "installed copy says: $v"
+          )
+          if (-not $landed) { Write-Host "the documented line installed nothing"; exit 1 }
+          if ($v -notmatch 'ain ') { Write-Host "the installed copy does not answer --version"; exit 1 }
+
       - name: ain doctor on a real Windows runner
         if: runner.os == 'Windows'
         shell: bash
@@ -118,6 +162,33 @@ jobs:
           echo "verdicts: $n" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           if [ "$n" != "11" ]; then echo "ain doctor printed $n verdicts, expected 11"; exit 1; fi
 
+      - name: the walker asset matches its published hash
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # ain.hashes هي البصمة اللي الناس بتتأكد بيها من ain_walk.exe. الووكر بيتبني
+          # ويتنشر من workflow تاني (walker.yml) اللي مابيكتبش ain.hashes، فالبصمة بتقدم
+          # لوحدها من غير ما حد ياخد باله، والووكر بيتشال على كل جهاز. الخطوة دي هي اللي
+          # بتخلي التقدم ده يبان.
+          set +e
+          curl -sSL -o walker.exe "https://github.com/MohamedHasan211/ain/releases/download/walker-latest/ain_walk.exe"
+          if [ $? -ne 0 ]; then echo "could not download the walker asset"; exit 1; fi
+          actual=$(sha256sum walker.exe | cut -d' ' -f1)
+          published=$(awk '/ain_walk.exe/ {print $1}' ain.hashes)
+          echo "walker asset sha256: $actual"
+          echo "ain.hashes says:      $published"
+          {
+            echo "### walker hash"
+            echo
+            echo "asset: $actual"
+            echo
+            echo "ain.hashes: $published"
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          if [ "$actual" != "$published" ]; then
+            echo "ain.hashes does not match the published walker asset, so every install removes the walker."
+            echo "Update ain.hashes to $actual if that asset is the intended build."
+            exit 1
+          fi
       - name: regression tests
         shell: bash
         run: |
