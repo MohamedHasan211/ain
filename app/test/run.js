@@ -334,16 +334,155 @@ test('النافذة ما بتبعتش ولا بتمسح حاجة: مفيش أف
   assert.ok(!/runAin\(\['do'/.test(main), 'الشاشة دي بتنده أمر فعل من عيلة do');
 });
 
-/* ---------- المشغّل ---------- */
-function run() {
-  let pass = 0, fail = 0;
-  CASES.forEach(function (c) {
-    try { c.fn(); console.log('ok    ' + c.name); pass++; }
-    catch (e) { console.log('FAIL  ' + c.name + '\n      ' + (e && e.message || e)); fail++; }
+/* ---------- التنزيل: القطع مش تلف ----------
+   السيرفر المحلي هنا بيرد على Range، وبينزّل نص الملف الأول في وضع cut.
+   المحتوى معروف بايت ببايت (مش عشوائي) عشان الفرق يبان في مكانه بالظبط لو
+   حصل: مقارنة الملف كله بايت ببايت، مش بصمة بس. */
+function knownBytes(n) {
+  const b = Buffer.alloc(n);
+  for (let i = 0; i < n; i++) b[i] = i % 251;
+  return b;
+}
+
+function serveRange(payload, opts) {
+  opts = opts || {};
+  const http = require('http');
+  const seen = [];
+  const server = http.createServer(function (req, res) {
+    const range = req.headers.range || '';
+    seen.push({ range: range, at: Date.now() });
+    const m = /^bytes=(\d+)-$/.exec(range);
+    const start = m ? Number(m[1]) : 0;
+    const body = opts.corrupt ? Buffer.from(payload) : payload;
+    if (opts.corrupt) body[5] = body[5] ^ 0xff;
+    const slice = body.slice(start);
+    res.writeHead(206, {
+      'Content-Range': 'bytes ' + start + '-' + (body.length - 1) + '/' + body.length,
+      'Content-Length': String(slice.length)
+    });
+    if (opts.cut && start === 0) {
+      res.write(slice.slice(0, opts.cut));
+      setTimeout(function () { try { res.socket.destroy(); } catch (e) {} }, 30);
+      return;
+    }
+    res.end(slice);
   });
+  return { server: server, seen: seen };
+}
+
+/* الجسر اللي بيتحاكي fetchStream: بيمرّر الهيدرز زي ما هي، وده كان العيب في
+   أول محاولة — الهيلبر كان بيبلع Range فالطلب التاني ما كانش بيطلب الباقي. */
+function httpFetch() {
+  return function (url, onRes, hops, headers) {
+    const http = require('http');
+    return new Promise(function (resolve, reject) {
+      const req = http.get(url, { headers: headers || {} }, function (res) {
+        onRes(res);
+        res.on('end', resolve);
+        res.on('close', resolve);
+      });
+      req.on('error', reject);
+    });
+  };
+}
+
+function modelHarness(payload, port, dir) {
+  const sha = crypto.createHash('sha256').update(payload).digest('hex');
+  const meta = { models: { t: { id: 't', label: 't', bytes: payload.length, sha256: sha, minRamGb: 1,
+    url: 'http://127.0.0.1:' + port + '/m.gguf', license: 'x' } }, limits: {} };
+  const inst = lm.createLocalModel({ dir: path.join(ROOT, 'vendor', 'llm'), dataDir: dir, ramGb: 8,
+    freeBytes: 1e12, manifest: meta, fetch: httpFetch() });
+  inst.setChosen({ fileName: 'm.gguf', id: 't', label: 't', bytes: payload.length });
+  return { inst: inst, sha: sha, meta: meta };
+}
+
+test('الاتصال اللي بيقطع بيسيب اللي نزل، والمحاولة التانية بتكمّل من نفس البايت', async function () {
+  const payload = knownBytes(1000);
+  const CUT = 400;
+  const dir = tmp();
+  const srv = serveRange(payload, { cut: CUT });
+  await new Promise(function (r) { srv.server.listen(0, '127.0.0.1', r); });
+  const port = srv.server.address().port;
+  const h = modelHarness(payload, port, dir);
+
+  const first = await h.inst.downloadModel();
+  srv.server.close();
+  assert.strictEqual(first.ok, false);
+  assert.strictEqual(first.code, 'net', 'القطع لازم يتعامل كشبكة مش كملف تالف');
+  const part = path.join(dir, 'models', 'm.gguf.part');
+  assert.ok(fs.existsSync(part), 'الملف اللي نزل نصه اتمسح');
+  assert.strictEqual(fs.statSync(part).size, CUT, 'اللي محفوظ مش اللي وصل فعلاً');
+  assert.ok(/بيكمّل من مكانه/.test(first.message), 'الرسالة لازم تقول إنه بيكمّل: ' + first.message);
+
+  const srv2 = serveRange(payload, {});
+  await new Promise(function (r) { srv2.server.listen(port, '127.0.0.1', r); });
+  const second = await h.inst.downloadModel();
+  srv2.server.close();
+
+  assert.strictEqual(second.ok, true, 'الاستكمال فشل: ' + JSON.stringify(second));
+  assert.strictEqual(srv2.seen[0].range, 'bytes=' + CUT + '-', 'الطلب التاني ما طلبش الباقي من عند ' + CUT);
+  const got = fs.readFileSync(path.join(dir, 'models', 'm.gguf'));
+  assert.strictEqual(got.length, payload.length, 'طول الملف بعد الاستكمال');
+  for (let i = 0; i < payload.length; i++) {
+    if (got[i] !== payload[i]) assert.fail('أول بايت مختلف عند ' + i + ': ' + got[i] + ' بدل ' + payload[i]);
+  }
+  assert.ok(!fs.existsSync(part), 'الملف المؤقت فضل بعد النجاح');
+});
+
+test('ملف بصمته غلط بيتشال، ورسالته مختلفة عن رسالة القطع', async function () {
+  const payload = knownBytes(500);
+  const dir = tmp();
+  const srv = serveRange(payload, { corrupt: true });
+  await new Promise(function (r) { srv.server.listen(0, '127.0.0.1', r); });
+  const port = srv.server.address().port;
+  const h = modelHarness(payload, port, dir);
+  const r = await h.inst.downloadModel();
+  srv.server.close();
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.code, 'sha256', 'التلف لازم يتعامل كتلف مش كشبكة: ' + JSON.stringify(r));
+  assert.ok(!fs.existsSync(path.join(dir, 'models', 'm.gguf.part')), 'ملف تالف فضل على الديسك');
+  assert.ok(!fs.existsSync(path.join(dir, 'models', 'm.gguf')), 'ملف تالف اتحط مكان الموديل');
+  assert.ok(/اتمسح/.test(r.message), 'رسالة التلف لازم تقول إن الملف اتمسح: ' + r.message);
+});
+
+test('السيرفر اللي بيرفض الاستكمال (٢٠٠) بيعيد الكتابة من الأول، مش فوق القديم', async function () {
+  const payload = knownBytes(300);
+  const dir = tmp();
+  const srv = serveRange(payload, { cut: 100 });
+  await new Promise(function (r) { srv.server.listen(0, '127.0.0.1', r); });
+  const port = srv.server.address().port;
+  const h = modelHarness(payload, port, dir);
+  await h.inst.downloadModel();
+  srv.server.close();
+  const part = path.join(dir, 'models', 'm.gguf.part');
+  assert.ok(fs.existsSync(part));
+
+  /* سيرفر تاني بيرد ٢٠٠ (مش ٢٠٦) وبيبعت الملف كله. */
+  const http = require('http');
+  const full = http.createServer(function (req, res) {
+    res.writeHead(200, { 'Content-Length': String(payload.length) });
+    res.end(payload);
+  });
+  await new Promise(function (r) { full.listen(port, '127.0.0.1', r); });
+  const again = await h.inst.downloadModel();
+  full.close();
+  assert.strictEqual(again.ok, true, JSON.stringify(again));
+  const got = fs.readFileSync(path.join(dir, 'models', 'm.gguf'));
+  assert.strictEqual(got.length, payload.length, 'الملف بقى أطول — الكتابة كانت فوق القديم');
+  for (let i = 0; i < payload.length; i++) if (got[i] !== payload[i]) assert.fail('بايت مختلف عند ' + i);
+});
+
+/* ---------- المشغّل ---------- */
+async function run() {
+  let pass = 0, fail = 0;
+  for (let i = 0; i < CASES.length; i++) {
+    const c = CASES[i];
+    try { await c.fn(); console.log('ok    ' + c.name); pass++; }
+    catch (e) { console.log('FAIL  ' + c.name + '\n      ' + (e && e.message || e)); fail++; }
+  }
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   return fail ? 1 : 0;
 }
 
-if (require.main === module) process.exit(run());
+if (require.main === module) run().then(function (code) { process.exit(code); });
 module.exports = { run: run, CASES: CASES };
