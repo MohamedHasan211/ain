@@ -23,6 +23,41 @@ TOKEN_RE = re.compile(r"\s+|[^\s]+")
 PACK_DIR = os.path.join(HOME, "pack")
 MAX_ENTRIES = 60000
 MIN_FREQ = 2
+MAX_UNPACKED_BYTES = 1024 * 1024 * 1024   # أقصى حجم بعد فك الضغط: ١ جيجا
+
+
+class TooBig(Exception):
+    """الأرشيف بيكبر أكتر من الحد."""
+
+
+class Corrupt(Exception):
+    """الأرشيف نفسه مش سليم: الضغط اللي جواه مش مقروء."""
+
+
+def decompress_capped(packed, limit):
+    """فك الضغط بحد أقصى للحجم. الأرشيف اللي بيكبر أكتر من كده بيترفض.
+
+    F82: zlib.decompress كان بيفك أي حاجة من غير حد، فأرشيف صغير متعمّل
+    يقدر يفضّي الرام. هنا بنفك بالحد وبنسأل هل فضل داتا مش مفكوكة.
+    """
+    obj = zlib.decompressobj()
+    try:
+        raw = obj.decompress(packed, limit + 1)
+    except zlib.error as exc:
+        raise Corrupt(str(exc))
+    if len(raw) > limit or obj.unconsumed_tail:
+        raise TooBig(str(limit))
+    if not obj.eof:
+        raise Corrupt("the compressed stream ends early")
+    return raw
+
+
+def gb_word(n):
+    """حجم بالإنجليزي، للسطر الإنجليزي. human() بترجع وحدات عربية دايمًا."""
+    for unit, size in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if n >= size:
+            return "%.1f %s" % (n / float(size), unit)
+    return "%d bytes" % n
 
 
 def varint(n):
@@ -188,7 +223,18 @@ def cmd_unpack(args):
         return 2
     with open(archive, "rb") as f:
         packed = f.read()
-    raw = zlib.decompress(packed)
+    try:
+        raw = decompress_capped(packed, MAX_UNPACKED_BYTES)
+    except TooBig:
+        say2("  مش هفك الأرشيف: بيكبر أكتر من %s." % human(MAX_UNPACKED_BYTES),
+             "  not unpacking: it expands past %s." % gb_word(MAX_UNPACKED_BYTES))
+        say(READONLY_NOTE)
+        return 2
+    except Corrupt:
+        say2("  مش هفك الأرشيف: الملف نفسه مش سليم (الضغط اللي جواه مش مقروء).",
+             "  not unpacking: the file is not a valid archive (its compressed data is corrupt).")
+        say(READONLY_NOTE)
+        return 2
     header_len, pos = read_varint(raw, 0)
     header = json.loads(raw[pos:pos + header_len].decode("utf-8"))
     pos += header_len
@@ -210,7 +256,6 @@ def cmd_unpack(args):
             say2("  سايب ملف اسمه غريب: %s" % name,
                  "  skipping a member whose name leaves the folder: %s" % name)
             bad.append((name, "", "outside the target folder"))
-            pos += meta["enc"]
             continue
         with open_out(path, "wb") as f:
             f.write(data)
