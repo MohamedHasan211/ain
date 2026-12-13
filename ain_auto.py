@@ -282,22 +282,37 @@ def notify(line):
     """إشعار ويندوز. لو مش بينفع، السطر بيفضل في اللوج وما بنكذبش."""
     if os.name != "nt":
         return False
+    script, env = toast_script_and_env(line)
+    try:
+        proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                              capture_output=True, timeout=25, env=env)
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def toast_script_and_env(line):
+    """(سكربت الإشعار، البيئة اللي فيها النص).
+
+    النص كان بيتحط جوه السكربت بـjson.dumps: العربي كان بيطلع على شكل
+    هروب يونيكود، لأن PowerShell مايفهمش الهروب ده، وأي علامة تنصيص كانت
+    بتكسر الأمر. دلوقتي النص
+    بيروح في متغير بيئة، وPowerShell بيقراه يونيكود زي ما هو.
+    """
     script = (
         "$ErrorActionPreference='SilentlyContinue';"
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
         "$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
         "$x=$t.GetElementsByTagName('text');"
-        "$x.Item(0).AppendChild($t.CreateTextNode('عين')) | Out-Null;"
-        "$x.Item(1).AppendChild($t.CreateTextNode(%s)) | Out-Null;"
+        "$x.Item(0).AppendChild($t.CreateTextNode($env:AIN_TOAST_TITLE)) | Out-Null;"
+        "$x.Item(1).AppendChild($t.CreateTextNode($env:AIN_TOAST)) | Out-Null;"
         "$n=[Windows.UI.Notifications.ToastNotification]::new($t);"
         "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Microsoft.Windows.Shell.RunDialog').Show($n);"
-    ) % json.dumps(line, ensure_ascii=True)
-    try:
-        proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                              capture_output=True, timeout=25)
-        return proc.returncode == 0
-    except Exception:
-        return False
+    )
+    env = dict(os.environ)
+    env["AIN_TOAST"] = line
+    env["AIN_TOAST_TITLE"] = "عين"
+    return script, env
 
 
 # ------------------------------------------------------------------ one run
