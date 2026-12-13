@@ -19,7 +19,7 @@ from datetime import datetime
 
 from ain_core import (
     open_out,HOME, say, say2, human, read_json, write_json, guard_write,
-                      secs_word, fact, clip_text)
+                      secs_word, fact, clip_text, out_lang)
 
 MAX_ATTEMPTS = 3
 RESULT_TAG = "AIN_RESULT"
@@ -37,6 +37,20 @@ def slugify(text):
     text = re.sub(r"[^\w\u0600-\u06ff]+", "_", text)
     text = re.sub(r"_+", "_", text).strip("_")
     return text[:40] or "skill"
+
+
+def word_in(word, text):
+    """الوصفة بتتطابق على كلمة كاملة، مش على جزء من كلمة.
+
+    "mb" كانت بتتطابق جوه "number"، فالطلب «count the files ... number» اختار
+    وصفة «عدد الملفات الأكبر من حجم» وطلعت نتيجة مش إجابة على اللي اتطلب.
+    """
+    word = (word or "").strip().lower()
+    text = (text or "").lower()
+    if not word:
+        return False
+    pattern = r"(?<![a-z])" + re.escape(word) + r"(?![a-z])"
+    return re.search(pattern, text) is not None
 
 
 def safe_skill_name(name):
@@ -135,9 +149,98 @@ def find_by_need(need):
 # ------------------------------------------------------------------ الوصفات
 # وصفة = قالب كود حقيقي + كلمات بتدل عليها. الوصفة بتتكتب في ملف، وبتتشغّل كعملية
 # منفصلة، وبتتحقق من نتيجتها. مش سكربت جوه الأداة.
+# ------------------------------------------------------------------ الحساب التاني
+# الأرقام اللي الوصفة المفروض تطلعها، محسوبة هنا في الأداة نفسها على نفس المُدخل
+# اللي المستخدم إدّاه. ده اللي بيخلي «VERIFIED» معناها إن الرقم اتأكد، مش إن
+# السكربت متفق مع نفسه.
+def _walk_files(root, top_only=False):
+    out = []
+    if not os.path.isdir(root):
+        return out
+    if top_only:
+        try:
+            names = os.listdir(root)
+        except OSError:
+            return out
+        for name in names:
+            full = os.path.join(root, name)
+            if os.path.isfile(full):
+                out.append(full)
+        return out
+    for here, _dirs, files in os.walk(root):
+        for name in files:
+            out.append(os.path.join(here, name))
+    return out
+
+
+def _args_root(args):
+    return str(args[0]) if args else os.path.expanduser("~")
+
+
+def truth_biggest_folders(args):
+    root = _args_root(args)
+    if not os.path.isdir(root):
+        return []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    limit = 5
+    if len(args) > 1:
+        try:
+            limit = int(str(args[1]))
+        except ValueError:
+            limit = 5
+    subs = [n for n in names if os.path.isdir(os.path.join(root, n))]
+    return [{"folders": min(len(subs), limit)}]
+
+
+def truth_count_threshold(args):
+    root = _args_root(args)
+    try:
+        threshold = float(str(args[1])) if len(args) > 1 else 1.0
+    except ValueError:
+        threshold = 1.0
+    limit = threshold * 1024 * 1024
+    out = []
+    for top_only in (False, True):
+        count = 0
+        for full in _walk_files(root, top_only):
+            try:
+                if os.path.getsize(full) >= limit:
+                    count += 1
+            except OSError:
+                pass
+        out.append({"count": count})
+    return out
+
+
+def truth_count_by_ext(args):
+    root = _args_root(args)
+    return [{"files": len(_walk_files(root, top_only))} for top_only in (False, True)]
+
+
+def truth_text_stats(args):
+    path = str(args[0]) if args else ""
+    if not path or not os.path.isfile(path):
+        return []
+    out = []
+    for cap in (4000000, 200000):
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(cap)
+        except OSError:
+            return []
+        data = raw.decode("utf-8", "replace")
+        out.append({"lines": data.count("\n") + 1, "words": len(data.split()),
+                    "chars": len(data)})
+    return out
+
+
 RECIPES = [
     {
         "name": "biggest_folders",
+        "truth": truth_biggest_folders,
         "words": ["اكبر فولدر", "أكبر فولدر", "اكبر مجلد", "أكبر مجلد", "فولدرات",
                   "المجلدات", "folders", "biggest folder", "بتاكل مساحة", "بياكل مساحة"],
         "needs_arg": "فولدر",
@@ -145,6 +248,11 @@ RECIPES = [
 # -*- coding: utf-8 -*-
 """أكبر الفولدرات جوه فولدر إنت بتسميه، وبكام ميجا كل واحد."""
 import json, os, sys
+_EN = (os.environ.get("AIN_SKILL_LANG") or "").lower().startswith("en")
+
+
+def _say(ar, en):
+    print(en if _EN else ar)
 
 root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~")
 limit = int(sys.argv[2]) if len(sys.argv) > 2 else 5
@@ -189,7 +297,8 @@ for name in names:
 rows.sort(key=lambda row: -row[1])
 rows = rows[:limit]
 for name, size in rows:
-    print("%9.1f ميجا  %s" % (size / 1048576.0, name))
+    _say("%9.1f ميجا  %s" % (size / 1048576.0, name),
+         "%9.1f MB  %s" % (size / 1048576.0, name))
 print("SELF-TEST: folders=%d" % len(rows))
 print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows),
                                   "top": [[n, s] for n, s in rows[:3]]}, ensure_ascii=False))
@@ -197,6 +306,7 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows)
     },
     {
         "name": "count_threshold",
+        "truth": truth_count_threshold,
         "words": ["larger than", "bigger than", "اكبر من", "أكبر من", "اكبر من كام", "size",
                   "mb", "ميجا"],
         "needs_arg": "فولدر",
@@ -204,6 +314,11 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows)
 # -*- coding: utf-8 -*-
 """عدد الملفات اللي حجمها أكبر من حد معيّن (بالميجا) جوه فولدر."""
 import json, os, sys
+_EN = (os.environ.get("AIN_SKILL_LANG") or "").lower().startswith("en")
+
+
+def _say(ar, en):
+    print(en if _EN else ar)
 
 root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~")
 try:
@@ -231,7 +346,8 @@ for here, dirs, files in os.walk(root):
         if size >= limit_bytes:
             count += 1
             biggest = max(biggest, size)
-print("%d ملف أكبر من %.1f ميجا (من %d ملف)." % (count, threshold, total))
+_say("%d ملف أكبر من %.1f ميجا (من %d ملف)." % (count, threshold, total),
+     "%d files larger than %.1f MB (out of %d files)." % (count, threshold, total))
 print("SELF-TEST: count=%d" % count)
 print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "count": count,
                                   "files": total, "threshold_mb": threshold,
@@ -241,6 +357,7 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "count": count,
     },
     {
         "name": "count_by_ext",
+        "truth": truth_count_by_ext,
         "words": ["انواع الملفات", "أنواع الملفات", "نوع الملفات", "امتداد", "امتدادات",
                   "extension", "ext", "عدد الملفات", "count files", "كام ملف"],
         "needs_arg": "فولدر",
@@ -248,6 +365,11 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "count": count,
 # -*- coding: utf-8 -*-
 """عدد الملفات وحجمها لكل امتداد جوه فولدر."""
 import collections, json, os, sys
+_EN = (os.environ.get("AIN_SKILL_LANG") or "").lower().startswith("en")
+
+
+def _say(ar, en):
+    print(en if _EN else ar)
 
 root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~")
 limit = int(sys.argv[2]) if len(sys.argv) > 2 else 8
@@ -272,7 +394,8 @@ for here, dirs, files in walk:
             pass
 top = counts.most_common(limit)
 for ext, count in top:
-    print("%-16s %6d ملف   %9.1f ميجا" % (ext, count, sizes[ext] / 1048576.0))
+    _say("%-16s %6d ملف   %9.1f ميجا" % (ext, count, sizes[ext] / 1048576.0),
+         "%-16s %6d files  %9.1f MB" % (ext, count, sizes[ext] / 1048576.0))
 print("SELF-TEST: files=%d" % total)
 print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "files": total,
                                   "extensions": len(counts),
@@ -281,6 +404,7 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "files": total,
     },
     {
         "name": "text_stats",
+        "truth": truth_text_stats,
         "words": ["كلمات", "سطور", "حروف", "words", "lines", "chars", "احصاء نص",
                   "إحصاء نص", "احصائيات نص"],
         "needs_arg": "ملف",
@@ -288,6 +412,11 @@ print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "files": total,
 # -*- coding: utf-8 -*-
 """عدد السطور والكلمات والحروف في ملف نصي."""
 import json, os, sys
+_EN = (os.environ.get("AIN_SKILL_LANG") or "").lower().startswith("en")
+
+
+def _say(ar, en):
+    print(en if _EN else ar)
 
 path = sys.argv[1] if len(sys.argv) > 1 else ""
 safe = len(sys.argv) > 3 and sys.argv[3] == "safe"
@@ -300,7 +429,8 @@ with open(path, "rb") as fh:
 data = raw.decode("utf-8", "replace")
 lines = data.count("\\n") + 1
 words = len(data.split())
-print("سطور: %d، كلمات: %d، حروف: %d" % (lines, words, len(data)))
+_say("سطور: %d، كلمات: %d، حروف: %d" % (lines, words, len(data)),
+     "lines: %d, words: %d, chars: %d" % (lines, words, len(data)))
 print("SELF-TEST: words=%d" % words)
 print("AIN_RESULT " + json.dumps({"ok": True, "path": path, "lines": lines,
                                   "words": words, "chars": len(data)}, ensure_ascii=False))
@@ -314,7 +444,7 @@ def pick_recipe(need):
     best = None
     best_score = 0
     for recipe in RECIPES:
-        score = sum(1 for word in recipe["words"] if word.lower() in low)
+        score = sum(1 for word in recipe["words"] if word_in(word, low))
         if score > best_score:
             best, best_score = recipe, score
     return best
@@ -674,6 +804,8 @@ def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     env.setdefault("PYTHONUTF8", "1")
+    # الوصفة بتطبع بلغة الواجهة، مش بالعربي على طول.
+    env.setdefault("AIN_SKILL_LANG", out_lang() or "ar")
     if extra_env:
         env.update(extra_env)
     cmd = [sys.executable, path] + [str(a) for a in args]
@@ -751,7 +883,7 @@ def pick_fixture(need):
     low = (need or "").lower()
     best, best_score = None, 0
     for item in FIXTURES:
-        score = sum(1 for word in item["words"] if word.lower() in low)
+        score = sum(1 for word in item["words"] if word_in(word, low))
         if score > best_score:
             best, best_score = item, score
     return best
@@ -784,6 +916,27 @@ def check_fixture(script, shape):
                     return False, "wrong number: %s=%r, expected %r" % (key, value, want)
                 seen.append("%s=%s" % (key, value))
         return True, "checked on %d of my own folders: %s" % (len(variants), ", ".join(seen))
+
+
+def check_on_your_input(recipe, args, run):
+    """قارن أرقام السكربت بحساب الأداة نفسه على نفس المُدخل.
+
+    بيرجع ("match" | "mismatch" | "unknown"، التفاصيل).
+    """
+    truth = (recipe or {}).get("truth")
+    if truth is None:
+        return "unknown", ""
+    try:
+        wants = truth(list(args or []))
+    except Exception:
+        return "unknown", ""
+    result = run.get("result") or {}
+    if not wants or not result:
+        return "unknown", ""
+    for want in wants:
+        if all(k in result and same_value(result[k], v) for k, v in want.items()):
+            return "match", ", ".join("%s=%s" % (k, v) for k, v in want.items())
+    return "mismatch", ", ".join("%s=%s" % (k, v) for k, v in wants[0].items())
 
 
 def verify(run, require_self_test=False):
@@ -1019,28 +1172,41 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         passed, why = verify(run, require_self_test=True)
         verification = None
         if passed:
-            if shape:
-                checked, detail = check_fixture(script, shape)
-                if checked:
-                    verification = "verified"
-                    record["verification_detail"] = detail
-                else:
-                    passed = False
-                    why = detail
-                    verification = "wrong"
-            elif any(a in actions for a in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir", "os.system", "subprocess")):
-                # بيمسح أو بيشغّل أوامر: الرقم ممكن يكون صح، بس مش هسميه متأكد.
+            # الرقم بيتأكد لما الأداة تحسبه بنفسها على نفس المُدخل اللي المستخدم
+            # إدّاه. عيّنة من عند الأداة بتقول إن السكربت متفق مع نفسه، مش إنه
+            # بيرد على اللي اتطلب.
+            destructive = any(a in actions for a in ("shutil.rmtree", "os.remove", "os.unlink",
+                                                     "os.rmdir", "os.system", "subprocess"))
+            state, detail = check_on_your_input(recipe, run_args, run)
+            if destructive:
                 verification = "unverified"
                 record["verification_detail"] = ("it deletes or runs commands, so the number "
                                                  "is not called verified")
-            elif run.get("self_test"):
-                # السكربت بيوافق نفسه: سطر SELF-TEST زي سطر النتيجة. ده اتفاق،
-                # مش تحقق إن الرقم صح - مفيش حد تاني حسبه.
-                verification = "self_check_only"
-                record["verification_detail"] = "SELF-TEST: %s" % ", ".join(
-                    "%s=%s" % kv for kv in sorted((run.get("self_test") or {}).items()))
+            elif state == "match":
+                verification = "verified"
+                record["verification_detail"] = detail
+            elif state == "mismatch":
+                passed = False
+                verification = "wrong"
+                why = ("my own count on the same input says %s, and the script said %s"
+                       % (detail, json.dumps({k: v for k, v in (run.get("result") or {}).items()
+                                              if k != "ok"}, ensure_ascii=False)))
             else:
-                verification = "unverified"
+                checked, fdetail = (False, "")
+                if shape:
+                    checked, fdetail = check_fixture(script, shape)
+                if shape and not checked:
+                    passed = False
+                    verification = "wrong"
+                    why = fdetail
+                elif run.get("self_test"):
+                    verification = "self_check_only"
+                    record["verification_detail"] = (
+                        "the script agreed with itself"
+                        + (" and with a sample I built" if checked else "")
+                        + "; nothing checked that it answers what you asked")
+                else:
+                    verification = "unverified"
         attempt_rec = {"n": attempt, "changed": changed, "ok": passed,
                        "verification": verification,
                        "code": run["code"], "seconds": round(run["seconds"], 2),
@@ -1050,7 +1216,8 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         record["attempts"].append(attempt_rec)
         if not quiet:
             if passed:
-                shown, cut = clip_text(json.dumps(run["result"], ensure_ascii=False), 300)
+                values = {k: v for k, v in (run["result"] or {}).items() if k != "ok"}
+                shown, cut = clip_text(json.dumps(values, ensure_ascii=False), 300)
                 say("    اشتغل. النتيجة: %s" % shown)
                 if cut:
                     say2("      (النتيجة أطول من كده: اللي فوق أول ٣٠٠ حرف؛ الكاملة بتتطبع في آخر الأمر ومحفوظة في attempts.jsonl)",
@@ -1067,10 +1234,8 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
     record["status"] = "ok" if ok else "gave_up"
     # الحكم اللي اتوصلنا له في آخر محاولة هو اللي بيتسجل: «اتحقق على عيّنة»
     # حاجة، و«سطر SELF-TEST متفق مع نتيجته» حاجة تانية، ومش نفس الحكم.
-    if ok and verification in ("verified", "self_check_only", "unverified"):
+    if ok and verification:
         record["verification"] = verification
-    elif ok:
-        record["verification"] = "verified" if shape else "unverified"
     else:
         record["verification"] = None
     record["self_test"] = bool((last_run or {}).get("self_test"))
@@ -1208,29 +1373,33 @@ def cmd_skills(args):
         say("")
         if record["status"] == "ok":
             last = record["last"] or {}
-            shown, cut = clip_text(json.dumps(last.get("result"), ensure_ascii=False), 400)
-            if record.get("verification") == "verified":
+            values = {k: v for k, v in (last.get("result") or {}).items() if k != "ok"}
+            shown, cut = clip_text(json.dumps(values, ensure_ascii=False), 300)
+            detail = record.get("verification_detail", "")
+            verdict = record.get("verification")
+            if verdict == "verified":
                 say("VERIFIED: %s" % shown)
-                say2("  الرقم ده اتأكد على عيّنة أنا عملتها: %s" % record.get("verification_detail", ""),
-                     "  checked against a fixture I built myself: %s" % record.get("verification_detail", ""))
-            elif record.get("verification") == "self_check_only":
+                say2("  الرقم ده طابق حساب عملته أنا بنفسي على نفس المُدخل اللي إنت إدّيته: %s" % detail,
+                     "  that number matched my own computation on the same input you gave: %s" % detail)
+            elif verdict == "self_check_only":
                 say("SELF-CHECK ONLY: %s" % shown)
-                say2("  ده معناه إن سطر SELF-TEST اللي السكربت بيطبعه متفق مع سطر نتيجته (%s). "
-                     "الاتفاق ده مش تحقق: مفيش حد تاني حسب الرقم، فأنا مش بقول إنه صح."
-                     % record.get("verification_detail", ""),
-                     "  that means the SELF-TEST line the script prints agrees with its own result line (%s). "
-                     "Agreement is not verification: nothing else computed the number, so I am not saying it is right."
-                     % record.get("verification_detail", ""))
+                say2("  ده معناه إن السكربت متفق مع نفسه (%s) — مش معناه إنه بيرد على اللي إنت طلبته. "
+                     "مفيش حاجة هنا بتتأكد إن السكربت بيعمل اللي اتطلب، فأنا مش بقول إن الرقم صح."
+                     % detail,
+                     "  that means the script agrees with itself (%s). It does not mean it answers what "
+                     "you asked: nothing here checks that the script does what you asked, so I am not "
+                     "saying the number is right." % detail)
             else:
-                say("UNVERIFIED: it ran and printed a result, but I have no way to check the number: %s" % shown)
-                say2("  يعني: اشتغل، بس الرقم مش متأكد منه.",
-                     "  so: it ran, but the answer is not verified.")
+                say("UNVERIFIED: %s" % shown)
+                say2("  اشتغل وطلع نتيجة، ومفيش حاجة بتأكد الرقم.",
+                     "  it ran and printed a result, and nothing checks the number.")
             if cut:
-                say2("  (اللي فوق أول ٤٠٠ حرف من النتيجة؛ الكاملة بتتطبع تحت ومحفوظة في skill.json)",
-                     "  (above is the first 400 characters of the result; the full one is printed below and saved in skill.json)")
-            say("النتيجة: %s" % json.dumps(last.get("result"), ensure_ascii=False))
+                say2("  (اللي فوق أول ٣٠٠ حرف من القيم؛ النتيجة الكاملة محفوظة في skill.json)",
+                     "  (above is the first 300 characters of the values; the full result is saved in skill.json)")
             if last.get("out"):
-                rows = last["out"].splitlines()[:-1]
+                rows = [line for line in last["out"].splitlines()
+                        if not line.startswith(RESULT_TAG)
+                        and not line.upper().startswith(SELF_TAG)]
                 for line in rows[:12]:
                     say("  " + line)
                 if len(rows) > 12:
