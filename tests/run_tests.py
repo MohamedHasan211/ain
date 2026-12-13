@@ -6285,6 +6285,50 @@ def test_the_english_table_covers_the_paths_a_test_cannot_run():
         check(got == en, "%r came back as %r, expected %r" % (ar, got, en))
 
 
+
+@test
+def test_the_report_labels_are_english_and_the_folders_stay_arabic():
+    """اسم التصنيف في التقرير بيتترجم، واسم الفولدر على الديسك بيفضل عربي.
+
+    الاتنين كانوا نص واحد في TYPE_AR، فسطر التقسيمة كان بيطلع "أكواد: 8 files,
+    224 B (0%)" - نص-نص بيتقدّم على إنه مترجم. الفولدر على الديسك لازم يفضل
+    عربي: ترجمته بتعمل فولدر مش موجود.
+    """
+    h = home()
+    src = home()
+    try:
+        for name, body in (("a.py", b"x"), ("b.jpg", b"yy"), ("c.txt", b"zzz")):
+            with open(os.path.join(src, name), "wb") as fh:
+                fh.write(body)
+        code, out = run(["--lang", "en", "do", "report", src], h)
+        check(code == 0, "do report failed: %r" % out[:400])
+        check("[ar]" not in out, "the report still has an Arabic line: %r" % out[:600])
+        check("  code:" in out and "  images:" in out and "  documents:" in out,
+              "the breakdown labels are not English: %r" % out[:600])
+        check("أكواد" not in out, "the display label is still the folder name: %r" % out[:600])
+        # الفولدرات اللي organize بيعملها لازم تفضل هي هي في اللغتين
+        made = {}
+        for lang in ("ar", "en"):
+            tree = tempfile.mkdtemp(prefix="ain_org_%s_" % lang)
+            for name, body in (("a.py", b"x"), ("b.jpg", b"yy")):
+                with open(os.path.join(tree, name), "wb") as fh:
+                    fh.write(body)
+            code, out = run(["--lang", lang, "do", "organize", tree, "--yes"], h)
+            check(code == 0, "organize failed in %s: %r" % (lang, out[:400]))
+            dirs = set()
+            for base, subdirs, _files in os.walk(tree):
+                for d in subdirs:
+                    dirs.add(os.path.relpath(os.path.join(base, d), tree))
+            made[lang] = dirs
+            shutil.rmtree(tree, ignore_errors=True)
+        check(made["ar"] == made["en"],
+              "organize makes different folders per language: %r vs %r" % (made["ar"], made["en"]))
+        check(any("أكواد" in d for d in made["ar"]),
+              "the folder name is no longer the Arabic one on disk: %r" % made["ar"])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(src, ignore_errors=True)
+
 @test
 def test_a_rule_keeps_his_words_and_flags_only_its_own_leftovers():
     """MED-2 معدّل: القاعدة ما تترجمش جوه كلامه، والتسريب الحقيقي بيتحسب.
