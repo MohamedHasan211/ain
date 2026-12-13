@@ -1486,6 +1486,161 @@ def test_no_published_digest_means_no_install():
           "an install path still extracts straight over the working copy")
 
 
+@test
+def test_cuda_selection_picks_the_executable_package_not_the_runtime():
+    """على جهاز فيه كارت NVIDIA: الحزمة المختارة هي اللي فيها llama-cli، مش الـruntime.
+
+    الأسماء دي من إصدار llama.cpp الحالي (b13171) زي ما هي في الـAPI: اسم حزمة
+    الـruntime بيخلص بنفس نهاية اسم حزمة التنفيذ، فالمطابقة بـendswith كانت
+    بتختار الـruntime (٣٩١ ميجا من غير llama-cli) بدل الحزمة اللي فيها المشغّل.
+    """
+    sys.path.insert(0, ROOT)
+    import importlib
+    import types
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        sys.modules.pop("ain_brain", None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        win = [
+            "cudart-llama-bin-win-cuda-12.4-x64.zip",
+            "cudart-llama-bin-win-cuda-13.5-arm64.zip",
+            "cudart-llama-bin-win-cuda-13.5-x64.zip",
+            "llama-b13171-bin-win-cpu-arm64.zip",
+            "llama-b13171-bin-win-cpu-x64.zip",
+            "llama-b13171-bin-win-cuda-12.4-x64.zip",
+            "llama-b13171-bin-win-cuda-13.5-arm64.zip",
+        ]
+        nix = [
+            "cudart-llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz",
+            "llama-b13171-bin-ubuntu-x64.tar.gz",
+            "llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        ]
+        assets = [{"name": n, "size": 1, "digest": "sha256:" + "a" * 64} for n in win + nix]
+        # الحالة القديمة: النهاية واحدة، فالـruntime كان بيعدّي الأول
+        check("cudart-llama-bin-win-cuda-12.4-x64.zip".endswith("bin-win-cuda-12.4-x64.zip"),
+              "the fixture no longer shows the name collision this test is about")
+        original = ain_brain.platform
+        try:
+            ain_brain.platform = types.SimpleNamespace(system=lambda: "Windows",
+                                                       machine=lambda: "AMD64")
+            got = ain_brain.pick_asset(assets, want_gpu=True, driver_cuda=(12, 4))
+            check(got["asset"]["name"] == "llama-b13171-bin-win-cuda-12.4-x64.zip",
+                  "the CUDA executable package was not chosen: %s" % got["asset"]["name"])
+            check(not got["asset"]["name"].startswith("cudart-"),
+                  "the runtime-only archive was chosen as the runner")
+            check(got["runtime"] and got["runtime"]["name"] == "cudart-llama-bin-win-cuda-12.4-x64.zip",
+                  "the matching runtime package was not paired: %s" % (got.get("runtime"),))
+            # driver أقدم من أي حزمة CUDA منشورة: مفيش CUDA، والسبب بيتقال
+            old = ain_brain.pick_asset(assets, want_gpu=True, driver_cuda=(12, 2))
+            check(old["asset"]["name"] == "llama-b13171-bin-win-cpu-x64.zip",
+                  "an older driver did not fall back to the CPU package: %s" % old["asset"]["name"])
+            check(old["runtime"] is None, "a runtime was paired with a CPU package")
+            check("12.2" in old["why"], "the driver version was not named in the reason: %r" % old["why"])
+            plain = ain_brain.pick_asset(assets, want_gpu=False)
+            check(plain["asset"]["name"] == "llama-b13171-bin-win-cpu-x64.zip",
+                  "the CPU package was not chosen when no GPU was asked for")
+            ain_brain.platform = types.SimpleNamespace(system=lambda: "Linux",
+                                                       machine=lambda: "x86_64")
+            new_enough = ain_brain.pick_asset(assets, want_gpu=True, driver_cuda=(13, 5))
+            check(new_enough["asset"]["name"] == "llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz",
+                  "the ubuntu CUDA package was not chosen: %s" % new_enough["asset"]["name"])
+            check(new_enough["runtime"] and
+                  new_enough["runtime"]["name"] == "cudart-llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz",
+                  "the ubuntu runtime package was not paired: %s" % (new_enough.get("runtime"),))
+            too_old = ain_brain.pick_asset(assets, want_gpu=True, driver_cuda=(13, 0))
+            check(too_old["asset"]["name"] == "llama-b13171-bin-ubuntu-x64.tar.gz",
+                  "an ubuntu driver older than every CUDA build did not fall back: %s"
+                  % too_old["asset"]["name"])
+        finally:
+            ain_brain.platform = original
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_runner_install_also_unpacks_the_runtime_package():
+    """حزمة الـruntime بتتفك مع المشغّل في نفس المكان، والاتنين بيتأكدوا قبل التبديل."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import zipfile
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_cuda_")
+    try:
+        sys.modules.pop("ain_brain", None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        runner_dir = os.path.join(h, "brain", "runner")
+        main = os.path.join(work, "main.zip")
+        with zipfile.ZipFile(main, "w") as zf:
+            zf.writestr("llama-b13171-bin-win-cuda-12.4-x64/llama-cli.exe", "runner")
+        runtime = os.path.join(work, "runtime.zip")
+        with zipfile.ZipFile(runtime, "w") as zf:
+            zf.writestr("cudart64_12.dll", "runtime dll")
+        binary, problem = ain_brain.install_runner(main, runner_dir, extra_archives=[runtime])
+        check(binary, "the runner was not installed with its runtime: %s" % problem)
+        check(os.path.isfile(binary), "the reported runner is not on disk")
+        dll = os.path.join(runner_dir, "cudart64_12.dll")
+        check(os.path.isfile(dll), "the runtime package was not unpacked next to the runner")
+        check(open(dll, encoding="utf-8").read() == "runtime dll", "the runtime dll bytes are wrong")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_a_failure_during_replacement_puts_the_old_runner_back():
+    """لو التبديل نفسه فشل في النص، المشغّل القديم بيرجع مكانه مش يضيع."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import zipfile
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_swap_")
+    real_replace = os.replace
+    try:
+        sys.modules.pop("ain_brain", None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        runner_dir = os.path.join(h, "brain", "runner")
+        first = os.path.join(work, "first.zip")
+        with zipfile.ZipFile(first, "w") as zf:
+            zf.writestr("bin/llama-cli", "old runner")
+        binary, problem = ain_brain.install_runner(first, runner_dir)
+        check(binary, "the first install failed: %s" % problem)
+        old_bytes = open(binary, encoding="utf-8").read()
+        # التبديل التاني بيفشل: القديم اتحرك جانبًا، والجديد مش عارف ياخد مكانه
+        second = os.path.join(work, "second.zip")
+        with zipfile.ZipFile(second, "w") as zf:
+            zf.writestr("bin/llama-cli", "new runner")
+        calls = {"n": 0}
+
+        def flaky(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("simulated failure while swapping the runner in")
+            return real_replace(src, dst)
+
+        os.replace = flaky
+        try:
+            binary2, problem2 = ain_brain.install_runner(second, runner_dir)
+        finally:
+            os.replace = real_replace
+        check(binary2 is None, "a failed swap was reported as a successful install")
+        check(problem2, "the failed swap was not explained")
+        restored = os.path.join(runner_dir, "bin", "llama-cli")
+        check(os.path.isfile(restored), "the working runner was not put back after a failed swap")
+        check(open(restored, encoding="utf-8").read() == old_bytes,
+              "the runner that came back is not the one that was working")
+        check(not os.path.isdir(runner_dir + ".old"), "the backup folder was left behind")
+    finally:
+        os.replace = real_replace
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
