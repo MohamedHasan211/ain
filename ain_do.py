@@ -61,6 +61,12 @@ MAX_SCAN = 20000
 MOVE_NOTE = ("الأداة دي بتحرّك ملفات جوه الفولدر اللي إنت سميته بس: "
              "ما بتمسحش أي ملف، وما بتعدّلش محتوى أي ملف، وكل حركة مكتوبة في لوج تقدر ترجعها.")
 
+# الفوتر بتاع الكتابة: قبل كده كان بيقول إن الأداة بتنقل ملفات، واللي حصل فعلاً
+# إنها كتبت في خانة. الفوتر لازم يوصف الحاجة اللي حصلت، مش حاجة تانية.
+WRITE_NOTE = ("الأداة دي بتكتب في الخانة اللي عليها التركيز بس: "
+              "مابتنقلش ملفات ومابتمسحش حاجة. اللي اتكتب بيتسجل في لوج تقدر تقرا منه إيه اللي دخل.")
+
+
 
 # ------------------------------------------------------------------ helpers
 TYPE_AR = {
@@ -1827,6 +1833,21 @@ def cmd_write(args):
     if win:
         say("  النافذة: %s — %s" % (win.get("exe", "؟"), (win.get("title") or "")[:70]))
     say("  النص: %s" % text[:120])
+    # تشغيل الأمر نفسه بياخد التركيز للكونسول، فالخانة اللي هو عايز يكتب فيها
+    # مش في المقدمة وقت الكتابة. بنستنى ثانيتين وبنقول له، بدل ما نكتب في اللي
+    # كان في المقدمة بالغلط. --after 0 بيقفل الانتظار.
+    wait = getattr(args, "after", None)
+    if wait is None:
+        # خمس ثواني على شاشة حقيقية: النافذة اللي شغّلت الأمر (كونسول أو Run) هي
+        # اللي بتاخد التركيز، فلازم تفضل مفتوحة وهو بيضغط في الخانة اللي عايزها.
+        wait = 5 if sys.stdout.isatty() else 0
+    if wait > 0:
+        say2("  هستنى %d ثانية: حط المؤشر في الخانة اللي عايز النص فيها دلوقت." % wait,
+             "  waiting %d seconds: put the cursor in the field you want the text in now." % wait)
+        for left in range(wait, 0, -1):
+            say("    %d" % left)
+            sys.stdout.flush()
+            time.sleep(1)
     say("")
     logfile = log_path("write")
     handle = open_out(logfile, "w", encoding="utf-8")
@@ -1909,7 +1930,20 @@ def cmd_write(args):
         say2("النص مش اتكتب. السبب: %s" % detail_words(detail)[0],
              "the text was not written. Reason: %s" % detail_words(detail)[1])
     say("اللوج: %s" % logfile)
-    say(MOVE_NOTE)
+    # النافذة اللي النص اتبعت لها فعلًا، مش اللي كنا بنستهدفها بس: لو الكونسول
+    # خد التركيز واتقفل، "مفيش حاجة حصلت" هي نفس الإحساس، والسطر ده بيفرّق.
+    landed = None
+    try:
+        import ain_live as _live
+        landed = _live.window_now()
+    except Exception:
+        landed = None
+    if landed:
+        say2("  النص اتبعت للنافذة اللي كانت في المقدمة: %s — %s"
+             % (landed.get("exe", "؟"), (landed.get("title") or "")[:60]),
+             "  the text was sent to the window in front: %s - %s"
+             % (landed.get("exe", "?"), (landed.get("title") or "")[:60]))
+    say(WRITE_NOTE)
     return 0 if ok else 1
 
 
@@ -1957,6 +1991,8 @@ def add_subcommands(sub):
 
     q = dsub.add_parser("write", help="يكتب نص في النافذة اللي في المقدمة")
     q.add_argument("text", nargs="+")
+    q.add_argument("--after", type=int, default=None,
+                   help="استنى كام ثانية قبل ما يكتب، عشان تحط الخانة في المقدمة")
     q.set_defaults(func=cmd_write)
 
     q = dsub.add_parser("undo", help="يرجّع ملفات حركة ترتيب مكانها من اللوج")
