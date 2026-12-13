@@ -25,7 +25,7 @@ from ain_core import (
     open_out,
     HOME, READONLY_NOTE, say, say2, human, files_word, dirs_word, docs_word, chars_word,
     pages_word, banned_word, failed_word, secs_word, dt, ago, elapsed_word,
-    guard_write, write_json, read_json, norm_ar, clip_text,
+    guard_write, write_json, read_json, norm_ar, clip_text, say_data, stored_text,
 )
 
 def _mem_root():
@@ -577,6 +577,81 @@ def subjects_in(docs):
 
 
 # ------------------------------------------------------------------ read
+def round_digest(host, started):
+    """ملخص اللي حصل في الجولة دي، من اللوج اللي بيتكتب أصلًا.
+
+    اللوج ده كان بيتكتب ومحدش بيقراه. بنقراه هنا عشان السؤال اللي بيتسأل لما
+    القراية تاخد وقت: إيه اللي حصل جواها؟ ما بنكتبش أي حاجة جديدة فيه، وما
+    بنغيّرش اللي بيتسجّل.
+    """
+    out = {"switch": 0, "slow": 0, "refused": 0, "stop": None}
+    path = os.path.join(MEM_DIR, "crawl.log")
+    if not os.path.isfile(path):
+        return out
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if row.get("host") != host:
+                    continue
+                if float(row.get("t") or 0) < started:
+                    continue
+                event = row.get("event")
+                if event in ("switch", "switch_blocked"):
+                    out["switch"] += 1
+                elif event == "slow":
+                    out["slow"] += 1
+                elif event == "refused":
+                    out["refused"] += 1
+                elif event == "stop":
+                    out["stop"] = row.get("why")
+    except Exception:
+        return out
+    # اللوج بيكتب السبب مرتين: "time" و"3 refusals in a row". التاني جملة
+    # إنجليزي، فبيتحول لكود من الجدول المشترك (refused). سبب مش معروف بيتقال
+    # "وقفت" من غير تفصيل، عشان ما نطبعش جملة مخزنة بلغة واحدة في وضع التانية.
+    if out["stop"] is not None:
+        why = str(out["stop"])
+        if why == "time":
+            out["stop"] = "time"
+        elif "refusal" in why:
+            out["stop"] = "refused"
+        else:
+            out["stop"] = ""
+    return out
+
+
+def say_round_digest(host, started):
+    """بس لو فيه حاجة تتقال. قراية نضيفة ما بتطبعش سطر أصفار."""
+    d = round_digest(host, started)
+    ar, en = [], []
+    # كل بند "التسمية: الرقم" عشان الجمع ما يبقاش مشكلة والقراية تبقى واحدة.
+    if d["switch"]:
+        ar.append("تغيير الطريقة: %d" % d["switch"])
+        en.append("method switches: %d" % d["switch"])
+    if d["slow"]:
+        ar.append("صفحات بطيئة: %d" % d["slow"])
+        en.append("slow pages: %d" % d["slow"])
+    if d["refused"]:
+        ar.append("رفض من الموقع: %d" % d["refused"])
+        en.append("refusals: %d" % d["refused"])
+    if d["stop"]:
+        ar.append("وقفت: %s" % stored_text(d["stop"]))
+        en.append("stopped: %s" % stored_text(d["stop"], "en"))
+    elif d["stop"] is not None:
+        ar.append("وقفت في نص الجولة")
+        en.append("stopped partway")
+    if not en:
+        return
+    say2("  " + "، ".join(ar), "  " + ", ".join(en))
+
+
 def crawl_log(event, **fields):
     """سجل تنظيم السرعة: كل تعديل بيتكتب، والسبب معاه."""
     path = os.path.join(MEM_DIR, "crawl.log")
@@ -1029,6 +1104,8 @@ def cmd_read(args):
     stats = memory_stats()
     say("")
     say("خلصت الجولة في %s: %s اتقروا دلوقت." % (elapsed_word(took), pages_word(fetched)))
+    # إيه اللي حصل جوه الجولة - من اللوج، وبس لو فيه حاجة فعلًا.
+    say_round_digest(host, started)
     if fetched:
         say("  يعني %.2f صفحة في الثانية، والوسط %.2f ثانية للصفحة."
             % (fetched / took if took else 0, took / fetched))
@@ -1238,7 +1315,7 @@ def answer_flow(args, shown, docs, hits):
                 say("  العنوان: %s" % hit["entry"]["title"])
             say("  السطر %d:" % hit["line"])
             for line in hit["passage"].split("\n")[:4]:
-                say("    | %s" % line[:240])
+                say_data("    | %s" % line[:240])
         say("")
         say(READONLY_NOTE)
         return 0
@@ -1399,7 +1476,7 @@ def cmd_ask(args):
                  % entry["source"])
         for line in hit["passage"].split("\n"):
             shown, cut = clip_text(line, 300)
-            say("    | %s" % shown)
+            say_data("    | %s" % shown)
             if cut:
                 say2("      (السطر أطول من 300 حرف، واللي فوق أوله)",
                      "      (the line is longer than 300 characters; above is its start)")
