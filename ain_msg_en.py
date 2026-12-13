@@ -821,6 +821,37 @@ WORDS = {
 _ORDERED = sorted(WORDS.items(), key=lambda kv: -len(kv[0]))
 
 
+# صيغ العدد الأربعة لكل اسم الأداة بتطبعه: واحد، اتنين، 3-10، 11+.
+# الأطول الأول دايمًا، وإلا "مستند واحد" بيتحول لـ"document واحد".
+# الاختبار test_every_word_function_has_english_count_forms بيسأل كل دالة كلمة
+# في ain_core عند 0 و1 و2 و3 و11، فأي صيغة جديدة بتفشل هناك.
+COUNT_FORMS = (
+    # مستند
+    ("مستند واحد", "1 document"), ("مستندين", "2 documents"),
+    ("مستندات", "documents"), ("مستند", "document"),
+    # صفحة
+    ("صفحة واحدة ممنوعة", "1 page banned"), ("صفحتين ممنوعتين", "2 pages banned"),
+    ("صفحات ممنوعة", "pages banned"), ("صفحة ممنوعة", "page banned"),
+    ("صفحة واحدة فشلت", "1 page failed"), ("صفحتين فشلتا", "2 pages failed"),
+    ("صفحات فشلت", "pages failed"), ("صفحة فشلت", "page failed"),
+    ("صفحة واحدة", "1 page"), ("صفحتين", "2 pages"),
+    ("صفحات", "pages"), ("صفحة", "page"),
+    # ملف
+    ("ملف واحد", "1 file"), ("ملفين", "2 files"),
+    ("ملفات", "files"), ("ملف", "file"),
+    # فولدر
+    ("فولدر واحد", "1 folder"), ("فولدرين", "2 folders"),
+    ("فولدرات", "folders"), ("فولدر", "folder"),
+    # مجموعة
+    ("مجموعة واحدة", "1 group"), ("مجموعتين", "2 groups"),
+    ("مجموعات", "groups"), ("مجموعة", "group"),
+    # حرف ووقت
+    ("حروف", "characters"), ("حرف", "characters"),
+    ("أقل من", "under"),
+    ("مللي ثانية", "ms"), ("ثانية", "s"),
+)
+
+
 PHRASES = [
     ("ملفات تانية", "other files"), ("files تانية", "other files"),
     ("احمي اللابتوب: المساحة والحرارة والبطارية", "protect the laptop: space, heat and battery"),
@@ -928,6 +959,8 @@ def _units(text):
     text = text.replace("من أقل من دقيقة", "less than a minute ago")
     text = re.sub(r"من (\d+) (دقيقة|ساعة|يوم|أيام)", r"\1 \2 ago", text)
     text = text.replace("من يوم", "a day ago")
+    for ar, en in COUNT_FORMS:
+        text = text.replace(ar, en)
     for ar, en in PHRASES:
         text = text.replace(ar, en)
     for ar, en in _ORDERED:
