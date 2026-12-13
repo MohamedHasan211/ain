@@ -73,8 +73,10 @@ def out_dir():
 
 def write_lines(cmd, lines):
     """بيكتب الكلام في ملف UTF-8 بـBOM، وبيرجع المسار."""
-    path = os.path.join(out_dir(), "%s-%s.txt" % (
-        (cmd or "ain").replace(" ", "_"), datetime.now().strftime("%Y%m%d-%H%M%S")))
+    # الثواني لوحدها كانت بتخلي أمرين في نفس الثانية يدوسوا على ملف بعض.
+    path = os.path.join(out_dir(), "%s-%s-%d.txt" % (
+        (cmd or "ain").replace(" ", "_"), datetime.now().strftime("%Y%m%d-%H%M%S"),
+        os.getpid()))
     guard_write(path)
     with open_out(path, "w", encoding="utf-8-sig", newline="\r\n") as fh:
         fh.write("\n".join(lines) + "\n")
@@ -84,9 +86,10 @@ def write_lines(cmd, lines):
 def flush(cmd, code, facts=None, save=False, can_arabic=None):
     """آخر الأمر: يقرر يطبع ولا يكتب ملف، ويطبع السطور الإنجليزية."""
     lines = out_lines()
-    if out_mode() == "console" and not save:
-        return None
     long_output = len(lines) > LONG_LINES
+    if out_mode() == "console" and not save and not long_output:
+        # في وضع الكونسول: التقصير ماكانش بيشتغل خالص، فأمر طويل كان بيغرق الشاشة.
+        return None
     path = write_lines(cmd, lines) if (lines and (out_mode() != "console" or save or long_output)) else None
     try:
         from ain_core import out_misses
