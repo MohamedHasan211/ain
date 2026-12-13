@@ -981,7 +981,11 @@ def cmd_doctor(args):
 def build_parser():
     p = argparse.ArgumentParser(
         prog="ain",
-        description="عين — بيقرا اللابتوب ويسجّله، ويقرا اللي إنت بتديهوله، وبيرتّب فولدر لما تطلب. مفيش مسح خالص.",
+        description=(
+            "عين — بيقرا اللابتوب ويسجّله، ويقرا اللي إنت بتديهوله، وبيرتّب فولدر لما تطلب. "
+            "وما بيمسحش حاجة من نفسه: `ain do delete` بيعرض الخطة الأول، وبيمسح بـ--yes بس. "
+            "افتراضيًا الملفات بتروح سلة المحذوفات و`ain do undo` بيرجّعها؛ "
+            "ولو زوّدت --permanent مع --yes، المسح نهائي ومفيش ترجيع."),
     )
     p.add_argument("--version", action="version", version="ain " + VERSION)
     import ain_io
