@@ -127,7 +127,7 @@ function renderChip() {
   const st = S.status;
   chip.className = 'chip';
   if (!st) { chip.textContent = '…'; return; }
-  if (st.phase === 'ready') { chip.textContent = tr('chip.ready', { v: (st.model && st.model.label) || '' }); chip.classList.add('ok'); chip.title = st.model ? st.model.path : ''; return; }
+  if (st.phase === 'ready') { chip.textContent = tr('chip.ready', { v: labelFor(S.lang, st.model) }); chip.classList.add('ok'); chip.title = st.model ? st.model.path : ''; return; }
   if (st.phase === 'ready-to-start') { chip.textContent = tr('chip.readyToStart'); chip.classList.add('ok'); return; }
   if (st.phase === 'needs-model') { chip.textContent = tr('chip.needsModel'); chip.classList.add('warn'); return; }
   if (st.phase === 'needs-runner') { chip.textContent = tr('chip.needsRunner'); chip.classList.add('warn'); return; }
@@ -293,7 +293,7 @@ function renderSettings() {
   const st = S.status || {};
   const env = st.env || {};
   const model = st.model;
-  $('v-model').textContent = model ? (model.label + ' · ' + sizeText(model.bytes)) : '—';
+  $('v-model').textContent = model ? (labelFor(S.lang, model) + ' · ' + sizeText(model.bytes)) : '—';
   setBdi($('v-ram'), env.ramGb ? ramText(env.ramGb) : '—');
   setBdi($('v-disk'), env.freeBytes ? sizeText(env.freeBytes) : '—');
   setBdi($('v-dir'), st.modelDir || '—');
@@ -338,7 +338,7 @@ function renderSettings() {
     const row = document.createElement('div');
     row.className = 'mrow' + (model && model.id === id ? ' is-chosen' : '');
     const left = document.createElement('div');
-    const n = document.createElement('div'); n.className = 'mn'; n.textContent = m.label;
+    const n = document.createElement('div'); n.className = 'mn'; n.textContent = labelFor(S.lang, m);
     const s = document.createElement('div'); s.className = 'ms';
     const fitsHere = !env.ramGb || !m.minRamGb || Number(m.minRamGb) <= Number(env.ramGb);
     const isActive = !!(model && model.id === id);
