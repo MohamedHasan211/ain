@@ -554,6 +554,18 @@ def tick(state):
     if state["uia_ok"] and now - state["last_uia"] >= st["uia_secs"]:
         state["last_uia"] = now
         data = state["uia"].read()
+        if data is None:
+            # قارئ بيرجع None على طول معناها إن العملية اللي بيقرا بيها ماتت،
+            # مش إن مفيش نص. قبل كده ده كان بيعدّي كأنه «مفيش حاجة» والتسجيل
+            # بيقف في السكوت.
+            state["dead_reads"] = int(state.get("dead_reads") or 0) + 1
+            if state["dead_reads"] >= 3:
+                append({"kind": "note", "what": "reader_dead",
+                        "why": "the reader returned nothing %d times in a row" % state["dead_reads"]})
+                state["uia_ok"] = False
+                state["dead_reads"] = 0
+        else:
+            state["dead_reads"] = 0
         if data and data.get("text"):
             append({"kind": "text", "name": data.get("name", ""),
                     "type": (data.get("type") or "").split(".")[-1],
@@ -625,18 +637,24 @@ def run_loop(args):
                     say2("  حصل خطأ وأنا بقرا: %s. سجلته، وبكمل." % err[:160],
                          "  something failed while reading: %s. It is logged, and I am carrying on."
                          % err[:160])
-                if not state["uia_ok"] and state["restarts"] < 3:
-                    state["restarts"] += 1
-                    fresh = UiaReader()
-                    state["uia"] = fresh
-                    state["uia_ok"] = fresh.start()
-                    append({"kind": "note", "what": "reader_restart",
-                            "ok": bool(state["uia_ok"]),
-                            "why": "" if state["uia_ok"] else fresh.error,
-                            "n": state["restarts"]})
                 time.sleep(min(5.0, 0.5 * state["failures"]))
                 continue
             state["failures"] = 0
+            if not state["uia_ok"] and state["restarts"] < 3:
+                # القارئ مات (رمى أو رجّع None على طول): بنحاول نبدأه تاني،
+                # وبنقول لو مقدرناش.
+                state["restarts"] += 1
+                fresh = UiaReader()
+                state["uia"] = fresh
+                state["uia_ok"] = fresh.start()
+                append({"kind": "note", "what": "reader_restart",
+                        "ok": bool(state["uia_ok"]),
+                        "why": "" if state["uia_ok"] else fresh.error,
+                        "n": state["restarts"]})
+                if not state["uia_ok"]:
+                    say2("  القارئ وقف ومقدرتش أشغّله تاني (%s). بسجّل العنوان والبرنامج بس." % fresh.error,
+                         "  the reader stopped and I could not start it again (%s). I am logging the window and the program only."
+                         % fresh.error)
             if not alive:
                 break
             time.sleep(0.5)
