@@ -388,7 +388,9 @@ def cmd_health_check(args):
 def _state_line(row):
     parts = []
     for drive in row.get("drives", [])[:2]:
-        parts.append("%s فاضي %s" % (drive["drive"], human(drive["free"])))
+        # كان بيسيب المسار لوحده في أول السطر ("/ free 495.9 GB")، وده بيقرا
+        # كأن السطر مقطوع. الكلمة "القرص" بتخلي أول السطر مفهوم.
+        parts.append("القرص %s فاضي %s" % (drive["drive"], human(drive["free"])))
     if row.get("cpu_load") is not None:
         parts.append("المعالج %0.0f%%" % row["cpu_load"])
     if row.get("temp_c"):
