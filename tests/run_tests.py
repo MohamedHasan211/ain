@@ -3512,6 +3512,70 @@ def test_the_health_fix_leaves_the_chunk_the_recorder_is_writing():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_the_download_does_not_start_without_yes():
+    """F35: خطة بالسايز، وبعدين --yes. من غيره مفيش ولا بايت بيتنزّل."""
+    import types
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+
+        calls = []
+        asset = {"name": "runner-cpu.tar.gz", "size": 2000,
+                 "browser_download_url": "http://example.invalid/runner.tar.gz",
+                 "digest": "sha256:" + "b" * 64}
+
+        def fake_fetch_json(url):
+            if "huggingface" in url:
+                return {"siblings": [{"rfilename": "model.gguf", "size": 1000}]}
+            return [{"tag_name": "test-tag", "assets": [asset]}]
+
+        def fake_download(url, dest, expected=0, label="", sha256=None):
+            calls.append((url, dest))
+            raise RuntimeError("stop before anything is written")
+
+        stubs = {
+            "fetch_json": fake_fetch_json,
+            "gpu_info": lambda: (None, 0),
+            "plan_runner": lambda *a, **k: {"asset": asset, "runtime": None,
+                                            "offload": False,
+                                            "reason_ar": "cpu", "reason_en": "cpu"},
+            "model_sha": lambda repo, name: "a" * 64,
+            "asset_digest": lambda a: "b" * 64,
+            "download": fake_download,
+            "dir_report": lambda p: (True, True, 10 ** 12, 2 * 10 ** 12),
+            "model_path_for": lambda key: "",
+        }
+        saved = {}
+        for name, fn in stubs.items():
+            saved[name] = getattr(ain_brain, name, None)
+            setattr(ain_brain, name, fn)
+        try:
+            def run_setup(yes):
+                calls[:] = []
+                args = types.SimpleNamespace(model="1.5b", yes=yes, dir=None, no_coder=True)
+                return ain_brain.cmd_setup(args)
+
+            code_no = run_setup(False)
+            check(code_no == 2,
+                  "brain setup without --yes exited %r, not 2" % (code_no,))
+            check(not calls,
+                  "the download started without --yes: %r" % (calls,))
+
+            run_setup(True)
+            check(len(calls) == 1,
+                  "with --yes the download was attempted %d times" % len(calls))
+        finally:
+            for name, fn in saved.items():
+                setattr(ain_brain, name, fn)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
