@@ -401,6 +401,40 @@ def fact(key, value):
 _MISSES = {"count": 0, "samples": []}
 
 
+
+def console_codepage():
+    """كود بيج الكونسول. 65001 معناه UTF-8، والكونسول القديم بيبقى 850 أو 1252.
+
+    AIN_CONSOLE_CODEPAGE بيخلّي الفحص ممكن من غير ويندوز.
+    """
+    forced = (os.environ.get("AIN_CONSOLE_CODEPAGE") or "").strip()
+    if forced.isdigit():
+        return int(forced)
+    if os.name != "nt":
+        return 65001
+    try:
+        import ctypes
+        return int(ctypes.windll.kernel32.GetConsoleOutputCP() or 0)
+    except Exception:
+        return 0
+
+
+def can_print(text):
+    """الكونسول ده يقدر يطبع النص ده؟
+
+    على كونسول كود بيج 850 أو 1252 العربي بيطلع "?????"، وده أسوأ من إننا نقول
+    الحقيقة بالإنجليزي أو مانطبعش السطر خالص.
+    """
+    if not text:
+        return True
+    code = console_codepage()
+    enc = "utf-8" if code in (65001, 0) else "cp%d" % code
+    try:
+        text.encode(enc)
+        return True
+    except (UnicodeEncodeError, LookupError):
+        return False
+
 def say(line=""):
     if _OUT["mode"] != "console" and _OUT["lang"] == "en" and "\n" in line:
         # سطر كبير فيه أسطر كتير: بيترجم سطر سطر، والسطر الكبير مايتسجلش كمان.
@@ -425,24 +459,18 @@ def say(line=""):
                 _MISSES["count"] += 1
                 if len(_MISSES["samples"]) < 5:
                     _MISSES["samples"].append(line.strip()[:60])
-                _write("[ar] " + line)
+                if can_print(line):
+                    _write("[ar] " + line)
+                elif _OUT["mode"] != "console":
+                    _write("[ar] (this line is in Arabic and this console cannot show it; "
+                           "it is in the saved output file)")
+                else:
+                    _write("[ar] (this line is in Arabic and this console cannot show it)")
                 return
             _write(english)
             return
         return
     _write(line)
-
-
-def say_data(text):
-    """سطر من كلام محمد نفسه (نص مستنده، كلمة بحثه): بيتسجل وبيطلع زي ما هو.
-
-    العربي هنا مش ترجمة ناقصة - ده نصه هو. علامة [ar] عليه بتقرا كأن الأداة
-    بتشتكي من كتابته، وحسابه في "لسه مش إنجليزي" بيخلي الخلاصة تقول رقم غلط.
-    """
-    _OUT["lines"].append(text)
-    if _OUT["mode"] != "console" and _OUT["lang"] != "en":
-        return
-    _write(text)
 
 
 def say2(ar, en):
@@ -452,7 +480,8 @@ def say2(ar, en):
     """
     _OUT["lines"].append(ar)
     if _OUT["mode"] == "console":
-        print(ar)
+        # كونسول مايقدرش يطبع العربي: الإنجليزي، مش علامات استفهام.
+        print(ar if can_print(ar) else en)
         sys.stdout.flush()
         return
     if _OUT["lang"] == "en":
