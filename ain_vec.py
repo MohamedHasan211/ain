@@ -121,26 +121,30 @@ class Engine:
                     "-c", "512", "-b", "512", "-ub", "512", "--no-webui"]
             self.proc = subprocess.Popen(args, cwd=os.path.dirname(binary),
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            ok, why = self._wait_ready()
+            ok, why, kind = self._wait_ready()
             if ok:
                 return self
             last = why
             self._stop()
+            if kind == "timeout":
+                # البورت مش المشكلة هنا: المشغّل نفسه شغال ومش بيرد، فبورت تاني
+                # مش هيحل حاجة، ومش هستنى الضعف تلات مرات.
+                raise RuntimeError("المشغّل مقامش في الوقت المتوقع")
         raise RuntimeError("المشغّل مقامش بعد %d محاولات: %s" % (self.START_ATTEMPTS, last))
 
     def _wait_ready(self):
-        """(نجح؟، السبب). بيرجع بسرعة لو المشغّل نفسه وقف (بورت مأخوذ مثلًا)."""
+        """(نجح؟، السبب، نوع الفشل: died أو timeout)."""
         deadline = time.time() + self.READY_SECONDS
         while time.time() < deadline:
             if self.proc.poll() is not None:
-                return False, "وقف فورًا (كود %s)" % self.proc.returncode
+                return False, "وقف فورًا (كود %s)" % self.proc.returncode, "died"
             try:
                 with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port, timeout=2) as r:
                     if r.status == 200:
-                        return True, ""
+                        return True, "", ""
             except Exception:
                 time.sleep(0.5)
-        return False, "مقامش في الوقت المتوقع"
+        return False, "مقامش في الوقت المتوقع", "timeout"
 
     def _stop(self):
         if not self.proc:
@@ -282,6 +286,10 @@ def cmd_vec_setup(args):
     if os.path.isfile(path) and os.path.getsize(path) == MODEL["size"]:
         say("  الملف موجود خلاص، مش هعيد التنزيل.")
     else:
+        if not getattr(args, "yes", False):
+            say("  ده اللي هيتنزّل: %s. مفيش ولا ملف اتنزّل." % human(MODEL["size"]))
+            say("  لو ده اللي عايزه: ain vec setup --yes")
+            return 2
         say("  بنزّل دلوقت. لو اتقطع، نفس الأمر بيكمّل من مكانه.")
         try:
             _, got, took = ain_brain.download(MODEL["url"], path, MODEL["size"], MODEL["file"])
@@ -481,6 +489,7 @@ def add_subcommands(sub):
     dsub = p.add_subparsers(dest="action")
 
     q = dsub.add_parser("setup", help="ينزّل موديل bge-m3 (متعدد اللغات) جوه فولدر البيانات")
+    q.add_argument("--yes", action="store_true", help="من غير سؤال قبل التنزيل")
     q.set_defaults(func=cmd_vec_setup)
 
     q = dsub.add_parser("index", help="يحوّل نص الذاكرة لمتجهات ويحفظها جنب النص")
