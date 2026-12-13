@@ -1320,6 +1320,172 @@ def test_a_long_search_result_says_it_is_cut():
 
 
 
+@test
+def test_asset_digest_reads_the_published_hash():
+    """بصمة الأصل من جيت هب: بتتقرا لما تكون منشورة، ومابيتقالش عليها بصمة وهي مش موجودة."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        sys.modules.pop("ain_brain", None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        good = "a" * 64
+        check(ain_brain.asset_digest({"digest": "sha256:" + good}) == good,
+              "a published sha256 digest was not read")
+        check(ain_brain.asset_digest({"digest": good}) == good, "a bare digest was not read")
+        check(ain_brain.asset_digest({"digest": "sha512:" + good}) == "",
+              "a digest that is not sha256 was accepted as sha256")
+        check(ain_brain.asset_digest({}) == "", "a missing digest was treated as present")
+        check(ain_brain.asset_digest(None) == "", "no asset was treated as having a digest")
+        check(ain_brain.asset_digest({"digest": "sha256:xyz"}) == "",
+              "a malformed digest was accepted")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_download_checks_the_digest_and_keeps_the_old_file():
+    """التحميل بيتأكد من البصمة، والملف القديم الشغال مايتلمسش لو التحميل الجديد فشل."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_dl_")
+    try:
+        sys.modules.pop("ain_brain", None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        good_src = os.path.join(work, "source.bin")
+        with open(good_src, "wb") as fh:
+            fh.write(b"new runner bytes")
+        good_sha = ain_brain.sha256_of(good_src)
+        dest = os.path.join(work, "downloads", "runner.zip")
+        # 1) نجاح: البصمة مطابقة، الملف بيتحط
+        path, size, _took = ain_brain.download(pathlib.Path(good_src).as_uri(), dest,
+                                               os.path.getsize(good_src), "fixture", sha256=good_sha)
+        check(os.path.isfile(path), "a verified download did not land")
+        check(open(path, "rb").read() == b"new runner bytes", "the downloaded bytes are wrong")
+        # 2) فشل: بصمة غلط، والمكان فاضي، فمفيش ملف ناقص يتسطّب
+        other = os.path.join(work, "other.bin")
+        with open(other, "wb") as fh:
+            fh.write(b"different bytes")
+        target2 = os.path.join(work, "downloads2", "runner.zip")
+        raised = False
+        try:
+            ain_brain.download(pathlib.Path(other).as_uri(), target2, os.path.getsize(other),
+                               "fixture", sha256=good_sha)
+        except Exception:
+            raised = True
+        check(raised, "a download whose digest did not match was accepted")
+        check(not os.path.exists(target2), "a mismatched download was left at the destination")
+        # 3) التثبيت الشغال بيفضل: الملف القديم اللي في مكانه مايتغيّرش لو الجديد فشل
+        with open(dest, "wb") as fh:
+            fh.write(b"old working runner")
+        raised = False
+        try:
+            ain_brain.download(pathlib.Path(other).as_uri(), dest, os.path.getsize(other),
+                               "fixture", sha256=good_sha)
+        except Exception:
+            raised = True
+        check(raised, "a mismatched replacement was accepted over a working file")
+        check(open(dest, "rb").read() == b"old working runner",
+              "a failed replacement destroyed the working file that was already there")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_runner_install_keeps_the_working_runner_on_failure():
+    """فك أرشيف المشغّل: بيبدّل بعد ما يلاقي المشغّل، والفشل مابيلمسش الشغال."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import zipfile
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_runner_")
+    try:
+        sys.modules.pop("ain_brain", None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        runner_dir = os.path.join(h, "brain", "runner")
+        # أرشيف سليم: فيه llama-cli
+        good = os.path.join(work, "good.zip")
+        with zipfile.ZipFile(good, "w") as zf:
+            zf.writestr("build/bin/llama-cli", "binary")
+        binary, problem = ain_brain.install_runner(good, runner_dir)
+        check(binary, "the good archive did not install a runner: %s" % problem)
+        check(os.path.isfile(binary), "the reported runner is not on disk")
+        check(open(binary, encoding="utf-8").read() == "binary", "the installed runner bytes are wrong")
+        # أرشيف ناقص: مفيش llama-cli جواه، فالمشغّل القديم بيفضل
+        bad = os.path.join(work, "bad.zip")
+        with zipfile.ZipFile(bad, "w") as zf:
+            zf.writestr("build/bin/README.txt", "not a runner")
+        binary2, problem2 = ain_brain.install_runner(bad, runner_dir)
+        check(binary2 is None, "an archive without llama-cli was accepted")
+        check(problem2, "the failure was not explained")
+        check(os.path.isfile(binary) and open(binary, encoding="utf-8").read() == "binary",
+              "the working runner was destroyed by a failed install")
+        check(not os.path.isdir(runner_dir + ".new"), "the staging folder was left behind")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_whisper_install_keeps_the_working_files_on_failure():
+    """فك أرشيف whisper: بينقل بعد ما يلاقي المشغّل، والفشل مابيلمسش اللي موجود."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import zipfile
+    h = home()
+    os.environ["AIN_HOME"] = h
+    work = tempfile.mkdtemp(prefix="ain_whisper_")
+    try:
+        for mod in ("ain_brain", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        target = os.path.join(h, "brain", "whisper")
+        os.makedirs(target, exist_ok=True)
+        good = os.path.join(work, "good.zip")
+        with zipfile.ZipFile(good, "w") as zf:
+            zf.writestr("main", "whisper binary")
+            zf.writestr("libwhisper.txt", "lib")
+        binary, problem = ain_live.install_whisper_archive(good, target)
+        check(binary, "the good archive did not install a whisper binary: %s" % problem)
+        check(os.path.isfile(os.path.join(target, "libwhisper.txt")), "the archive contents did not land")
+        bad = os.path.join(work, "bad.zip")
+        with zipfile.ZipFile(bad, "w") as zf:
+            zf.writestr("notes.txt", "not a whisper build")
+        binary2, problem2 = ain_live.install_whisper_archive(bad, target)
+        check(binary2 is None, "an archive without a whisper binary was accepted")
+        check(problem2, "the failure was not explained")
+        check(os.path.isfile(os.path.join(target, "libwhisper.txt")),
+              "a failed whisper install removed files that were already working")
+        check(not os.path.isdir(os.path.join(target, ".staging")), "the staging folder was left behind")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@test
+def test_no_published_digest_means_no_install():
+    """من غير بصمة منشورة مفيش تسطيب: الحجم مش تأكيد، والكود لازم يقولها."""
+    brain = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
+    live = open(os.path.join(ROOT, "ain_live.py"), encoding="utf-8").read()
+    check("size is not verification" in brain, "the brain path does not say size is not verification")
+    check("size is not verification" in live, "the whisper path does not say size is not verification")
+    check("sha256=runner_sha" in brain, "the runner download does not verify the published digest")
+    check("sha256=published_sha" in brain, "the model download does not verify the published digest")
+    check("sha256=asset_sha" in live, "the whisper runner download does not verify the digest")
+    check("sha256=model_sha" in live, "the whisper model download does not verify the digest")
+    check("install_runner(" in brain and "install_whisper_archive(" in live,
+          "an install path still extracts straight over the working copy")
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
