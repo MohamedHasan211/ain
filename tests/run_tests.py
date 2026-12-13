@@ -2938,6 +2938,171 @@ def test_the_toast_carries_the_text_instead_of_escaping_it():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_add_refuses_a_file_over_the_read_cap():
+    """ملف أكبر من سقف القراءة: ain add يقوله بالاسم بدل ما يحمّله في الذاكرة."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_big_")
+    try:
+        big = os.path.join(work, "huge.log")
+        with open(big, "wb") as fh:
+            fh.seek(65 * 1024 * 1024)
+            fh.write(b"x")
+        code, out = run(["--lang", "en", "add", work], h)
+        check(code == 0, "add exited %d on an oversized file: %s" % (code, out[-400:]))
+        check("larger than" in out,
+              "the refusal does not say the file is too big: %s" % out[-500:])
+        check("huge.log" in out,
+              "the refusal does not name the file it skipped: %s" % out[-500:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_every_reader_refuses_a_file_over_the_cap():
+    """كل قارئ (نص، PDF، DOCX) بيرفض الملف الكبير قبل ما يفتحه."""
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_cap_")
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_mem"):
+            sys.modules.pop(mod, None)
+        import ain_mem
+        old_cap = ain_mem.MAX_FILE_BYTES
+        ain_mem.MAX_FILE_BYTES = 1024
+        try:
+            paths = {}
+            for name in ("a.txt", "a.pdf", "a.docx"):
+                paths[name] = os.path.join(work, name)
+                with open(paths[name], "wb") as fh:
+                    fh.write(b"x" * 4096)
+            readers = (("a.txt", ain_mem.read_text_file),
+                       ("a.pdf", ain_mem.pdf_text),
+                       ("a.pdf", ain_mem._pdf_builtin),
+                       ("a.docx", ain_mem.docx_text))
+            for name, fn in readers:
+                try:
+                    fn(paths[name])
+                except ain_mem.FileTooBig:
+                    continue
+                raise AssertionError("%s read a file over the cap" % fn.__name__)
+        finally:
+            ain_mem.MAX_FILE_BYTES = old_cap
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_auto_budget_is_spent_in_seconds_not_pages():
+    """ميزانية الجولة بالثواني: مصدر بياخد ١٠٠ ثانية بياكل الميزانية، مش صفحة واحدة."""
+    import types
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_mem", "ain_auto", "ain_learn"):
+            sys.modules.pop(mod, None)
+        import ain_auto
+
+        class Clock:
+            def __init__(self):
+                self.now = 1000.0
+
+            def time(self):
+                return self.now
+
+        clock = Clock()
+        calls = []
+
+        fake = types.ModuleType("ain_learn")
+        fake.SUBJECTS = ["demo"]
+        fake.load_state = lambda: {}
+        fake.sources_for = lambda subject: [
+            {"name": "s%d" % i, "url": "https://s%d.example/" % i} for i in range(4)]
+
+        def cmd_learn(args):
+            calls.append(args.seconds)
+            clock.now += 100.0
+
+        fake.cmd_learn = cmd_learn
+        real_time = ain_auto.time
+        real_learn = sys.modules.get("ain_learn")
+        sys.modules["ain_learn"] = fake
+        ain_auto.time = clock
+        try:
+            result = ain_auto.learn_once({"seconds_budget": 300}, "run-test")
+        finally:
+            ain_auto.time = real_time
+            if real_learn is None:
+                sys.modules.pop("ain_learn", None)
+            else:
+                sys.modules["ain_learn"] = real_learn
+        check(len(calls) == 3,
+              "a 300 second budget let %d sources run, 100 seconds each" % len(calls))
+        check(abs(float(result.get("seconds") or 0) - 300.0) < 1.0,
+              "the round reports %r seconds spent" % (result.get("seconds"),))
+        check(result.get("pages") == 0,
+              "the round counted %r pages" % (result.get("pages"),))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_config_set_memory_refuses_while_live_is_running():
+    """نقل الذاكرة وعين شغال: بيقف ويقول، والقديم ما يتشالش ولا يتنقلش."""
+    if os.name == "nt":
+        return  # القفل على ويندوز msvcrt؛ الحالة دي بتتغطى على لينكس
+    import importlib
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_move_")
+    helper = None
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain", "ain_mem", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        lock_path = ain_live._lock_handle()
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        holder = ("import fcntl, sys, time\n"
+                  "fh = open(sys.argv[1], 'w')\n"
+                  "fcntl.flock(fh, fcntl.LOCK_EX)\n"
+                  "print('locked', flush=True)\n"
+                  "time.sleep(120)\n")
+        helper = subprocess.Popen([sys.executable, "-c", holder, lock_path],
+                                  stdout=subprocess.PIPE, text=True)
+        helper.stdout.readline()
+        old_mem = os.path.join(h, "memory")
+        os.makedirs(os.path.join(old_mem, "pages"), exist_ok=True)
+        with open(os.path.join(old_mem, "pages", "one.txt"), "w", encoding="utf-8") as fh:
+            fh.write("نص")
+        target = os.path.join(work, "newmem")
+        os.makedirs(target, exist_ok=True)
+        code, out = run(["--lang", "en", "config", "set", "memory", target], h)
+        check(code == 2, "config set memory exited %d while live was running: %s"
+              % (code, out[-400:]))
+        check("running right now" in out, "the refusal is not explained: %s" % out[-500:])
+        check(os.path.exists(os.path.join(old_mem, "pages", "one.txt")),
+              "the old memory tree was removed while live was running")
+        check(not os.path.exists(os.path.join(target, "pages", "one.txt")),
+              "the tree was copied even though the move was refused")
+        cfg = os.path.join(h, "config.json")
+        if os.path.exists(cfg):
+            with open(cfg, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            check((saved.get("paths") or {}).get("memory") != target,
+                  "the settings moved to the new folder anyway")
+    finally:
+        if helper is not None and helper.poll() is None:
+            helper.kill()
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
