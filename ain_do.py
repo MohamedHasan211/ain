@@ -1571,8 +1571,19 @@ try {
 """
 
 
-def send_unicode_keys(text):
-    """كيبورد: بيكتب النص حرف حرف عن طريق SendInput. بيرجع True لو بعت."""
+def foreground_hwnd():
+    """مقبض النافذة اللي في المقدمة دلوقت. صفر على غير ويندوز."""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def send_unicode_char(ch):
+    """بيبعت حرف واحد بـSendInput. بيرجع True لو اتبعت."""
     if os.name != "nt":
         return False
     import ctypes
@@ -1594,14 +1605,40 @@ def send_unicode_keys(text):
     KEYEVENTF_UNICODE = 0x0004
     KEYEVENTF_KEYUP = 0x0002
     sent = 0
+    for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+        inp = INPUT(type=1)
+        inp.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=flags, time=0,
+                            dwExtraInfo=ctypes.pointer(ctypes.c_ulong(0)))
+        if user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)):
+            sent += 1
+    return sent > 0
+
+
+def type_into_window(text, expect_hwnd=0, get_foreground=None, send=None, pause=0.002):
+    """بيكتب النص حرف حرف، وبيقف أول ما المقدمة تسيب النافذة اللي اتفقنا عليها.
+
+    قبل كده الكيبورد كان بيبعت للنافذة اللي في المقدمة وقت البعت، فلو التركيز
+    اتحرك في النص الكلام كان بيروح لنافذة تانية. دلوقت بنسأل قبل كل حرف، وبنقف.
+    بيرجع (عدد الحروف اللي اتبعتت، السبب). السبب فاضي يعني النص كله اتبعت.
+    """
+    get_foreground = get_foreground or foreground_hwnd
+    send = send or send_unicode_char
+    if expect_hwnd and get_foreground() != expect_hwnd:
+        return 0, "no_focus"
+    sent = 0
     for ch in text:
-        for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
-            inp = INPUT(type=1)
-            inp.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=flags, time=0,
-                                dwExtraInfo=ctypes.pointer(ctypes.c_ulong(0)))
-            if user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)):
-                sent += 1
-            time.sleep(0.002)
+        if expect_hwnd and get_foreground() != expect_hwnd:
+            return sent, "focus_changed"
+        if send(ch):
+            sent += 1
+        if pause:
+            time.sleep(pause)
+    return sent, ""
+
+
+def send_unicode_keys(text):
+    """كيبورد: بيكتب النص حرف حرف عن طريق SendInput. بيرجع True لو بعت."""
+    sent, _why = type_into_window(text)
     return sent > 0
 
 
@@ -1621,6 +1658,7 @@ def cmd_write(args):
         win = ain_live.window_now()
     except Exception:
         pass
+    expect = int((win or {}).get("hwnd") or 0)
     if win:
         say("  النافذة: %s — %s" % (win.get("exe", "؟"), (win.get("title") or "")[:70]))
     say("  النص: %s" % text[:120])
@@ -1647,16 +1685,32 @@ def cmd_write(args):
 
         if not ok:
             say("  UI Automation مقدرش يحط النص (%s)." % (detail or "سبب مش معروف"))
-            say("  بجرب الكيبورد (SendInput)...")
-            sent = send_unicode_keys(text)
-            if sent:
-                how = "كيبورد (SendInput)"
-                detail = "اتبعت بالكيبورد، ومش متأكد إن النافذة استقبلته"
-                say("  اتبعت. الحقيقة: مش قادر أتأكد إن النص دخل فعلاً.")
-            else:
+            # F57: الكيبورد بيكتب للنافذة اللي في المقدمة وقت البعت، فبنتأكد إنها
+            # هي هي النافذة اللي اتسجلت، وبنقف أول ما التركيز يتحرك بدل ما النص
+            # يروح لنافذة تانية. اللي دخل بيقول كام حرف دخل، مش "اتبعت".
+            if expect and foreground_hwnd() != expect:
                 how = "ولا واحد"
-                detail = "UI Automation فشل، والكيبورد فشل"
-                say("  الكيبورد كمان فشل. النص مش اتكتب.")
+                detail = "no_focus"
+                say2("  النافذة اللي في المقدمة اتغيرت، فمفيش حاجة اتكتبت. مش هبعت النص لنافذة مش عارفها.",
+                     "  the window in front changed, so nothing was typed. I will not send text to a window I do not know.")
+            else:
+                say("  بجرب الكيبورد (SendInput)...")
+                sent, why = type_into_window(text, expect)
+                if why == "focus_changed":
+                    how = "كيبورد (SendInput)"
+                    detail = "focus_changed after %d characters" % sent
+                    say2("  التركيز اتحرك من النافذة بعد %d حرف، فوقفت علشان مابعتش الباقي لنافذة تانية." % sent,
+                         "  the focus left the window after %d characters, so I stopped instead of sending the rest to another window." % sent)
+                    say2("  اللي اتكتب ناقص: %s" % text[:sent],
+                         "  what went in, incomplete: %s" % text[:sent])
+                elif sent:
+                    how = "كيبورد (SendInput)"
+                    detail = "sent by keyboard, not verified"
+                    say("  اتبعت. الحقيقة: مش قادر أتأكد إن النص دخل فعلاً.")
+                else:
+                    how = "ولا واحد"
+                    detail = "uia_failed_keyboard_failed"
+                    say("  الكيبورد كمان فشل. النص مش اتكتب.")
 
         log_line(handle, {"how": how, "ok": ok, "detail": detail})
     finally:
