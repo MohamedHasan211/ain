@@ -832,15 +832,14 @@ _real_fdopen = os.fdopen
 def _guarded_fdopen(fd, mode="r", *a, **k):
     mode = mode or "r"
     if any(ch in mode for ch in "wa+"):
-        path = None
-        try:
-            path = os.readlink("/proc/self/fd/%d" % fd)
-        except (OSError, TypeError, ValueError):
-            path = None
+        # نفس البحث اللي fchmod/fchown بيستخدموه: الواصف اللي المهارة فتحته
+        # بنفسها معروف من غير /proc، وده اللي بيخلي tempfile يشتغل على ويندوز.
+        path = _fd_path(fd)
         if path is None or not _inside(path):
             raise PermissionError(
                 "عين: مش بفتح واصف ملف للكتابة من غير مسار أعرفه / "
-                "ain: will not open a file descriptor for writing without a path it can check")
+                "ain: will not open a file descriptor for writing without a path it can check: %r"
+                % (path,))
     return _real_fdopen(fd, mode, *a, **k)
 
 
@@ -929,13 +928,28 @@ def _guarded_os_open(path, flags, *a, **k):
         _check(path, "w")
     fd = _real_os_open(path, flags, *a, **k)
     try:
-        _FD_PATHS[int(fd)] = os.fsdecode(os.fspath(path))
+        # بنسجّل المسار محوّل لمساره الحقيقي: ويندوز بيرجّع أسماء 8.3
+        # (C:\\Users\\RUNNER~1\\...) و«الفولدر اللي أنا فيه» بيتكتب بالاسم الطويل،
+        # فمقارنة نصّين من الشكلين بتفشل من غير سبب.
+        _FD_PATHS[int(fd)] = os.path.realpath(os.fsdecode(os.fspath(path)))
     except (TypeError, ValueError):
         pass
     return fd
 
 
 os.open = _guarded_os_open
+_real_os_close = os.close
+
+
+def _guarded_os_close(fd):
+    try:
+        _FD_PATHS.pop(int(fd), None)
+    except (TypeError, ValueError):
+        pass
+    return _real_os_close(fd)
+
+
+os.close = _guarded_os_close
 
 def _guard_link(what, real):
     def _wrapped(src, dst, *a, **k):
