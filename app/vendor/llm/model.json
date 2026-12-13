@@ -13,7 +13,11 @@
       "source": "https://huggingface.co/bartowski/ALLaM-AI_ALLaM-7B-Instruct-preview-GGUF/tree/main",
       "minRamGb": 16,
       "license": "apache-2.0",
-      "langs": ["ar", "en"]
+      "langs": [
+        "ar",
+        "en"
+      ],
+      "label_en": "ALLaM 7B (Arabic first)"
     },
     "qwen-7b-q3": {
       "id": "qwen-7b-q3",
@@ -26,7 +30,11 @@
       "source": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/tree/main",
       "minRamGb": 16,
       "license": "apache-2.0",
-      "langs": ["ar", "en"]
+      "langs": [
+        "ar",
+        "en"
+      ],
+      "label_en": "Qwen2.5 7B (3-bit)"
     },
     "qwen-3b": {
       "id": "qwen-3b",
@@ -39,7 +47,11 @@
       "source": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/tree/main",
       "minRamGb": 8,
       "license": "apache-2.0",
-      "langs": ["ar", "en"]
+      "langs": [
+        "ar",
+        "en"
+      ],
+      "label_en": "Qwen2.5 3B"
     },
     "qwen-1.5b": {
       "id": "qwen-1.5b",
@@ -52,7 +64,11 @@
       "source": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/tree/main",
       "minRamGb": 4,
       "license": "apache-2.0",
-      "langs": ["ar", "en"]
+      "langs": [
+        "ar",
+        "en"
+      ],
+      "label_en": "Qwen2.5 1.5B (the same model as ain brain)"
     },
     "qwen-coder-1.5b": {
       "id": "qwen-coder-1.5b",
@@ -65,7 +81,10 @@
       "source": "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/tree/main",
       "minRamGb": 4,
       "license": "apache-2.0",
-      "langs": ["en"]
+      "langs": [
+        "en"
+      ],
+      "label_en": "Qwen2.5-Coder 1.5B (code)"
     }
   },
   "runtime": {
