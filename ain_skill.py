@@ -852,8 +852,12 @@ def cmd_skills(args):
             return 2
         _meta = load_meta(safe) or {}
         if (_meta.get("writer") or "") != "template":
-            say2("  دي مهارة كتبها الموديل، ومحدش راجعها. بتشغّلها على مسؤوليتك.",
-                 "  this skill was written by the model and nobody reviewed it. Running it is your call.")
+            # مش بنشغّل كود كتبه الموديل بصلاحيات محمد: مفيش حبس، فمفيش تشغيل.
+            say2("  دي مهارة كتبها الموديل، ومش هشغّلها: مش قادر أحدّد هي تقدر تلمس إيه.",
+                 "  this skill was written by the model and I will not run it: I cannot limit what it can touch.")
+            say2("  الكود محفوظ: ain skills show %s" % safe,
+                 "  the code is saved: ain skills show %s" % safe)
+            return 2
         name = args.name
         extra = [a for a in (args.rest or []) if a != "--"]
         run, why = run_skill(name, extra)
