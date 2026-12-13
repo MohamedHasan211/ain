@@ -1677,7 +1677,7 @@ def cmd_config(args):
                 say("  %-7s %s  (الافتراضي)" % (key, where))
                 say("          %s" % label)
         say("")
-        say("النقل: ain config set memory D:\\ain-data")
+        say("النقل: ain config set memory ~/ain-data")
         say(READONLY_NOTE)
         return 0
 
