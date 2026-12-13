@@ -382,9 +382,9 @@ def wants_mic(argv=None):
 
 
 def run(argv=None):
-    """بيفحص الجهاز وبيطبع سطر لكل جزء. بيرجع عدد الحاجات اللي مش شغالة."""
-    with_mic = wants_mic(argv)
+    """بيفحص الجهاز وبيطبع سطر لكل جزء. بيرجع 0 لما كل الفحوصات اشتغلت."""
     global _LANG
+    with_mic = wants_mic(argv)
     # ain.py بينده doctor قبل البارسر، فإعداد اللغة ما اتعملش لسه: بنقرا نفس اللي
     # ain.py بيقراه. --lang ar بيحط AIN_BIDI=1، وغير كده الإنجليزي.
     import ain_io
@@ -392,14 +392,17 @@ def run(argv=None):
     ain_core.out_config(mode=ain_core.out_mode(), lang=_LANG, cmd="ain doctor")
     _pair("عين: فحص الجهاز ده", "ain: checking this machine")
     _pair("  كل سطر بيقول شغال، أو مش شغال، أو مقدرتش أختبره هنا — والسبب معاه.",
-         "  every line says works, does not work, or could not test here - with the reason.")
+          "  every line says works, does not work, or could not test here - with the reason.")
     say("")
     counts = {WORKS: 0, BROKEN: 0, UNTESTED: 0}
     broken = 0
+    crashed = 0
     for name_ar, name_en, fn in CHECKS:
         try:
             code, ar, en = fn(with_mic) if fn is check_microphone else fn()
         except Exception as exc:
+            # الفحص نفسه ما اشتغلش: ده مش حكم على الجهاز، ده عطل في الفحص.
+            crashed += 1
             code, ar, en = (BROKEN, "الفحص نفسه وقع (%s)" % str(exc)[:80],
                             "the check itself raised (%s)" % str(exc)[:80])
         counts[code] = counts.get(code, 0) + 1
@@ -415,8 +418,11 @@ def run(argv=None):
          % (counts[WORKS], counts[BROKEN], counts[UNTESTED]))
     _pair("  " + NOTES["readonly"][0], "  " + NOTES["readonly"][1])
     _pair(READONLY_NOTE, _readonly_note_en())
-    # كود الخروج هو عدد اللي مش شغال، عشان سكربت يقدر يعتمد عليه. الفحص نفسه
-    # ما وقعش، فالكلمة "FAILED" مش مكانها هنا: السطور فوق هي الحكم.
-    if broken:
-        soft_exit()
-    return broken
+    # كود الخروج صفر لما الفحص كله اشتغل، حتى لو فيه أجزاء مش شغالة: "whisper
+    # مش متسطّب" حكم على الجهاز، مش فشل للفحص - والعداد في سطر الخلاصة هو اللي
+    # سكربت بيقراه. install.ps1 بيعتبر أي كود غير صفر فشل تثبيت، وdoctor على
+    # قايمته، فكود = عدد المشاكل كان هيخلي كل تثبيت عادي يبان فاشل.
+    if crashed:
+        return 2
+    soft_exit()
+    return 0
