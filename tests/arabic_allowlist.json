@@ -48,6 +48,60 @@
    "scope": "low",
    "count": 6,
    "why": "Arabic letter pairs used to normalize text in _plain(); regex data"
+  },
+  {
+   "file": "ain_win.py",
+   "scope": "route",
+   "count": 34,
+   "why": "the words route() compares against to pick a command; never printed"
+  },
+  {
+   "file": "ain_win.py",
+   "scope": "words",
+   "count": 30,
+   "why": "stop words handed to _words() so the leftover words are the argument"
+  },
+  {
+   "file": "ain_win.py",
+   "scope": "EXPLICIT",
+   "count": 13,
+   "why": "program names the user says, mapped to the real executable; never printed"
+  },
+  {
+   "file": "ain_win.py",
+   "scope": "BROWSER_WORDS",
+   "count": 2,
+   "why": "the words that mean browser, matched against the request"
+  },
+  {
+   "file": "ain_win.py",
+   "scope": "AR_DOWNLOADS",
+   "count": 1,
+   "why": "the words that mean the downloads folder, matched against the request"
+  },
+  {
+   "file": "ain_do.py",
+   "scope": "TYPE_AR",
+   "count": 7,
+   "why": "folder names organize creates on disk; printing the English name would name a folder that is not there"
+  },
+  {
+   "file": "ain_do.py",
+   "scope": "KIND_AR",
+   "count": 5,
+   "why": "the Arabic half of KIND_EN: every print site passes both to say2, so the English is next to it at line 764, 770 and 806"
+  },
+  {
+   "file": "ain_mem.py",
+   "scope": "STOP",
+   "count": 1,
+   "why": "the stopword set search drops before matching; never printed"
+  },
+  {
+   "file": "ain_goal.py",
+   "scope": "WATCH_WORDS",
+   "count": 5,
+   "why": "the words that mean watch this, matched against the goal text"
   }
  ],
  "allowed": [
