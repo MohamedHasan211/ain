@@ -223,10 +223,16 @@ def ago(ts):
 
 
 def elapsed_word(seconds):
+    # "0.0 ثانية" على شغل واخد 0.05 ثانية بيقرا كإن مفيش حاجة حصلت، و"20 دقيقة
+    # و0 ثانية" بيقرا كأنه آلة. الاتنين بيتقالوا بأرقام حقيقية.
+    if seconds < 0.1:
+        return "أقل من 0.1 ثانية"
     if seconds < 60:
         return "%.1f ثانية" % seconds
     minutes = int(seconds // 60)
     rest = int(seconds % 60)
+    if rest == 0:
+        return "%d دقيقة" % minutes
     return "%d دقيقة و%d ثانية" % (minutes, rest)
 
 
@@ -237,7 +243,20 @@ def elapsed_word(seconds):
 #   buffer:  ما تطبعش عربي مكسّر خالص — تجمّع الكلام وتكتبه في ملف UTF-8،
 #            وتطبع سطور إنجليزي قصيرة بالأرقام والمسار.
 _OUT = {"mode": "console", "lang": "ar", "lines": [], "facts": [], "cmd": "",
-        "keep": False}
+        "keep": False, "soft": False}
+
+
+def soft_exit():
+    """الأمر وقف على حالة عادية (مفيش فهرسة قديمة، الوكر مش متسطّب، مفيش نافذة).
+
+    كود الخروج 2 بيفضل 2، بس "FAILED" على الشاشة بتوهم المستخدم إن حاجة كسرت.
+    الأمر اللي حالته عادية بينادي الدالة دي قبل ما يرجّع.
+    """
+    _OUT["soft"] = True
+
+
+def out_soft():
+    return bool(_OUT["soft"])
 
 
 def out_config(mode="console", lang="ar", cmd=""):
