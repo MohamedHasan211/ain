@@ -6555,6 +6555,189 @@ def test_a_request_close_to_a_recipe_names_it_and_what_it_needs():
         shutil.rmtree(h, ignore_errors=True)
 
 
+@test
+def test_the_delete_log_records_a_code_and_the_reader_says_why():
+    """سبب المنع بيتخزن كود ثابت، والقارئ بيترجمه، واللوج القديم بيتقري برضه.
+
+    اللوج كان بيخزن "مش موجود" جملة عربي، فأي عرض إنجليزي كان هيطبعها زي ما
+    هي أو مايقولهاش. الكود الثابت بيتترجم في العرض، والجمل العربي القديم
+    اللي في اللوجات اللي موجودة على الديسك بيتفهم من غير ما نعيد كتابته.
+    """
+    h = home()
+    try:
+        code, out = run(["do", "delete", os.path.join(h, "ghost.txt"), "--yes"], h)
+        check(code == 2, "deleting a missing path did not report 2: %r" % out[:300])
+        logs_dir = os.path.join(h, "logs")
+        names = [n for n in os.listdir(logs_dir) if n.endswith(".jsonl")]
+        check(names, "no log was written")
+        body = ""
+        for name in names:
+            with open(os.path.join(logs_dir, name), encoding="utf-8") as fh:
+                body += fh.read()
+        check('"not_found"' in body, "the log does not hold a stable code: %r" % body[:400])
+        check("مش موجود" not in body, "the log still holds the Arabic sentence: %r" % body[:400])
+        code, out = run(["--lang", "ar", "do", "logs"], h)
+        check("مش موجود" in out, "the reader does not translate the code back: %r" % out[:400])
+        code, out = run(["--lang", "en", "do", "logs"], h)
+        check("not deleted: 1 (not found: 1)" in out,
+              "the English reader does not say why: %r" % out[:400])
+        check("[ar]" not in out, "the English reader leaks Arabic: %r" % out[:400])
+        # لوج قديم بالجمل العربي زي ما هو على الديسك
+        old = os.path.join(logs_dir, "delete-20200101-000000-0-9.jsonl")
+        with open(old, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"log": "delete", "at": "2020-01-01 00:00",
+                                 "mode": "permanent"}, ensure_ascii=False) + "\n")
+            fh.write(json.dumps({"path": "/x/y", "ok": False, "why": "فولدر نظام"},
+                                ensure_ascii=False) + "\n")
+        code, out = run(["--lang", "en", "do", "logs"], h)
+        check("a system folder: 1" in out,
+              "an old log with the Arabic reason is not read: %r" % out[:400])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_the_write_log_reader_says_how_the_text_went_in():
+    """لوج الكتابة كان بيسجل الطريقة والتفصيل ومحدش بيقراهم.
+
+    القارئ بقى يقول النص دخل إزاي: بالـ UI Automation ومتأكد، ولا اتبعت
+    بالكيبورد ومش متأكد، ولا مااتكتبش وليه. والرقم بيتقال بوحدته في اللغتين،
+    واللوج القديم اللي فيه الطريقة عربي بيتقري برضه.
+    """
+    h = home()
+    try:
+        logs_dir = os.path.join(h, "logs")
+        os.makedirs(logs_dir, exist_ok=True)
+
+        def write_log(name, how, ok, detail):
+            with open(os.path.join(logs_dir, name), "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"log": "write", "at": "2026-01-01 10:00",
+                                     "chars": 5}) + "\n")
+                fh.write(json.dumps({"how": how, "ok": ok, "detail": detail},
+                                    ensure_ascii=False) + "\n")
+
+        write_log("write-20260101-100000-1-1.jsonl", "uia_value", True, "value_ok")
+        write_log("write-20260101-100100-1-1.jsonl", "keyboard", False, "focus_changed:3")
+        write_log("write-20260101-100200-1-1.jsonl", "كيبورد (SendInput)", False,
+                  "focus_changed after 2 characters")
+        write_log("write-20260101-100300-1-1.jsonl", "keyboard", False, "sent_by_keyboard")
+        code, out = run(["--lang", "en", "do", "logs"], h)
+        check("written with UI Automation (ValuePattern)" in out,
+              "the reader does not say how it went in: %r" % out[:600])
+        check("sent with keyboard (SendInput), not verified" in out,
+              "the reader does not say the keyboard send was unverified: %r" % out[:600])
+        check("the text did not go in whole: the focus moved after 3 characters" in out,
+              "the detail does not carry its unit: %r" % out[:600])
+        check("the focus moved after 2 characters" in out,
+              "an old log is not read: %r" % out[:600])
+        check("[ar]" not in out, "the English reader leaks Arabic: %r" % out[:600])
+        check("recorded 0 of 1" not in out,
+              "a typing log still reports files: %r" % out[:600])
+        code, out = run(["--lang", "ar", "do", "logs"], h)
+        check("اتكتب عن طريق UI Automation" in out,
+              "the Arabic reader does not say how it went in: %r" % out[:600])
+        check("النص مش اتكتب كامل: التركيز اتحرك بعد 3 حرف" in out,
+              "the Arabic detail does not carry its unit: %r" % out[:600])
+        check("0 ملفات" not in out, "a typing log still reports files in Arabic: %r" % out[:600])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_a_clean_close_says_nothing_and_a_forced_one_says_so():
+    """القفل النضيف ما بيقولش حاجة، والإجباري والفاشل بيتقالوا.
+
+    القفل النضيف هو اللي طلبه، فسطر زيادة عليه ضجة. الإجباري معناه العملية
+    اتقتلت، وده ممكن يضيّع شغل مش متحفظ، فلازم يتقال. الفاشل معناه إنه لسه
+    مفتوح، فلازم يتقال ومعه اللي يعمله. والسجل بيشيل كود، واللوج القديم
+    اللي فيه الجملة بيتفهم من نصه.
+    """
+    h = home()
+    harness = os.path.join(h, "harness.py")
+    try:
+        with open(harness, "w", encoding="utf-8") as fh:
+            fh.write(
+                "import os, sys, types, io, contextlib, ctypes\n"
+                "sys.path.insert(0, os.environ['AIN_ROOT'])\n"
+                "import ain_core\n"
+                "ain_core.out_config(mode='console', lang='ar', cmd='ain do close')\n"
+                "import ain_do\n"
+                "ain_do.os.name = 'nt'\n"
+                "ain_do.time.sleep = lambda *a, **kw: None\n"
+                "state = {'alive': True, 'mode': 'clean'}\n"
+                "ain_do.list_windows = lambda: ([{'pid': 42, 'exe': 'notepad.exe',\n"
+                "                                 'title': 'N', 'hwnd': 7}]\n"
+                "                               if state['alive'] else [])\n"
+                "class FakeUser32:\n"
+                "    def PostMessageW(self, *a):\n"
+                "        if state['mode'] == 'clean':\n"
+                "            state['alive'] = False\n"
+                "ctypes.WinDLL = lambda *a, **kw: FakeUser32()\n"
+                "def run_case(label, mode, force):\n"
+                "    state['mode'] = mode\n"
+                "    state['alive'] = True\n"
+                "    def fake_run(args, **kw):\n"
+                "        if 'taskkill' in args and mode == 'forced':\n"
+                "            state['alive'] = False\n"
+                "        class R:\n"
+                "            returncode = 0\n"
+                "        return R()\n"
+                "    ain_do.subprocess.run = fake_run\n"
+                "    buf = io.StringIO()\n"
+                "    with contextlib.redirect_stdout(buf):\n"
+                "        ain_do.cmd_close(types.SimpleNamespace(\n"
+                "            target=['notepad'], pid=0, all=True, force=force, limit=10))\n"
+                "    print('CASE', label)\n"
+                "    print(buf.getvalue())\n"
+                "run_case('clean', 'clean', False)\n"
+                "run_case('forced', 'forced', True)\n"
+                "run_case('failed', 'failed', True)\n")
+        env = dict(os.environ, AIN_HOME=h, AIN_ROOT=ROOT)
+        env.pop("AIN_LANG", None)
+        res = subprocess.run([sys.executable, harness], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", env=env, timeout=120)
+        out = res.stdout or ""
+        check("CASE clean" in out, "the harness did not run: %r" % (out[-400:] + (res.stderr or "")[-400:]))
+        clean = out.split("CASE clean")[1].split("CASE forced")[0]
+        forced = out.split("CASE forced")[1].split("CASE failed")[0]
+        failed = out.split("CASE failed")[1]
+        check("اتقفل بالإجبار" not in clean and "مش قادر أقفله" not in clean,
+              "a clean close still says something extra: %r" % clean[:400])
+        check("اتقفل بالإجبار" in forced,
+              "a forced close does not say the process was killed: %r" % forced[:400])
+        check("مش متحفظ" in forced,
+              "a forced close does not warn about unsaved work: %r" % forced[:400])
+        check("مش قادر أقفله" in failed,
+              "a failed close does not say it did not close: %r" % failed[:400])
+        check("--force" in failed,
+              "a failed close does not say what to do: %r" % failed[:400])
+        # السجل بيشيل كود، والقارئ بيقوله بس لما القفل ما يبقاش نضيف
+        logs_dir = os.path.join(h, "logs")
+        body = ""
+        for name in os.listdir(logs_dir):
+            with open(os.path.join(logs_dir, name), encoding="utf-8") as fh:
+                body += fh.read()
+        check('"close_forced"' in body and '"close_failed"' in body,
+              "the close log does not hold the result codes: %r" % body[:600])
+        code, out = run(["--lang", "en", "do", "logs"], h)
+        check("closed by force: 1" in out, "the reader does not report a forced close: %r" % out[:600])
+        check("did not close: 1" in out, "the reader does not report a failed close: %r" % out[:600])
+        check("closed cleanly" not in out, "the reader reports the clean close too: %r" % out[:600])
+        check("[ar]" not in out, "the English reader leaks Arabic: %r" % out[:600])
+        # لوج قديم بالجملة الحر، من غير كود
+        old = os.path.join(logs_dir, "close-20200101-000000-0-9.jsonl")
+        with open(old, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"log": "close", "at": "2020-01-01 00:00"}) + "\n")
+            fh.write(json.dumps({"exe": "notepad.exe", "pid": 7, "title": "N",
+                                 "how": "WM_CLOSE ثم taskkill /F", "closed": True},
+                                ensure_ascii=False) + "\n")
+        code, out = run(["--lang", "en", "do", "logs"], h)
+        check(out.count("closed by force: 1") == 2,
+              "an old record with the sentence is not mapped to a code: %r" % out[:600])
+        check("recorded 0 of 1" not in out,
+              "a close log still reports files: %r" % out[:600])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
