@@ -5777,6 +5777,131 @@ def test_the_folder_exclusion_lines_are_english_in_every_count():
               "this line is still Arabic in English mode: %r -> %r" % (line, out))
 
 
+@test
+def test_the_help_says_what_delete_can_do():
+    """HIGH-3: المساعدة ما تقولش "مفيش مسح خالص" وفيه --permanent بيمسح نهائي.
+
+    الجملة القديمة كانت أول حاجة بيقراها المستخدم عن الأداة، وكانت غلط في
+    اللغتين. الاختبار بيمسك الوعد الكاذب وبيتأكد إن البديل بيقول الحقيقة.
+    """
+    h = home()
+    try:
+        code, out = run(["--lang", "en", "--help"], h)
+        check("never deletes anything." not in out,
+              "the English help still promises the tool never deletes: %r" % out[:400])
+        check("--permanent" in out and "no undo" in out,
+              "the English help does not say what --permanent does: %r" % out[:400])
+        code_ar, out_ar = run(["--lang", "ar", "--help"], h)
+        check("مفيش مسح خالص" not in out_ar,
+              "the Arabic help still promises the tool never deletes: %r" % out_ar[:400])
+        check("--permanent" in out_ar,
+              "the Arabic help does not mention --permanent: %r" % out_ar[:400])
+        code_do, out_do = run(["--lang", "en", "do", "--help"], h)
+        check("Recycle Bin by default" in out_do,
+              "do --help does not say what the default delete is: %r" % out_do[:400])
+        check("permanent" in out_do,
+              "do --help does not mention --permanent: %r" % out_do[:400])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_readme_does_not_promise_that_nothing_deletes():
+    """HIGH-3: الـREADME هو اللي بيتقري قبل أي أمر، فما ينفعش يعد بوعد كاذب."""
+    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+        text = fh.read()
+    for bad in ("مفيش أي أمر بيمسح", "ما بيمسحش حاجة،", "never deletes anything."):
+        check(bad not in text,
+              "the README still promises that nothing deletes: %r" % bad)
+    check("--permanent" in text,
+          "the README does not say what --permanent does")
+
+
+@test
+def test_permanent_delete_says_it_cannot_be_undone():
+    """HIGH-3: --permanent بيقول قبل ما ينفّذ إن مفيش ترجيع، واللوج بيقول نفس الكلام."""
+    h = home()
+    tree = tempfile.mkdtemp(prefix="ain_del_")
+    try:
+        victim = os.path.join(tree, "gone.txt")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("bye\n")
+        code, out = run(["--lang", "en", "do", "delete", victim, "--permanent"], h)
+        check("no undo" in out,
+              "the plan does not say a permanent delete has no undo: %r" % out[:500])
+        check(os.path.exists(victim), "the plan deleted the file")
+        code2, out2 = run(["--lang", "en", "do", "delete", victim, "--permanent", "--yes"], h)
+        check(not os.path.exists(victim), "the permanent delete did not delete: %r" % out2[:500])
+        check("permanent delete: 1 file will be removed now" in out2,
+              "the run does not warn before it acts: %r" % out2[:500])
+        log = log_of(out2)
+        check(log and os.path.exists(log), "no delete log was written: %r" % out2[:500])
+        with open(log, encoding="utf-8") as fh:
+            head = fh.readline()
+        check("cannot restore" in head,
+              "the permanent delete log does not say it cannot restore: %r" % head)
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_goal_list_names_a_goal_that_exists():
+    """MED-3: سطر "تشيل هدف" كان بيقول ain goal remove 2 وفيه هدف واحد بس.
+
+    الأمر اللي الأداة بتطبعه لازم يشتغل. الاختبار بيقارن الرقم اللي في السطر
+    بالأرقام اللي في القايمة نفسها.
+    """
+    h = home()
+    try:
+        code, out = run(["--lang", "en", "goal", "list"], h)
+        ids = re.findall(r"^  #(\d+)", out, re.M)
+        check(ids, "goal list shows no goals: %r" % out[:400])
+        found = re.search(r"remove a goal: ain goal remove (\d+)", out)
+        check(found, "the hint does not name a goal to remove: %r" % out[:400])
+        check(found.group(1) in ids,
+              "the hint names goal %s but the list has %r" % (found.group(1), ids))
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_loop_is_not_reported_as_running_when_nothing_runs_it():
+    """MED-4: ain goal list ما تقولش "شغال" وفيه مفيش حاجة بتمشي اللوب.
+
+    ain goal run هو اللي بيمشي اللوب، ومفيش مجدول بيناديه، فالحالة الافتراضية
+    لازم تكون "مش شغال" مع اسم الأمر اللي بيشغّله.
+    """
+    h = home()
+    try:
+        code, out = run(["--lang", "en", "goal", "list"], h)
+        check("the loop: running" not in out,
+              "the loop is reported as running on a fresh data folder: %r" % out[:400])
+        check("the loop: not running" in out,
+              "the loop does not say it is not running: %r" % out[:400])
+        check("ain goal run" in out,
+              "the loop does not name the command that runs it: %r" % out[:400])
+        # ولو المستخدم وقّفه، السطر يقول متوقف
+        run(["--lang", "en", "goal", "stop"], h)
+        code2, out2 = run(["--lang", "en", "goal", "list"], h)
+        check("the loop: stopped" in out2,
+              "a stopped loop is not reported as stopped: %r" % out2[:400])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_live_status_does_not_describe_watching_as_happening():
+    """MED-5: live status كان بيقول "شغال دلوقت: لأ" وبعده بيوصف البص كأنه بيحصل."""
+    h = home()
+    try:
+        code, out = run(["--lang", "en", "live", "status"], h)
+        check("running now: no" in out, "live status does not say it is not running: %r" % out[:400])
+        check("settings when it runs:" in out,
+              "the settings line is not labelled as settings: %r" % out[:400])
+        check("audio running" not in out,
+              "the settings line still reads as if it were happening: %r" % out[:400])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
