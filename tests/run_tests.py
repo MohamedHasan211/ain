@@ -2619,6 +2619,98 @@ def test_delete_without_yes_touches_nothing():
         shutil.rmtree(h, ignore_errors=True)
 
 
+# --------------------------------- الدفعة التالتة (F39، F66)
+@test
+def test_the_space_check_counts_the_extracted_runner_too():
+    """المساحة المطلوبة بتحسب الأرشيف + اللي بيتفك منه + الموديلات."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        total = ain_brain.download_footprint(100, 50, [1000, 200])
+        check(total == 100 + 50 + 150 + 1200,
+              "the footprint does not count the extracted runner: %s" % total)
+        source = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
+        check("need_total = download_footprint(" in source,
+              "ain brain setup does not use the footprint for its free-space check")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_live_stop_does_not_kill_a_process_it_did_not_start():
+    """ملف pid قديم بيشاور على عملية تانية: live stop مايقتلهاش."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    proc = None
+    try:
+        for mod in ("ain_core", "ain_brain", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        pid_path = ain_live.PID_PATH
+        os.makedirs(os.path.dirname(pid_path), exist_ok=True)
+        with open(pid_path, "w", encoding="utf-8") as fh:
+            fh.write(str(proc.pid))
+        # سجل قفل بيشاور على العملية دي كمان: لازم يتأكد إنها عين قبل أي قتل،
+        # وهي مش عين، فمفيش حاجة تتقتل.
+        lock_record = os.path.join(os.path.dirname(pid_path), "live.lock")
+        with open(lock_record, "w", encoding="utf-8") as fh:
+            json.dump({"pid": proc.pid, "ain": os.path.join(ROOT, "ain.py"),
+                       "home": os.path.abspath(h), "started": 0}, fh)
+        code, out = run(["--lang", "en", "live", "stop"], h)
+        check(code == 0, "live stop exited %d on a stale pid file: %s" % (code, out[-300:]))
+        check(proc.poll() is None, "live stop killed a process it did not start")
+        check("kill" not in out.lower() or "no process was killed" in out.lower(),
+              "the output does not say what happened: %s" % out[-300:])
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_window_asks_before_it_deletes():
+    """نافذة ain: المسح بيسأل، وبيتنفّذ بـ--yes بس، والملغى مايمسحش حاجة."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_win"):
+            sys.modules.pop(mod, None)
+        import ain_win
+        importlib.reload(ain_win)
+        plan = ["do", "delete", "/tmp/whatever.txt"]
+        check(ain_win.needs_confirmation(plan), "a delete plan was not marked as needing confirmation")
+        check(ain_win.confirm_args(plan, False) is None,
+              "a cancelled delete still produced a command to run")
+        confirmed = ain_win.confirm_args(plan, True)
+        check(confirmed == plan + ["--yes"],
+              "a confirmed delete does not carry --yes: %s" % confirmed)
+        # مش مسح: مفيش تأكيد، والأمر زي ما هو
+        other = ["do", "organize", "/tmp/x"]
+        check(not ain_win.needs_confirmation(other), "a non-delete command asked for confirmation")
+        check(ain_win.confirm_args(other, False) == other, "a non-delete command was dropped")
+        # ومفيش مسح بيتنفّذ من النافذة من غير ما يسأل
+        source = open(os.path.join(ROOT, "ain_win.py"), encoding="utf-8").read()
+        check("needs_confirmation(args)" in source, "the window never checks whether it must ask")
+        check("confirm_args(args, answer[\"yes\"])" in source,
+              "the window does not build the confirmed command from the answer")
+        check("cancelled: nothing was deleted." in source,
+              "a cancelled delete has no line saying nothing was deleted")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
