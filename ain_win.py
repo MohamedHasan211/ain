@@ -72,6 +72,26 @@ def _words(text, drop):
     return out
 
 
+def needs_confirmation(args):
+    """أوامر بتشيل حاجة: لازم تتأكد من النافذة قبل ما تتنفّذ."""
+    args = list(args or [])
+    return args[:2] == ["do", "delete"] and "--yes" not in args
+
+
+def confirm_args(args, yes):
+    """بيتنفّذ ولا لأ. لو المستخدم قال آه بنضيف --yes، ولو قال لأ بنرجّع None.
+
+    ain do delete بقى بيوقف بعد الخطة من غير --yes، فالنافذة لازم تسأل
+    وتضيف --yes بنفسها، وإلا هتقول «مسحت» وماتكونش مستية حاجة.
+    """
+    args = list(args or [])
+    if not needs_confirmation(args):
+        return args
+    if not yes:
+        return None
+    return args + ["--yes"]
+
+
 def run_capture(args, timeout=60):
     """يشغّل أمر ويجمع مخرجاته (للقراءة بس، مش للعرض)."""
     cmd = [sys.executable, AIN] + list(args) + ["--lang", "ar"]
@@ -271,6 +291,24 @@ def main_window():
         if reply:
             emit(reply)
         if args is not None:
+            if needs_confirmation(args):
+                answer = {"yes": False}
+                asked = threading.Event()
+
+                def ask():
+                    from tkinter import messagebox
+                    answer["yes"] = bool(messagebox.askyesno(
+                        "ain", "Delete this?\n\n%s\n\nIt goes to the Recycle Bin." %
+                        "\n".join(args[2:])))
+                    asked.set()
+
+                root.after(0, ask)
+                asked.wait()
+                confirmed = confirm_args(args, answer["yes"])
+                if confirmed is None:
+                    emit("cancelled: nothing was deleted.")
+                    return
+                args = confirmed
             emit("(" + note + ")")
             run(args, emit)
             return
