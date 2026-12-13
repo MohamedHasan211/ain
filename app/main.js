@@ -1,0 +1,302 @@
+'use strict';
+/* عين — العملية الرئيسية. كل حاجة محلية: مفيش سيرفر، مفيش تليمتري، مفيش نت غير
+   لما محمد يدوس «نزّل» أو «شوف تحديث».
+
+   النافذة دي غلاف. الحساب والحكم مش هنا: ain.py هو المحرّك، والنافذة بتناديه
+   كعملية منفصلة زي ما ain win بيعمل، فمفيش نسخة تانية من أي منطق. الحاجة
+   الوحيدة اللي النافذة بتحسبها بنفسها هي الحساب (app/math.js) لأن الرقم اللي
+   بيتعرض على الشاشة لازم يتعرض مع خطواته. */
+
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { spawn } = require('child_process');
+const storeMod = require('./store');
+const localmodel = require('./localmodel');
+const updater = require('./updater');
+const math = require('./math');
+const basisMod = require('./basis');
+
+app.setName('Ain');
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('disable-gpu');
+app.commandLine.appendSwitch('disable-gpu-compositing');
+app.commandLine.appendSwitch('disable-http-cache');
+
+const USER_DIR = app.getPath('userData');
+const LOG_FILE = path.join(USER_DIR, 'startup.log');
+const UI_DIR = path.join(__dirname, 'ui');
+const UI_FILES = ['index.html', 'app.js', 'ui.css', 'theme.css', 'i18n.js'];
+const ROOT = path.join(__dirname, '..');
+const PY = process.env.AIN_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+
+let win = null;
+let uiProblems = [];
+
+function log(m) {
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true });
+    fs.appendFileSync(LOG_FILE, new Date().toISOString() + '  ' + m + '\n', 'utf8');
+  } catch (e) {}
+}
+
+const store = storeMod.createStore({ dir: USER_DIR });
+
+function settings() { return store.settings(); }
+
+/* ---------- الموديل ---------- */
+let llmCache = { key: '', inst: null };
+function llm() {
+  const s = settings();
+  const key = String(s.modelDir || '');
+  if (llmCache.inst && llmCache.key === key) return llmCache.inst;
+  const inst = localmodel.createLocalModel({
+    dir: path.join(__dirname, 'vendor', 'llm'),
+    dataDir: USER_DIR,
+    modelDir: key,
+    ramGb: Math.round(os.totalmem() / 1073741824),
+    cpuCount: (os.cpus() || []).length || 4,
+    log: function (m) { log('llm: ' + m); },
+    stub: process.env.AIN_LLM_STUB ? function () { return process.env.AIN_LLM_STUB; } : null
+  });
+  try { inst.setChosen(s.model && s.model.fileName ? s.model : null); } catch (e) {}
+  llmCache = { key: key, inst: inst };
+  return inst;
+}
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) { try { win.webContents.send(channel, payload); } catch (e) {} }
+}
+
+/* ---------- المحرّك: ain.py كعملية منفصلة ---------- */
+function runAin(args, timeoutMs) {
+  return new Promise(function (resolve) {
+    const env = Object.assign({}, process.env, { AIN_LANG: settings().lang === 'en' ? 'en' : 'ar' });
+    let out = '', err = '', done = false;
+    let p;
+    try {
+      p = spawn(PY, [path.join(ROOT, 'ain.py')].concat(args), { cwd: ROOT, env: env, windowsHide: true });
+    } catch (e) {
+      return resolve({ ok: false, code: 'spawn', error: String(e && e.message || e) });
+    }
+    const timer = setTimeout(function () {
+      if (!done) { done = true; try { p.kill(); } catch (e) {} resolve({ ok: false, code: 'timeout', error: 'الأمر خد وقت أطول من اللازم', out: out, err: err }); }
+    }, timeoutMs || 20000);
+    p.stdout.on('data', function (d) { out += d.toString('utf8'); });
+    p.stderr.on('data', function (d) { err += d.toString('utf8'); });
+    p.on('error', function (e) {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      resolve({ ok: false, code: 'spawn', error: 'مش قادر أشغّل بايثون: ' + (e && e.message || e) });
+    });
+    p.on('close', function (code) {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      resolve({ ok: code === 0, code: code, out: out, err: err });
+    });
+  });
+}
+
+/* ---------- السؤال ---------- */
+function systemPrompt(lang, working) {
+  const base = lang === 'en'
+    ? 'You are Ain, a local assistant. Answer in English, plainly, in at most six short sentences. If you are not sure, say so. Never invent facts, numbers or citations.'
+    : 'انت «عين»، مساعد محلي على جهاز صاحبه. رد بالمصري، بجمل قصيرة، ست جمل بالكتير. لو مش متأكد قول إنك مش متأكد. ممنوع تألّف معلومة أو رقم أو مصدر.';
+  if (!working) return base;
+  return base + (lang === 'en'
+    ? ' The app already computed this expression exactly: ' + working.expression + ' = ' + working.value + '. Use that number exactly as given. Do not recompute it and do not change it.'
+    : ' التطبيق حسب المعادلة دي بالظبط: ' + working.expression + ' = ' + working.value + '. استخدم الرقم ده زي ما هو. ممنوع تعيد حسابه أو تغيّره.');
+}
+
+function workingLines(working, lang) {
+  if (!working) return [];
+  const opWord = { '+': '+', '-': '−', '*': '×', '/': '÷', '^': '^', neg: lang === 'en' ? 'negate' : 'سالب' };
+  return working.steps.map(function (s) {
+    if (s.op === 'neg') return { text: (lang === 'en' ? '−(' : '−(') + s.a + ') = ' + s.result, exact: s.exact };
+    return { text: s.a + ' ' + (opWord[s.op] || s.op) + ' ' + s.b + ' = ' + s.result, exact: s.exact };
+  });
+}
+
+async function handleAsk(req) {
+  const q = String((req && req.question) || '').trim();
+  const lang = settings().lang === 'en' ? 'en' : 'ar';
+  if (!q) return { ok: false, error: lang === 'en' ? 'Type a question first.' : 'اكتب سؤال الأول.' };
+
+  const working = math.findExpression(q);
+  const lines = workingLines(working, lang);
+  const st0 = llm().status();
+
+  let answer = '';
+  let modelUsed = '';
+  let modelError = '';
+
+  /* السؤال اللي هو معادلة بس بيتجاوب من الحساب، من غير موديل — وده اللي
+     بيخلّي الشاشة مفيدة في أول يوم قبل ما ينزّل ٤ جيجا. */
+  if (working && working.operations > 0 && q.replace(working.expression, '').replace(/[؟?،,.\s]/g, '').length < 3) {
+    answer = lang === 'en' ? 'The result is ' + working.value + '.' : 'الناتج ' + working.value + '.';
+  }
+
+  if (!answer) {
+    if (!st0.model) {
+      answer = lang === 'en'
+        ? 'No model is installed yet, so I can only compute. Open Settings to see which model fits this machine and its size.'
+        : 'مفيش موديل متسطّب لسه، فأنا بحسب بس. افتح الإعدادات تشوف الموديل اللي بيدخل على الجهاز ده وحجمه.';
+    } else {
+      send('ask:progress', { stage: st0.ready ? 'thinking' : 'loading-model', model: st0.model.label });
+      try {
+        const r = await llm().complete(q, { system: systemPrompt(lang, working), maxTokens: 700 });
+        answer = String(r.text || '').trim();
+        modelUsed = st0.model.label;
+      } catch (e) {
+        modelError = String(e && e.message || e);
+        log('ask failed: ' + modelError);
+        answer = lang === 'en'
+          ? 'The model did not answer: ' + modelError + '. The computation above, if any, still stands.'
+          : 'الموديل مردّش: ' + modelError + '. الحساب اللي فوق، لو موجود، لسه صح.';
+      }
+    }
+  }
+
+  /* الرد بيتخزن مع أساسه: الحساب اللي اتعمل هنا، والموديل اللي كتب الكلام.
+     المكانين التانيين (مقاطع من الذاكرة، وحركات حصلت) بيتضافوا هنا بعد كده
+     بنفس الشكل، من غير ما الشاشة تتغيّر. */
+  const basis = basisMod.buildBasis({ working: working, lines: lines, modelLabel: modelUsed });
+  const rec = store.addExchange({ question: q, answer: answer, model: modelUsed, lang: lang, basis: basis });
+  send('ask:progress', { stage: 'done' });
+  return { ok: true, exchange: rec, model: st0.model, modelError: modelError };
+}
+
+/* ---------- واجهة المستخدم ---------- */
+function checkUiFiles() {
+  const problems = [];
+  UI_FILES.forEach(function (f) {
+    const p = path.join(UI_DIR, f);
+    try { if (!fs.statSync(p).size) problems.push(f + ' (فاضي)'); }
+    catch (e) { problems.push(f + ' (ناقص)'); }
+  });
+  return problems;
+}
+
+function showFailurePage(title, detail) {
+  const html = '<!doctype html><meta charset="utf-8"><body style="font:14px system-ui;padding:28px;direction:rtl">' +
+    '<h2>' + String(title) + '</h2><p>' + String(detail) + '</p>' +
+    '<p>الملفات المطلوبة في: ' + UI_DIR + '</p></body>';
+  if (win && !win.isDestroyed()) win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1180,
+    height: 820,
+    minWidth: 900,
+    minHeight: 620,
+    backgroundColor: '#f6f7fb',
+    title: 'عين — ain',
+    show: true,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false
+    }
+  });
+  Menu.setApplicationMenu(null);
+  uiProblems = checkUiFiles();
+  if (uiProblems.length) {
+    log('ui problems: ' + uiProblems.join(', '));
+    return showFailurePage('عين مش قادر يفتح الواجهة', uiProblems.join(' · '));
+  }
+  win.loadFile(path.join(UI_DIR, 'index.html')).catch(function (e) {
+    showFailurePage('عين مش قادر يفتح الواجهة', (e && e.message) || String(e));
+  });
+  win.webContents.on('did-fail-load', function (evt, code, desc, url, isMain) {
+    if (isMain) showFailurePage('عين مش قادر يفتح الواجهة', desc + ' (' + code + ')');
+  });
+  win.webContents.on('preload-error', function (evt, p, err) { log('preload-error ' + p + ' ' + (err && err.message || err)); });
+  win.webContents.on('console-message', function (evt, level, message, line, source) { log('renderer[' + level + '] ' + source + ':' + line + ' ' + message); });
+  win.on('closed', function () { win = null; });
+}
+
+/* ---------- IPC ---------- */
+ipcMain.handle('app:version', function () { return app.getVersion(); });
+ipcMain.handle('app:open-data', function () { shell.openPath(USER_DIR); return USER_DIR; });
+ipcMain.handle('app:info', function () {
+  return { version: app.getVersion(), userDir: USER_DIR, root: ROOT, python: PY,
+    uiProblems: uiProblems, ramGb: Math.round(os.totalmem() / 1073741824),
+    freeBytes: localmodel.freeBytes(USER_DIR), platform: process.platform };
+});
+
+ipcMain.handle('settings:get', function () { return settings(); });
+ipcMain.handle('settings:set', function (evt, patch) {
+  const next = store.setSettings(patch || {});
+  llmCache = { key: '', inst: null };
+  return next;
+});
+
+ipcMain.handle('model:status', function () { return llm().status(); });
+ipcMain.handle('model:plan', function () { return llm().plan(); });
+ipcMain.handle('model:models', function () {
+  const inst = llm();
+  return { status: inst.status(), models: inst.listGguf(), manifest: inst.meta, dir: inst.modelDir() };
+});
+ipcMain.handle('model:choose', function (evt, fileName) {
+  const inst = llm();
+  const name = String(fileName || '');
+  if (!name) { store.setSettings({ model: null }); llmCache = { key: '', inst: null }; return { ok: true, chosen: null }; }
+  const rec = { fileName: name };
+  const known = inst.meta.models || {};
+  Object.keys(known).forEach(function (k) {
+    const m = known[k];
+    if (m && (m.fileName || String(m.url || '').split('/').pop()) === name) {
+      rec.id = m.id; rec.label = m.label; rec.bytes = m.bytes; rec.sha256 = m.sha256;
+    }
+  });
+  store.setSettings({ model: rec });
+  llmCache = { key: '', inst: null };
+  return { ok: true, chosen: rec };
+});
+ipcMain.handle('model:pick-dir', async function () {
+  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'فولدر الموديلات' });
+  if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+  store.setSettings({ modelDir: r.filePaths[0] });
+  llmCache = { key: '', inst: null };
+  return { ok: true, dir: r.filePaths[0] };
+});
+ipcMain.handle('model:download', async function () {
+  const inst = llm();
+  const progress = function (pr) { send('model:progress', pr); };
+  if (!inst.binInstalled()) {
+    const r = await inst.downloadRunner(progress);
+    if (!r.ok) return r;
+  }
+  return inst.downloadModel(progress);
+});
+ipcMain.handle('model:stop', function () { llm().stop(); return { ok: true }; });
+
+ipcMain.handle('ask:send', function (evt, req) { return handleAsk(req); });
+ipcMain.handle('history:list', function () { return { items: store.exchanges() }; });
+ipcMain.handle('history:clear', function () { return store.clearExchanges(); });
+
+ipcMain.handle('engine:status', function () { return runAin(['status'], 20000); });
+
+ipcMain.handle('update:check', async function () {
+  return updater.check({ current: app.getVersion(), token: process.env.AIN_UPDATE_TOKEN || '' });
+});
+ipcMain.handle('update:status', function () {
+  const dir = app.isPackaged ? process.resourcesPath : path.join(ROOT, 'resources');
+  return { detail: updater.readStatusDetail(dir) };
+});
+
+app.whenReady().then(function () {
+  log('ready version=' + app.getVersion() + ' userDir=' + USER_DIR);
+  createWindow();
+  app.on('activate', function () { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('window-all-closed', function () {
+  try { llm().stop(); } catch (e) {}
+  if (process.platform !== 'darwin') app.quit();
+});
+app.on('will-quit', function () { try { llm().stop(); } catch (e) {} });
