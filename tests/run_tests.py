@@ -7259,6 +7259,66 @@ def test_the_read_round_says_what_happened_inside_it():
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
+@test
+def test_the_window_is_a_shell_over_the_engine_and_its_numbers_have_a_basis():
+    """app/ هي النافذة: غلاف على ain.py، مش محرّك تاني.
+
+    الأربعة اللي بيتأكدوا هنا: (١) النافذة موجودة وقايمتها بتشاور على main.js،
+    (٢) كل موديل في قايمة الموديلات له بصمة sha256 وحجم وترخيص — موديل بلا
+    بصمة ما بيتحمّلش، (٣) مفيش اسم مستودع راكزا ولا اسم ملفه جوه شجرة عين
+    (النسخة اللي بتتنسخ بتجيب أسماءها معاها لو محدش بيسأل)، و(٤) اختبارات
+    النافذة نفسها بتعدّي — وده اللي بيحمي الحساب: 0.1+0.2 لازم يساوي 0.3،
+    وده اللي بيتعرض على الشاشة.
+    """
+    app_dir = os.path.join(ROOT, "app")
+    check(os.path.isdir(app_dir), "app/ مش موجود: النافذة لسه مش في الشجرة")
+    pkg_path = os.path.join(app_dir, "package.json")
+    check(os.path.isfile(pkg_path), "app/package.json ناقص")
+    with open(pkg_path, encoding="utf-8") as fh:
+        pkg = json.load(fh)
+    check(pkg.get("main") == "main.js", "package.json مش بيشاور على main.js")
+
+    man_path = os.path.join(app_dir, "vendor", "llm", "model.json")
+    check(os.path.isfile(man_path), "قايمة الموديلات ناقصة")
+    with open(man_path, encoding="utf-8") as fh:
+        man = json.load(fh)
+    models = man.get("models") or {}
+    check(len(models) >= 4, "القايمة فيها أقل من أربع موديلات: %d" % len(models))
+    for mid, m in models.items():
+        check(re.match(r"^[0-9a-f]{64}$", str(m.get("sha256") or "")) is not None,
+              "%s: مفيش بصمة sha256" % mid)
+        check(int(m.get("bytes") or 0) > 0, "%s: الحجم صفر" % mid)
+        check(str(m.get("url") or "").startswith("https://"), "%s: الرابط مش https" % mid)
+        check(bool(m.get("license")), "%s: مفيش ترخيص" % mid)
+    rt = man.get("runtime") or {}
+    check(re.match(r"^[0-9a-f]{64}$", str(rt.get("binSha256") or "")) is not None,
+          "بصمة مشغّل llama.cpp مش موجودة في القايمة")
+
+    bad = []
+    for base, dirs, files in os.walk(app_dir):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
+        for name in files:
+            if not name.endswith((".js", ".json", ".html", ".css", ".ps1", ".yml", ".md")):
+                continue
+            path = os.path.join(base, name)
+            if os.path.abspath(path) == os.path.abspath(os.path.join(app_dir, "test", "run.js")):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                txt = fh.read()
+            if "rakza-tashkhees" in txt or "Rakza-App-" in txt:
+                bad.append(os.path.relpath(path, ROOT))
+    check(not bad, "شجرة النافذة لسه فيها اسم مستودع راكزا: %s" % ", ".join(sorted(bad)))
+
+    node = shutil.which("node")
+    if not node:
+        print("      (نود مش موجود على الجهاز ده — اختبارات النافذة اتخطت، والخطوة في CI بتشغّلها)")
+        return
+    proc = subprocess.run([node, os.path.join(app_dir, "test", "run.js")],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    check(proc.returncode == 0,
+          "اختبارات النافذة فشلت:\n%s" % (proc.stdout or proc.stderr or "")[-1500:])
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
