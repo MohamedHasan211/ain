@@ -2829,6 +2829,90 @@ def test_live_stop_refuses_a_process_that_only_looks_like_ain():
         shutil.rmtree(work, ignore_errors=True)
 
 
+@test
+def test_a_dead_reader_is_restarted_and_the_log_says_so():
+    """قارئ بيرجع None على طول: بيتسجّل، بيتحاول يبدأ تاني، والحلقة تخلص بسلام."""
+    import importlib
+    import time as _time
+    import types
+    sys.path.insert(0, ROOT)
+    h = home()
+    os.environ["AIN_HOME"] = h
+    saved = {}
+    try:
+        for mod in ("ain_core", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_live
+        importlib.reload(ain_live)
+
+        class DeadReader:
+            error = "simulated dead reader"
+
+            def __init__(self):
+                self.starts = 0
+
+            def start(self):
+                self.starts += 1
+                return True
+
+            def read(self):
+                return None
+
+            def stop(self):
+                pass
+
+        class FakeAudio:
+            error = ""
+
+            def __init__(self, *a, **k):
+                pass
+
+            def check(self):
+                return True
+
+            def chunk(self):
+                return "", None
+
+        clock = {"t": 0.0}
+
+        def fake_time():
+            return clock["t"]
+
+        def fake_sleep(secs):
+            clock["t"] += secs
+
+        for name, value in (("UiaReader", ain_live.UiaReader), ("AudioTap", ain_live.AudioTap),
+                            ("time", ain_live.time), ("load_state", ain_live.load_state),
+                            ("window_now", ain_live.window_now)):
+            saved[name] = value
+        ain_live.UiaReader = DeadReader
+        ain_live.AudioTap = FakeAudio
+        ain_live.window_now = lambda: None
+        ain_live.load_state = lambda: {"window_secs": 1, "uia_secs": 1, "audio": False,
+                                       "audio_chunk_secs": 1, "log_cap_mb": 1}
+        ain_live.time = types.SimpleNamespace(time=fake_time, sleep=fake_sleep,
+                                              strftime=_time.strftime, localtime=_time.localtime,
+                                              monotonic=fake_time, time_ns=_time.time_ns)
+        args = types.SimpleNamespace(seconds=6)
+        try:
+            code = ain_live.run_loop(args)
+        finally:
+            for name, value in saved.items():
+                setattr(ain_live, name, value)
+        check(code == 0, "the loop exited %s instead of finishing" % code)
+        log = ain_live.log_path()
+        text = open(log, encoding="utf-8").read() if os.path.isfile(log) else ""
+        check("reader_dead" in text,
+              "a reader that returns None forever was not noticed: %r" % text[-300:])
+        check("reader_restart" in text,
+              "the dead reader was never restarted: %r" % text[-300:])
+        check("stop" in text, "the loop did not finish cleanly: %r" % text[-200:])
+    finally:
+        for name, value in saved.items():
+            setattr(ain_live, name, value)
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
