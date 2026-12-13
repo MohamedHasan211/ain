@@ -3330,6 +3330,62 @@ def test_the_range_fallback_parses_the_size_on_any_platform():
 
 
 @test
+def test_a_server_that_ignores_the_range_still_gives_the_size():
+    """سيرفر تجاهل المدى ورد 200 بـContent-Length: الحجم بيتقري من غير ما ننزّل الجسم."""
+    import types
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        sys.path.insert(0, ROOT)
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        real_urllib = ain_brain.urllib
+
+        class FakeResp:
+            def __init__(self, headers, status):
+                self.headers = headers
+                self.status = status
+                self.reads = 0
+
+            def read(self, *args):
+                self.reads += 1
+                raise AssertionError("the fallback read the body of a 200 response")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        seen = []
+        response = FakeResp({"Content-Length": "54321"}, 200)
+
+        def fake_urlopen(req, timeout=None):
+            method = req.get_method()
+            headers = dict((k.lower(), v) for k, v in (req.header_items() or []))
+            seen.append((method, headers.get("range")))
+            if method == "HEAD":
+                raise OSError("405 Method Not Allowed")
+            return response
+
+        ain_brain.urllib = types.SimpleNamespace(
+            request=types.SimpleNamespace(urlopen=fake_urlopen,
+                                          Request=real_urllib.request.Request))
+        try:
+            got = ain_brain.remote_size("http://example.invalid/big.bin")
+        finally:
+            ain_brain.urllib = real_urllib
+        check(("GET", "bytes=0-0") in seen,
+              "the fallback never sent a one-byte range request: %r" % (seen,))
+        check(got == 54321,
+              "a 200 with Content-Length gave %r, not 54321" % (got,))
+        check(response.reads == 0, "the fallback read the body of a 200 response")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
 def test_the_tar_listing_streams_instead_of_seeking():
     """قايمة tar.gz بتتقري بالبث (r|gz)، والحجم لسه صح."""
     import tarfile
