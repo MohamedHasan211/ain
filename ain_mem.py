@@ -695,7 +695,17 @@ def cmd_read(args):
         return 0
     resuming = bool(queue and queue.get("host") == host and queue.get("status") in ("running", "capped")
                     and not args.fresh)
-    if resuming:
+    if args.fresh:
+        # --fresh معناها اقرا من الأول. قبل كده كانت بتسيب الطابور زي ما هو،
+        # فالصفحة المطلوبة كانت موجودة في "اتقروا" وبتتخطى: الأمر بيقول إني هقراها
+        # وبعدين بيقول "0 صفحة" ويكمّل بنجاح. الطابور بيتفضّى دلوقت.
+        queue = {"seed": seed, "host": host, "status": "running",
+                 "pending": [[seed, 0]], "done": [], "failed": {}, "blocked": [],
+                 "started": time.time(), "pages_total": 0}
+        save_queue(queue, host)
+        say2("بقرا من الأول: نسيت اللي اتقرا قبل كده على الموقع ده، وهقرا الصفحة دي تاني.",
+             "reading from the start: I forgot what was read before on this site, and I will read this page again.")
+    elif resuming:
         say("فيه قراءة ناقصة على نفس الموقع، هكمّل من مكانها.")
     elif queue and queue.get("host") == host and queue.get("done"):
         say("الصفحة دي مش من اللي اتقروا قبل كده، فهقراها لوحدها.")
