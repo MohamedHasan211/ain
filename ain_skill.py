@@ -23,6 +23,7 @@ from ain_core import (
 
 MAX_ATTEMPTS = 3
 RESULT_TAG = "AIN_RESULT"
+SELF_TAG = "SELF-TEST"
 RUN_TIMEOUT = 120
 
 
@@ -150,6 +151,7 @@ rows.sort(key=lambda row: -row[1])
 rows = rows[:limit]
 for name, size in rows:
     print("%9.1f ميجا  %s" % (size / 1048576.0, name))
+print("SELF-TEST: folders=%d" % len(rows))
 print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "folders": len(rows),
                                   "top": [[n, s] for n, s in rows[:3]]}, ensure_ascii=False))
 ''',
@@ -191,6 +193,7 @@ for here, dirs, files in os.walk(root):
             count += 1
             biggest = max(biggest, size)
 print("%d ملف أكبر من %.1f ميجا (من %d ملف)." % (count, threshold, total))
+print("SELF-TEST: count=%d" % count)
 print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "count": count,
                                   "files": total, "threshold_mb": threshold,
                                   "biggest_mb": round(biggest / 1048576.0, 1)},
@@ -231,6 +234,7 @@ for here, dirs, files in walk:
 top = counts.most_common(limit)
 for ext, count in top:
     print("%-16s %6d ملف   %9.1f ميجا" % (ext, count, sizes[ext] / 1048576.0))
+print("SELF-TEST: files=%d" % total)
 print("AIN_RESULT " + json.dumps({"ok": True, "root": root, "files": total,
                                   "extensions": len(counts),
                                   "top": [[e, c] for e, c in top[:3]]}, ensure_ascii=False))
@@ -258,6 +262,7 @@ data = raw.decode("utf-8", "replace")
 lines = data.count("\\n") + 1
 words = len(data.split())
 print("سطور: %d، كلمات: %d، حروف: %d" % (lines, words, len(data)))
+print("SELF-TEST: words=%d" % words)
 print("AIN_RESULT " + json.dumps({"ok": True, "path": path, "lines": lines,
                                   "words": words, "chars": len(data)}, ensure_ascii=False))
 ''',
@@ -366,6 +371,39 @@ def code_actions(script):
     return found
 
 
+def parse_self_test(out):
+    """سطر SELF-TEST اللي الوصفة بتطلبه: key=value (وأكتر من واحد بفاصلة).
+
+    بيرجع (dict، السطر زي ما هو). قبل كده السطر ده كان بيتطلب في الوصفة
+    وبيتجاهل في التحقق، فأي رقم مكتوب فيه كان بيعدي.
+    """
+    for line in (out or "").splitlines():
+        text = line.strip()
+        if not text.upper().startswith(SELF_TAG):
+            continue
+        body = text[len(SELF_TAG):].lstrip(": ").strip()
+        pairs = {}
+        for part in body.split(","):
+            if "=" not in part:
+                continue
+            key, value = part.split("=", 1)
+            key = key.strip()
+            if key:
+                pairs[key] = value.strip()
+        return pairs, text
+    return {}, ""
+
+
+def same_value(a, b):
+    """مقارنة قيمة السطر بقيمة النتيجة: 7 و"7" و7.0 زي بعض."""
+    if a == b:
+        return True
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return False
+
+
 def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -391,8 +429,10 @@ def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
             except Exception:
                 result = {"ok": False, "error": "سطر النتيجة مش JSON مفهوم"}
     shutil.rmtree(work, ignore_errors=True)
+    self_test, self_line = parse_self_test(out)
     return {"code": proc.returncode, "out": out.strip(), "err": err.strip()[-800:],
-            "seconds": time.time() - t0, "result": result}
+            "seconds": time.time() - t0, "result": result,
+            "self_test": self_test, "self_test_line": self_line}
 
 
 FIXTURES = []
@@ -474,13 +514,29 @@ def check_fixture(script, shape):
         return True, "checked on %d of my own folders: %s" % (len(variants), ", ".join(seen))
 
 
-def verify(run):
+def verify(run, require_self_test=False):
+    """التحقق: نتيجة سليمة، كود صفر، وسطر SELF-TEST مطابق للنتيجة.
+
+    السطر ده الوصفة بتطلبه من الكاتب، وكان بيتجاهل في التحقق: أي رقم فيه كان
+    بيعدي من غير ما يتقارن بحاجة. دلوقتي بيتقارن مفتاح بمفتاح مع النتيجة.
+    """
     if run.get("result") is None:
         return False, "مفيش سطر نتيجة (%s) في المخرجات" % RESULT_TAG
     if not run["result"].get("ok"):
         return False, "السكربت قال إنه فشل: %s" % (run["result"].get("error") or "من غير سبب")
     if run.get("code") != 0:
         return False, "الكود خلص بكود %s" % run.get("code")
+    self_test = run.get("self_test") or {}
+    if require_self_test and not self_test:
+        return False, ("مفيش سطر %s في المخرجات، فمش قادر أتأكد إن الرقم اللي طلعه هو اللي بيقوله"
+                       % SELF_TAG)
+    for key, value in self_test.items():
+        if key not in run["result"]:
+            return False, ("سطر %s قال %s=%s، والنتيجة مش فيها المفتاح ده (المفاتيح: %s)"
+                           % (SELF_TAG, key, value, ", ".join(sorted(run["result"].keys())) or "مفيش"))
+        if not same_value(value, run["result"][key]):
+            return False, ("سطر %s والنتيجة مش متفقين: %s=%s في السطر، %r في النتيجة"
+                           % (SELF_TAG, key, value, run["result"][key]))
     return True, ""
 
 
@@ -674,7 +730,7 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
             break
         run = run_script(script, run_args, timeout=timeout)
         last_run = run
-        passed, why = verify(run)
+        passed, why = verify(run, require_self_test=True)
         verification = None
         if passed:
             if shape:
@@ -696,6 +752,7 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
         attempt_rec = {"n": attempt, "changed": changed, "ok": passed,
                        "verification": verification,
                        "code": run["code"], "seconds": round(run["seconds"], 2),
+                       "self_test": run.get("self_test") or None,
                        "result": run.get("result"), "error": None if passed else why,
                        "stderr": (run.get("err") or "")[-300:]}
         record["attempts"].append(attempt_rec)
@@ -715,6 +772,7 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
     record["verification"] = None
     if ok:
         record["verification"] = "verified" if shape else "unverified"
+    record["self_test"] = bool((last_run or {}).get("self_test"))
     record["updated"] = datetime.now().isoformat(timespec="seconds")
     record["took"] = round(time.time() - started, 2)
     record["last"] = None if not last_run else {
@@ -869,10 +927,14 @@ def cmd_skills(args):
                 say(line)
         if run.get("err"):
             say("stderr: %s" % run["err"])
-        ok, reason = verify(run)
+        wants_self_test = bool(_meta.get("self_test"))
+        ok, reason = verify(run, require_self_test=wants_self_test)
         if not ok:
-            say("فشل: %s" % reason)
+            say2("فشل: %s" % reason, "failed: %s" % reason)
             return 2
+        if not run.get("self_test"):
+            say2("  اشتغل، بس مفيش سطر %s في مخرجاته (مهارة قديمة)، فمفيش فحص ذاتي أتأكد منه." % SELF_TAG,
+                 "  it ran, but there is no %s line in its output (an older skill), so there is no self-check to confirm." % SELF_TAG)
         return 0
     say("استخدم: ain skills list | show <اسم> | remove <اسم> | build \"الحاجة\" | run <اسم>")
     return 2
