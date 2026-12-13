@@ -55,28 +55,23 @@ $dir  = Join-Path $env:LOCALAPPDATA 'ain'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 # ------------------------------------------------------------------ قايمة الملفات
-# بنجيب القايمة من الريبو نفسه، مش من قايمة مكتوبة بإيد هنا.
-# السبب: القايمة المكتوبة بإيد بتنسى ملف جديد، والأداة بتبقى مكسورة من أول لحظة.
+# القايمة بتيجي من ain.files في الريبو نفسه: مصدر واحد للحقيقة، ومحتاجة الـAPI.
+# لو مش راجعة، بنسأل الـAPI كخطة تانية.
 $files = @()
 try {
-    $listing = Invoke-RestMethod -Uri "https://api.github.com/repos/MohamedHasan211/ain/contents?ref=$refName" `
-                                 -Headers @{ 'User-Agent' = 'ain-installer' } -UseBasicParsing -TimeoutSec 30
-    $files = @($listing | Where-Object {
-        $_.type -eq 'file' -and ($_.name -like '*.py' -or $_.name -eq 'ain.cmd')
-    } | ForEach-Object { $_.name })
+    $manifest = Invoke-WebRequest -Uri "$base/ain.files" -UseBasicParsing -TimeoutSec 30
+    $files = @(($manifest.Content -split "`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 } catch {
     $files = @()
 }
-
-# القايمة نفسها بتتنزّل كمان: النسخة المتسطّبة بتعرف تتقارن بكوميتها.
-if ($files -and ($files -notcontains 'ain.files')) { $files += 'ain.files' }
-
 if (-not $files -or $files.Count -lt 8) {
-    # F27: مفيش قايمة مكتوبة بإيد هنا. لو الـAPI مش راجع (حد استخدام أو شبكة)،
-    # بنقرا ain.files من الريبو نفسه — مصدر واحد، ومش محتاج API.
     try {
-        $manifest = Invoke-WebRequest -Uri "$base/ain.files" -UseBasicParsing -TimeoutSec 30
-        $files = @(($manifest.Content -split "`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $listing = Invoke-RestMethod -Uri "https://api.github.com/repos/MohamedHasan211/ain/contents?ref=$refName" `
+                                     -Headers @{ 'User-Agent' = 'ain-installer' } -UseBasicParsing -TimeoutSec 30
+        $files = @($listing | Where-Object {
+            $_.type -eq 'file' -and ($_.name -like '*.py' -or $_.name -eq 'ain.cmd')
+        } | ForEach-Object { $_.name })
+        if ($files -and ($files -notcontains 'ain.files')) { $files += 'ain.files' }
     } catch {
         $files = @()
     }
