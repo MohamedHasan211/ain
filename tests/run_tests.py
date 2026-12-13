@@ -3152,10 +3152,16 @@ def test_a_missing_input_is_said_out_loud_instead_of_swapped_in_silence():
         for name in os.listdir(root) if os.path.isdir(root) else []:
             meta = os.path.join(root, name, "skill.json")
             if os.path.isfile(meta):
-                found.append(json.load(open(meta, encoding="utf-8")))
+                # السجل اللي ما بيتقراش عيب حقيقي، وبيتقال بالاسم بدل ما الاختبار
+                # يقع بـERROR من غير ما يقول حاجة.
+                try:
+                    with open(meta, encoding="utf-8") as fh:
+                        found.append(json.load(fh))
+                except (OSError, ValueError) as exc:
+                    check(False, "the skill record could not be read: %s (%s)" % (meta, exc))
         check(found, "no skill record was written")
         swapped = [m.get("input_swapped") for m in found if m.get("input_swapped")]
-        check(swapped, "the record does not say the input was swapped: %s" % found[0].get("name"))
+        check(swapped, "the record does not say the input was swapped: %s" % (found[0].get("name") if found else "?"))
         check(swapped[0].get("asked") == missing,
               "the record does not keep the path that was asked for: %s" % swapped[0])
         # ومسار موجود: مفيش تبديل، ومفيش كلام عن فولدر تاني
@@ -3169,6 +3175,8 @@ def test_a_missing_input_is_said_out_loud_instead_of_swapped_in_silence():
         finally:
             shutil.rmtree(real, ignore_errors=True)
     finally:
+        # ignore_errors: على ويندوز مجلد مؤقت فيه ملف مفتوح بيرفض يتمسح، وده
+        # كان بيحوّل اختبار عدّى لـERROR. التنضيف مش الحكم.
         shutil.rmtree(h, ignore_errors=True)
 
 
@@ -7349,6 +7357,28 @@ def test_the_window_is_a_shell_over_the_engine_and_its_numbers_have_a_basis():
             bad = tail or ["(no output)"]
         summary = " || ".join(bad[:6]).encode("ascii", "backslashreplace").decode("ascii")
         check(False, "the window tests failed - full log at %s - failing: %s" % (log_path, summary))
+
+
+@test
+def test_the_windows_scheduler_lines_speak_english_without_a_windows_runner():
+    """سطرين ain auto status اللي بيقروا المهمة من schtasks: ليهم قاعدة إنجليزي.
+
+    على لينكس السطرين دول ما بيطلعوش (الفرع بتاع ويندوز بس)، فاختبار المخرج
+    ما بيغطيهمش، وده اللي خلّى عربي يعدّي في وضع الإنجليزي لحد ما رانر ويندوز
+    شغّلهم. الاختبار ده بيسأل دالة الترجمة نفسها، فيشتغل في أي مكان.
+    """
+    import ain_msg_en as _en
+    pairs = [
+        ("  المهمة في ويندوز: مسجلة", "the Windows task: registered"),
+        ("  المهمة في ويندوز: مش مسجلة (شغّل: ain auto setup)",
+         "the Windows task: not registered (run: ain auto setup)"),
+    ]
+    for arabic, expected in pairs:
+        got = _en.translate(arabic)
+        check(got != arabic, "the line has no English rule: %r" % arabic)
+        check(not re.search("[\u0600-\u06ff]", got),
+              "the English line still has Arabic in it: %r" % got)
+        check(expected in got, "the English line is not the one expected: %r" % got)
 
 
 def main():
