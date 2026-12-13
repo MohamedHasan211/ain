@@ -50,6 +50,146 @@ def register(test, check, run, home):
         except (OSError, NotImplementedError, AttributeError):
             return False
 
+    # ------------------------------------------------------------ F89 (Windows)
+    @test
+    def test_the_keyboard_struct_is_the_size_win32_expects():
+        """F89: INPUT لازم يكون 40 بايت على x64 و28 على 32 بت، وإلا SendInput يرفضه."""
+        import ctypes
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            ain_core, ain = import_ain(h, "ar")
+            sys.path.insert(0, ROOT)
+            import ain_do
+            size = ctypes.sizeof(ain_do.INPUT)
+            check(size == ain_do.input_struct_size(),
+                  "INPUT is %d bytes, Win32 expects %d" % (size, ain_do.input_struct_size()))
+            check(size in (40, 28), "INPUT came out %d bytes" % size)
+            check(ctypes.sizeof(ain_do.MOUSEINPUT) <= size,
+                  "MOUSEINPUT does not fit in the union")
+            fields = [f[0] for f in ain_do.INPUT._U._fields_]
+            check({"mi", "ki", "hi"} <= set(fields),
+                  "the union is missing a member: %r" % (fields,))
+        finally:
+            cleanup(h, old_home)
+
+    @test
+    def test_a_typed_character_is_sent_as_a_keyboard_input():
+        """F89: الحرف بيتبعت كـINPUT(type=1)، و0 من SendInput معناها فشل."""
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            ain_core, ain = import_ain(h, "ar")
+            sys.path.insert(0, ROOT)
+            import ain_do
+            sent = []
+
+            def ok(inp):
+                sent.append(inp)
+                return 1
+
+            check(ain_do.send_unicode_char("a", send=ok) is True,
+                  "a character that was sent came back as failure")
+            check(len(sent) == 2, "a character was sent %d times, not twice" % len(sent))
+            for inp in sent:
+                check(inp.type == 1, "the input type is %r, not a keyboard event" % (inp.type,))
+                check(inp.ki.wScan == ord("a"), "the character did not ride in wScan")
+            check(ain_do.send_unicode_char("a", send=lambda inp: 0) is False,
+                  "a refused character came back as success")
+        finally:
+            cleanup(h, old_home)
+
+    @test
+    def test_the_written_text_goes_through_the_environment():
+        """F89: ain do write: النص في البيئة، ومفيش حاجة بعد -Command."""
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            ain_core, ain = import_ain(h, "ar")
+            sys.path.insert(0, ROOT)
+            import ain_do
+            args, env = ain_do.write_ps_call("hello world")
+            check(env.get("AIN_WRITE_TEXT") == "hello world",
+                  "the text is not in the environment: %r" % (env.get("AIN_WRITE_TEXT"),))
+            check(args[-1] == ain_do.WRITE_PS,
+                  "something is appended after -Command: %r" % (args[-1],))
+            check("-Text" not in args, "the text is still passed after -Command")
+            check("$env:AIN_WRITE_TEXT" in ain_do.WRITE_PS,
+                  "the script does not read the environment")
+            check(not re.search(r"(?m)^\s*param\(", ain_do.WRITE_PS),
+                  "the script still declares a param block, which never binds this way")
+        finally:
+            cleanup(h, old_home)
+
+    @test
+    def test_the_ui_dump_gets_mode_and_pid_through_the_environment():
+        """F89: ain ui: الوضع والـpid في البيئة، والسكربت بيقراهم منها."""
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            ain_core, ain = import_ain(h, "ar")
+            sys.path.insert(0, ROOT)
+            import ain_ui
+            seen = {}
+
+            class Done(object):
+                returncode = 0
+                stdout = '{"windows": []}'
+                stderr = ""
+
+            real_run = ain_ui.subprocess.run
+
+            def fake_run(args, **kw):
+                seen["args"] = list(args)
+                seen["env"] = dict(kw.get("env") or {})
+                return Done()
+
+            ain_ui.subprocess.run = fake_run
+            try:
+                data = ain_ui.WindowsBackend()._run("windows", pid=7)
+            finally:
+                ain_ui.subprocess.run = real_run
+            check(data == {"windows": []}, "the reply was not read: %r" % (data,))
+            check(seen["args"][-1] == ain_ui.UIA_DUMP,
+                  "something is appended after -Command: %r" % (seen["args"][-1],))
+            check("-Mode" not in seen["args"] and "-Pid" not in seen["args"],
+                  "the values are still passed after -Command")
+            check(seen["env"].get("AIN_UI_MODE") == "windows",
+                  "the mode is not in the environment: %r" % (seen["env"].get("AIN_UI_MODE"),))
+            check(seen["env"].get("AIN_UI_PID") == "7",
+                  "the pid is not in the environment: %r" % (seen["env"].get("AIN_UI_PID"),))
+            check("$env:AIN_UI_MODE" in ain_ui.UIA_DUMP,
+                  "the script does not read the mode from the environment")
+            check(not re.search(r"(?m)^\s*param\(", ain_ui.UIA_DUMP),
+                  "the script still declares a param block, which never binds this way")
+        finally:
+            cleanup(h, old_home)
+
+    @test
+    def test_the_recorder_gets_the_path_and_seconds_through_the_environment():
+        """F89: ain live: مسار الـWAV والمدة في البيئة، مش بعد -Command."""
+        h = home()
+        old_home = os.environ.get("AIN_HOME")
+        try:
+            ain_core, ain = import_ain(h, "ar")
+            sys.path.insert(0, ROOT)
+            import ain_live
+            args, env = ain_live.record_call("/tmp/chunk.wav", 12)
+            check(env.get("AIN_REC_OUT") == "/tmp/chunk.wav",
+                  "the path is not in the environment: %r" % (env.get("AIN_REC_OUT"),))
+            check(env.get("AIN_REC_SECONDS") == "12",
+                  "the seconds are not in the environment: %r" % (env.get("AIN_REC_SECONDS"),))
+            check(args[-1] == ain_live.RECORD_SCRIPT,
+                  "something is appended after -Command: %r" % (args[-1],))
+            check("-Out" not in args and "-Seconds" not in args,
+                  "the values are still passed after -Command")
+            check("$env:AIN_REC_OUT" in ain_live.RECORD_SCRIPT,
+                  "the script does not read the path from the environment")
+            check(not re.search(r"(?m)^\s*param\(", ain_live.RECORD_SCRIPT),
+                  "the script still declares a param block, which never binds this way")
+        finally:
+            cleanup(h, old_home)
+
     # ------------------------------------------------------------ F06
     @test
     def test_the_progress_line_speaks_the_interface_language():
