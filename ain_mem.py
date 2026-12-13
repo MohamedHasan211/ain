@@ -55,6 +55,7 @@ DEFAULT_RUN_SECONDS = 1200  # أقصى وقت للجولة الواحدة (20 د
 DEFAULT_DEPTH = 2
 DEFAULT_DELAY = 1.0
 MAX_BYTES = 5 * 1024 * 1024
+MAX_FILE_BYTES = 64 * 1024 * 1024   # أقصى حجم لملف واحد يتقري في الذاكرة
 TIMEOUT = 20
 HEADER_LINES = 4
 
@@ -418,7 +419,28 @@ def extract_page(data, charset):
 
 
 # ------------------------------------------------------------------ extractors
+class FileTooBig(Exception):
+    """ملف أكبر من السقف: بنرفضه بالاسم بدل ما نحمّله كله في الذاكرة."""
+
+    def __init__(self, path, size):
+        self.path = path
+        self.size = size
+        Exception.__init__(
+            self, "الملف أكبر من %d ميجا، فمقريتوش" % (MAX_FILE_BYTES // (1024 * 1024)))
+
+
+def check_size(path):
+    """بترفض الملف قبل ما يتفتح، لو أكبر من سقف القراءة."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return
+    if size > MAX_FILE_BYTES:
+        raise FileTooBig(path, size)
+
+
 def read_text_file(path):
+    check_size(path)
     with open(path, "rb") as f:
         raw = f.read()
     for enc in ("utf-8-sig", "utf-8", "utf-16", "cp1256", "latin-1"):
@@ -443,6 +465,7 @@ def subtitle_text(raw):
 
 
 def docx_text(path):
+    check_size(path)
     with zipfile.ZipFile(path) as zf:
         names = [n for n in zf.namelist() if re.match(r"word/(document|footnotes|endnotes)\.xml$", n)]
         parts = []
@@ -461,6 +484,7 @@ def docx_text(path):
 
 
 def _pdf_builtin(path):
+    check_size(path)
     data = open(path, "rb").read()
     chunks = []
     for match in re.finditer(rb"stream\r?\n?(.*?)endstream", data, re.S):
@@ -488,6 +512,7 @@ def _pdf_builtin(path):
 
 
 def pdf_text(path):
+    check_size(path)
     try:
         import pypdf  # نوعًا ما
         reader = pypdf.PdfReader(path)
