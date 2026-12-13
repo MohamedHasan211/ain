@@ -54,7 +54,11 @@ _LANG = "en"
 def _pair(ar, en):
     """سطر بلغتين، باللغة اللي الفحص اشتغل بيها فعلًا."""
     if ain_core.out_mode() == "console":
-        print(en if _LANG == "en" else ar)
+        line = en if _LANG == "en" else ar
+        if not ain_core.can_print(line):
+            # كونسول مايقدرش يطبع العربي: الإنجليزي بدل علامات الاستفهام.
+            line = en
+        print(line)
         import sys
         sys.stdout.flush()
         return
@@ -172,27 +176,101 @@ def check_screen():
         return _verdict(UNTESTED, "قارئ النوافذ مش متاح هنا (%s)" % str(exc)[:60],
                         "the window reader is not available here (%s)" % str(exc)[:60])
     if not win:
-        return _verdict(UNTESTED, "مفيش نافذة في المقدمة أقراها دلوقت",
-                        "no window in front to read right now")
+        return _verdict(UNTESTED, "مفيش نافذة في المقدمة أقراها دلوقت: افتح أي نافذة وشغّل تاني",
+                        "no window in front to read right now: open any window and run again")
     return _verdict(WORKS, "%s — %s" % (win.get("exe", "؟"), (win.get("title") or "")[:40]),
                     "%s - %s" % (win.get("exe", "?"), (win.get("title") or "")[:40]))
 
 
-def check_write():
-    """الكتابة في خانة حقيقية: محتاجة ويندوز وخانة عليها تركيز."""
+# خيارات الفحص اللي بتيجي من سطر الأوامر. ain.py بينده doctor قبل ما البارسر
+# يتعمله، فبنقراها من sys.argv زي --with-mic.
+_OPTS = {"with_mic": False, "typing_after": 5, "mic_after": 5}
+
+FIELD_PS = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$el = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($el -eq $null) { Write-Output 'nofocus'; exit 2 }
+try { $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern) }
+catch { Write-Output 'no-value-pattern'; exit 4 }
+if ($env:AIN_FIELD_MODE -eq 'read') {
+  $bytes = [Text.Encoding]::UTF8.GetBytes([string]$vp.Current.Value)
+  Write-Output ('value-b64:' + [Convert]::ToBase64String($bytes))
+  exit 0
+}
+$want = [string]$env:AIN_FIELD_TEXT
+$vp.SetValue($want)
+Start-Sleep -Milliseconds 150
+$read = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+if ($read -eq $want) { Write-Output 'value-ok'; exit 0 }
+Write-Output ('value-mismatch:' + ([string]$read).Length)
+exit 3
+"""
+
+
+def _field(mode, text=None):
+    """(اللي رجع، كود الخروج) من قراءة أو كتابة في الخانة اللي عليها التركيز."""
+    import subprocess
+    env = dict(os.environ)
+    env["AIN_FIELD_MODE"] = mode
+    if text is not None:
+        env["AIN_FIELD_TEXT"] = text
+    res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", FIELD_PS],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         timeout=60, env=env)
+    return ((res.stdout or "").strip(), res.returncode)
+
+
+def check_write(wait_seconds=None):
+    """الكتابة في خانة حقيقية: بنعدّ تنازلي وانت بتحط الخانة في المقدمة، وبعدين
+    بنكتب ونقرا ونرجّع اللي كان في الخانة.
+
+    قبل كده كان بيقول "افتح Notepad واضغط في الخانة وشغّل الفحص تاني"، وده مش
+    ممكن: عشان تشغّل الفحص لازم تكتب في الكونسول، والكونسول بياخد التركيز من
+    Notepad. النصيحة اللي مش ممكن تتنفّذ أسوأ من مفيش نصيحة.
+    """
     if os.name != "nt":
         return _verdict(UNTESTED, "الكتابة في نوافذ على ويندوز بس",
                         "typing into windows is Windows only")
+    wait = _OPTS["typing_after"] if wait_seconds is None else max(0, int(wait_seconds))
+    if wait:
+        _pair("    اضغط في الخانة اللي عايزني أكتب فيها دلوقت (Notepad مثلاً).",
+              "    click into the field you want me to type in now (Notepad, for example).")
+        for left in range(wait, 0, -1):
+            _pair("      %d" % left, "      %d" % left)
+            time.sleep(1)
+    out, _code = _field("read")
+    if out == "nofocus":
+        return _verdict(UNTESTED,
+                        "مفيش خانة عليها تركيز. اضغط جوه خانة نص وشغّل: ain doctor --typing-after 10",
+                        "no field has focus. Click into a text field and run: ain doctor --typing-after 10")
+    if out.startswith("no-value-pattern"):
+        return _verdict(UNTESTED,
+                        "العنصر اللي عليه التركيز مش خانة نص. اضغط جوه خانة نص (Notepad) وشغّل تاني",
+                        "the focused control has no text value. Click into a text field (Notepad) and run again")
+    if not out.startswith("value-b64:"):
+        return _verdict(BROKEN, "مقدرتش أقرا الخانة (%s)" % out[:60],
+                        "I could not read the field (%s)" % out[:60])
+    import base64
     try:
-        import ain_live
-        win = ain_live.window_now()
-    except Exception:
-        win = None
-    if not win:
-        return _verdict(UNTESTED, "مفيش نافذة في المقدمة أكتب فيها",
-                        "no window in front to type into")
-    return _verdict(UNTESTED, "محتاجة خانة عليها تركيز: افتح Notepad واضغط في الخانة وشغّل الفحص تاني",
-                    "needs a focused field: open Notepad, click in the field, and run the check again")
+        before = base64.b64decode(out.split(":", 1)[1]).decode("utf-8", "replace")
+    except Exception as exc:
+        return _verdict(BROKEN, "قراءة الخانة رجعت حاجة مش مفهومة (%s)" % str(exc)[:60],
+                        "reading the field returned something I cannot decode (%s)" % str(exc)[:60])
+    marker = "ain doctor %d" % os.getpid()
+    wrote, _code2 = _field("set", marker)
+    if wrote != "value-ok":
+        return _verdict(BROKEN, "الخانة ماقبلتش النص (%s)" % wrote[:60],
+                        "the field did not take the text (%s)" % wrote[:60])
+    back, _code3 = _field("set", before)
+    if back != "value-ok":
+        return _verdict(BROKEN,
+                        "النص دخل واتقري، بس مش قادر أرجّع اللي كان في الخانة. اللي فيها دلوقت: %s" % marker,
+                        "the text went in and was read back, but I could not put the field back. "
+                        "It now holds: %s" % marker)
+    return _verdict(WORKS, "اتكتب في خانة حقيقية واتقري، والخانة رجعت زي ما كانت",
+                    "typed into a real field, read back, and the field was put back as it was")
 
 
 def check_microphone(with_mic=False):
@@ -208,6 +286,13 @@ def check_microphone(with_mic=False):
         return _verdict(UNTESTED,
                         "بيسجل ثانيتين لو قلت: ain doctor --with-mic",
                         "it records two seconds if you say so: ain doctor --with-mic")
+    wait = _OPTS["mic_after"]
+    if wait:
+        _pair("    هسجل بعد %d ثانية: اتكلم أو قول أي حاجة." % wait,
+              "    recording in %d seconds: say something." % wait)
+        for left in range(wait, 0, -1):
+            _pair("      %d" % left, "      %d" % left)
+            time.sleep(1)
     import subprocess
     tmp = tempfile.mkdtemp(prefix="ain_doctor_mic_")
     wav = os.path.join(tmp, "mic.wav")
@@ -283,15 +368,18 @@ def check_cloud_placeholders():
     if os.name != "nt":
         return _verdict(UNTESTED, "الخاصية دي على ويندوز بس",
                         "that attribute exists on Windows only")
+    # ain_do ملهاش ROOTS: الفولدرات المتسجلة هي بتاعة الجولة التلقائية.
     folders = []
     try:
-        import ain_do
-        folders = [f for f in (getattr(ain_do, "ROOTS", None) or []) if os.path.isdir(f)]
+        import ain_auto
+        conf = ain_auto.load_conf() or {}
+        folders = [f for f in (conf.get("folders") or []) if os.path.isdir(f)]
     except Exception:
         folders = []
     if not folders:
-        return _verdict(UNTESTED, "مفيش فولدر متسجل أفحصه",
-                        "no registered folder to check")
+        return _verdict(UNTESTED,
+                        "مفيش فولدر متسجل. سجّل واحد بـ: ain auto watch \"المسار\" والفحص ده بيمشي عليه",
+                        "no folder is registered. Register one with: ain auto watch \"<path>\" and this check walks it")
     placeholders = 0
     scanned = 0
     for folder in folders[:5]:
@@ -381,10 +469,34 @@ def wants_mic(argv=None):
     return "--with-mic" in words
 
 
+def int_opt(argv, name, default):
+    """رقم خيار زي --typing-after 10 أو --typing-after=10، وإلا الافتراضي."""
+    import sys
+    words = list(sys.argv[1:] if argv is None else argv)
+    if name in words:
+        pos = words.index(name)
+        if pos + 1 < len(words):
+            try:
+                return max(0, int(words[pos + 1]))
+            except ValueError:
+                return default
+        return default
+    for word in words:
+        if word.startswith(name + "="):
+            try:
+                return max(0, int(word.split("=", 1)[1]))
+            except ValueError:
+                return default
+    return default
+
+
 def run(argv=None):
     """بيفحص الجهاز وبيطبع سطر لكل جزء. بيرجع 0 لما كل الفحوصات اشتغلت."""
     global _LANG
-    with_mic = wants_mic(argv)
+    _OPTS["with_mic"] = wants_mic(argv)
+    _OPTS["typing_after"] = int_opt(argv, "--typing-after", 5)
+    _OPTS["mic_after"] = int_opt(argv, "--mic-after", 5)
+    with_mic = _OPTS["with_mic"]
     # ain.py بينده doctor قبل البارسر، فإعداد اللغة ما اتعملش لسه: بنقرا نفس اللي
     # ain.py بيقراه. --lang ar بيحط AIN_BIDI=1، وغير كده الإنجليزي.
     import ain_io
@@ -399,7 +511,7 @@ def run(argv=None):
     crashed = 0
     for name_ar, name_en, fn in CHECKS:
         try:
-            code, ar, en = fn(with_mic) if fn is check_microphone else fn()
+            code, ar, en = fn()
         except Exception as exc:
             # الفحص نفسه ما اشتغلش: ده مش حكم على الجهاز، ده عطل في الفحص.
             crashed += 1
