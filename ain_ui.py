@@ -38,7 +38,11 @@ NOTE_UI = ("عين بيتحكم في البرامج عن طريق واجهة و�
            "وبيتحقق من كل حركة بعدها. ما بيدّعيش إنه عمل حاجة وهو مش متأكد.")
 
 UIA_DUMP = r"""
-param([string]$Mode, [int]$Pid)
+# F89: القيم بتيجي من البيئة. أي حاجة بعد -Command بتتحسب جزء من نص الأمر،
+# فـparam() مايتعباش و$Mode كان بيبقى فاضي والسكربت مايرجّعش أي JSON.
+$Mode = $env:AIN_UI_MODE
+$Pid = 0
+if ($env:AIN_UI_PID) { $Pid = [int]$env:AIN_UI_PID }
 # F80: الاسم والقيمة والأكشن بييجوا من البيئة مش من سطر الأوامر،
 # فالنص اللي المستخدم كتبه ما بيتفسّرش كأمر.
 $Title = $env:AIN_UI_TITLE
@@ -189,10 +193,11 @@ class WindowsBackend:
     """خلفية ويندوز: UI Automation عن طريق PowerShell واحد لكل أمر."""
 
     def _run(self, mode, **kw):
-        args = ["powershell", "-NoProfile", "-NonInteractive", "-Command", UIA_DUMP,
-                "-Mode", mode, "-Pid", str(int(kw.get("pid") or 0))]
-        # F80: النص اللي المستخدم كتبه بيمشي في البيئة، مش في سطر الأوامر.
+        args = ["powershell", "-NoProfile", "-NonInteractive", "-Command", UIA_DUMP]
+        # F80/F89: كل القيم بتمشي في البيئة، مش في سطر الأوامر.
         env = dict(os.environ)
+        env["AIN_UI_MODE"] = str(mode)
+        env["AIN_UI_PID"] = str(int(kw.get("pid") or 0))
         env["AIN_UI_TITLE"] = str(kw.get("title") or "")
         env["AIN_UI_NAME"] = str(kw.get("name") or "")
         env["AIN_UI_VALUE"] = str(kw.get("value") or "")
