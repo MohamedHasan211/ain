@@ -704,7 +704,7 @@ def test_delete_handles_synthetic_files_and_protected_folders():
         victim = os.path.join(work, "throwaway.txt")
         with open(victim, "w") as fh:
             fh.write("synthetic")
-        code, out = run(["do", "delete", victim], h)
+        code, out = run(["do", "delete", victim, "--yes"], h)
         if os.name == "nt":
             # تغطية إيجابية أو تغطية غير متاحة - مش «عدّى لأن فيه كلمة في الآخر».
             if os.path.exists(victim):
@@ -714,7 +714,7 @@ def test_delete_handles_synthetic_files_and_protected_folders():
                 print("      coverage: Windows Recycle Bin delete NOT available on this machine")
             else:
                 print("      coverage: Windows Recycle Bin delete verified here")
-        code, out = run(["do", "delete", h], h)
+        code, out = run(["do", "delete", h, "--yes"], h)
         check(os.path.isdir(h), "the data folder was deleted")
         check("data folder" in out.lower() or "بيانات" in out,
               "the data folder delete was not refused clearly: %s" % out[-300:])
@@ -728,13 +728,13 @@ def test_delete_exit_code_tells_the_truth():
     """لو حاجة مااتمسحتش، الأمر مايرجعش 0."""
     h = home()
     try:
-        code, out = run(["do", "delete", h], h)
+        code, out = run(["do", "delete", h, "--yes"], h)
         check(code != 0, "a refused delete still exited 0")
         check("not deleting ain's data folder" in out,
               "the refusal was not the specific clean one: %s" % out[-300:])
         check("unexpected error" not in out.lower(),
               "the refusal path crashed instead of refusing: %s" % out[-300:])
-        code, out = run(["do", "delete", os.path.join(h, "nothing-here")], h)
+        code, out = run(["do", "delete", os.path.join(h, "nothing-here"), "--yes"], h)
         check(code != 0, "deleting something that is not there exited 0")
         check("not there" in out, "the missing path was not named: %s" % out[-300:])
         check("unexpected error" not in out.lower(),
@@ -899,7 +899,7 @@ def test_undo_of_a_delete_restores_from_the_bin():
         with open(victim, "w") as fh:
             fh.write("bye")
         extra = {"HOME": fake_home}
-        code, out = run(["do", "delete", victim], h, env_extra=extra)
+        code, out = run(["do", "delete", victim, "--yes"], h, env_extra=extra)
         log = log_of(out)
         check(log != "", "the delete did not write a log: %s" % out[-300:])
         if os.name == "nt":
@@ -939,7 +939,7 @@ def test_undo_refuses_a_permanent_delete_log():
         victim = os.path.join(work, "gone.txt")
         with open(victim, "w") as fh:
             fh.write("x")
-        code, out = run(["do", "delete", victim, "--permanent"], h)
+        code, out = run(["do", "delete", victim, "--permanent", "--yes"], h)
         log = log_of(out)
         check(log != "" and not os.path.exists(victim), "the permanent delete did not happen")
         code, out = run(["do", "undo", log, "--yes"], h)
@@ -963,7 +963,7 @@ def test_logs_gives_the_right_route_per_kind():
         run(["do", "organize", work, "--yes"], h)
         with open(os.path.join(work, "b.txt"), "w") as fh:
             fh.write("b")
-        run(["do", "delete", os.path.join(work, "b.txt"), "--permanent"], h, env_extra={"HOME": fake_home})
+        run(["do", "delete", os.path.join(work, "b.txt"), "--permanent", "--yes"], h, env_extra={"HOME": fake_home})
         code, out = run(["do", "logs"], h, env_extra={"HOME": fake_home})
         check(code == 0, "logs exited %d: %s" % (code, out[-300:]))
         check("undo: ain do undo" in out, "the organize log lost its undo line: %s" % out[-400:])
@@ -2513,6 +2513,107 @@ def test_a_relative_model_path_that_escapes_the_data_folder_is_refused():
             os.remove(escaped)
         except OSError:
             pass
+        shutil.rmtree(h, ignore_errors=True)
+
+
+# --------------------------------- الدفعة التانية (الباقي من المراجعة + F51)
+@test
+def test_a_model_with_no_published_digest_does_not_end_in_success():
+    """ملف موجود والمصدر مش ناشر بصمة: مفيش نجاح، بيقف بكود 2 ويقول السبب."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import types
+    h = home()
+    os.environ["AIN_HOME"] = h
+    saved = {}
+    try:
+        for mod in ("ain_core", "ain_brain", "ain_live"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        import ain_live
+        importlib.reload(ain_brain)
+        importlib.reload(ain_live)
+        target = os.path.join(h, "brain", "whisper")
+        os.makedirs(os.path.join(target, "runner"), exist_ok=True)
+        with open(os.path.join(target, "runner", "main"), "w") as fh:
+            fh.write("whisper binary")
+        model = os.path.join(target, "ggml-base.bin")
+        with open(model, "wb") as fh:
+            fh.write(b"a model nobody published a digest for")
+        saved["model_sha"] = ain_brain.model_sha
+        saved["download"] = ain_brain.download
+        ain_brain.model_sha = lambda repo, name: ""
+        ain_brain.download = lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not download"))
+        try:
+            code = ain_live.cmd_live_setup(types.SimpleNamespace(model="base"))
+        finally:
+            for name, value in saved.items():
+                setattr(ain_brain, name, value)
+        check(code == 2, "a model with no published digest exited %s, not 2" % code)
+        check(os.path.isfile(model), "the unverified model was removed")
+    finally:
+        for name, value in saved.items():
+            setattr(ain_brain, name, value)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_an_unknown_cuda_major_is_denied_even_when_the_capability_is_unreadable():
+    """إصدار CUDA مش في الجدول بيترفض حتى لو قدرة الكارت مش مقروءة، والسبب بيقول الاتنين."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    import types
+    h = home()
+    os.environ["AIN_HOME"] = h
+    try:
+        for mod in ("ain_core", "ain_brain"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        importlib.reload(ain_brain)
+        check(ain_brain.cuda_build_runs_on(14, None) is False,
+              "an unknown CUDA major was accepted when the capability could not be read")
+        assets = [{"name": n, "size": 1, "digest": "sha256:" + "a" * 64} for n in (
+            "llama-b99999-bin-win-cpu-x64.zip",
+            "llama-b99999-bin-win-cuda-14.0-x64.zip")]
+        original = ain_brain.platform
+        try:
+            ain_brain.platform = types.SimpleNamespace(system=lambda: "Windows",
+                                                       machine=lambda: "AMD64")
+            plan = ain_brain.plan_runner(assets, gpu_name="Quadro P520", driver_cuda=(14, 0),
+                                         compute_cap=None)
+            check(plan["offload"] is False,
+                  "a 14.0 build was offered on a machine whose capability could not be read")
+            check(plan["asset"]["name"] == "llama-b99999-bin-win-cpu-x64.zip",
+                  "the CPU package was not chosen: %s" % plan["asset"]["name"])
+            check("could not be read" in plan["reason_en"] and "not in my capability table" in plan["reason_en"],
+                  "the reason does not say which fact was missing: %s" % plan["reason_en"])
+        finally:
+            ain_brain.platform = original
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_delete_without_yes_touches_nothing():
+    """ain do delete بيعرض الخطة بس من غير --yes، ومايمسحش حاجة."""
+    h = home()
+    try:
+        work = tempfile.mkdtemp(prefix="ain_del_")
+        keep = os.path.join(work, "keep.txt")
+        with open(keep, "w", encoding="utf-8") as fh:
+            fh.write("still here")
+        code, out = run(["--lang", "en", "do", "delete", keep], h)
+        check(code == 0, "the plan-only delete exited %d: %s" % (code, out[-300:]))
+        check(os.path.isfile(keep), "a delete without --yes removed the file")
+        check("with --yes" in out, "the plan does not say how to execute it: %s" % out[-400:])
+        code2, out2 = run(["--lang", "en", "do", "delete", keep, "--yes"], h)
+        check(code2 == 0, "the confirmed delete exited %d: %s" % (code2, out2[-300:]))
+        check(not os.path.exists(keep), "the confirmed delete did not remove the file")
+        # والملف اللي مش موجود بيتقال إنه مش موجود، مش نجاح
+        code3, out3 = run(["--lang", "en", "do", "delete", keep, "--yes"], h)
+        check(code3 != 0, "deleting a missing path exited 0: %s" % out3[-300:])
+        shutil.rmtree(work, ignore_errors=True)
+    finally:
         shutil.rmtree(h, ignore_errors=True)
 
 
