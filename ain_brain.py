@@ -430,11 +430,13 @@ def cuda_build_runs_on(major, cap):
     إصدار كبير مش في الجدول بيترفض: مش عارفينه، وفي المجهول القرار إن الحزمة
     ماتتعرضش، مش إنها تتعرض وتفشل عند محمد.
     """
-    if cap is None:
-        return None
     need = CUDA_MIN_COMPUTE.get(int(major))
     if need is None:
+        # إصدار كبير مش في الجدول: مرفوض سواء قدرت أقرا القدرة أو لأ. المجهول
+        # مايتعرضش، وإلا حزمة CUDA 14 تتحط على كارت قديم أول ما قراية القدرة تفشل.
         return False
+    if cap is None:
+        return None
     return tuple(cap) >= tuple(need)
 
 
@@ -515,11 +517,18 @@ def pick_asset(assets, want_gpu=False, driver_cuda=None, compute_cap=None):
             why = "مقدرتش أقرا إصدار CUDA بتاع الـdriver من nvidia-smi"
             why_en = "could not read the driver's CUDA version from nvidia-smi"
         elif unknown_major:
-            why = ("في حزمة CUDA %d.%d منشورة، والإصدار الكبير ده مش في جدول القدرات "
-                   "اللي عندي، فمش بعرضها" % (min(unknown_major)[0], min(unknown_major)[1]))
-            why_en = ("a CUDA %d.%d build is published and that major version is not in my "
-                      "capability table, so I am not offering it"
-                      % (min(unknown_major)[0], min(unknown_major)[1]))
+            major = min(unknown_major)[0]
+            if compute_cap is None:
+                why = ("في حزمة CUDA %d.%d منشورة، وقدرة الكارت مش مقروءة من nvidia-smi، "
+                       "والإصدار الكبير ده مش في جدول القدرات عندي، فمش بعرضها" % (major, min(unknown_major)[1]))
+                why_en = ("a CUDA %d.%d build is published, the card's compute capability could not be "
+                          "read from nvidia-smi, and that major version is not in my capability table, "
+                          "so I am not offering it" % (major, min(unknown_major)[1]))
+            else:
+                why = ("في حزمة CUDA %d.%d منشورة، والإصدار الكبير ده مش في جدول القدرات "
+                       "اللي عندي، فمش بعرضها" % (major, min(unknown_major)[1]))
+                why_en = ("a CUDA %d.%d build is published and that major version is not in my "
+                          "capability table, so I am not offering it" % (major, min(unknown_major)[1]))
         elif too_weak:
             need = CUDA_MIN_COMPUTE.get(min(too_weak)[0], ("?", "?"))
             why = ("قدرة الكارت الحسابية %d.%d، وأقل حزمة CUDA منشورة محتاجة %d.%d"
