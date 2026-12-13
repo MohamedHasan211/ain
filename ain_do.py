@@ -12,7 +12,9 @@ organize / report / open / find، ومعاهم undo و logs عشان ترجع أ
   والتنفيذ بـ--yes بس. الحماية فيه: سلة المحذوفات افتراضيًا، ورفض فولدرات
   النظام، وفولدر المستخدم نفسه، وفولدر بيانات عين، والفولدر اللي البرنامج
   شغال منه، وفولدرات إعدادات البرامج نفسها (AppData) مش اللي جواها.
-- مفيش مسح خالص: الترتيب بينقل جوه فولدر اسمه _organized، وكل حركة بتتكتب في لوج.
+- المسح مش تلقائي: organize بينقل جوه فولدر اسمه _organized، وdelete بيعرض خطة
+  ويمسح بـ--yes بس. سلة المحذوفات افتراضيًا (و`ain do undo` بيرجّعها)، و--permanent
+  نهائي وما بيرجعش.
 - لو حصلت مشكلة في النص، بيقول اتحرك إيه وفاضل إيه وإزاي ترجع.
 """
 
@@ -182,6 +184,16 @@ def log_path(kind):
     _LOG_SEQ["n"] += 1
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return os.path.join(LOG_DIR, "%s-%s-%d-%d.jsonl" % (kind, stamp, os.getpid(), _LOG_SEQ["n"]))
+
+
+def _restore_note(mode):
+    """اللوج بيقول بنفسه يقدر يرجّع ولا لأ.
+
+    لوج مسح نهائي شكله زي أي لوج تاني وما يقدرش يرجّع حاجة = أسوأ من مفيش لوج.
+    """
+    if mode == "permanent":
+        return "none: this was a permanent delete, no copy is kept, so this log cannot restore anything"
+    return "recycle: put the files back with: ain do undo <this log> --yes"
 
 
 def log_line(handle, record):
@@ -1299,13 +1311,24 @@ def cmd_delete(args):
         say("دي الخطة بس. مفيش أي حاجة اتمسحت.")
         say2("عشان تنفّذها: نفس الأمر ومعاه --yes",
              "to actually delete: the same command with --yes")
+        if mode == "permanent":
+            say2("  و--permanent معناها مسح نهائي: مفيش ترجيع بعد كده.",
+                 "  and --permanent means a permanent delete: there is no undo after this.")
         say(READONLY_NOTE)
         return 0
 
+    will = [p for p, _s, why in plan if why is None]
+    if mode == "permanent":
+        # السطر ده قبل التنفيذ مش بعده: اللي جاي ما بيرجعش، فلازم يتقال وهو لسه
+        # قدامه، ومعه العدد.
+        say2("  مسح نهائي: %s هتتشال دلوقت، ومفيش ترجيع بعد كده." % files_word(len(will)),
+             "  permanent delete: %s will be removed now, and there is no undo after this."
+             % en_files(len(will)))
     logfile = log_path("delete")
     handle = open_out(logfile, "w", encoding="utf-8")
     try:
-        log_line(handle, {"log": "delete", "version": VERSION, "mode": mode, "at": dt(time.time())})
+        log_line(handle, {"log": "delete", "version": VERSION, "mode": mode,
+                          "at": dt(time.time()), "restore": _restore_note(mode)})
         done = 0
         freed = 0
         failed = 0
@@ -1678,7 +1701,7 @@ def add_subcommands(sub):
     q.add_argument("--limit", type=int, default=8)
     q.set_defaults(func=cmd_find)
 
-    q = dsub.add_parser("delete", help="يمسح ملفات أو فولدرات — سلة المحذوفات افتراضيًا")
+    q = dsub.add_parser("delete", help="يمسح ملفات أو فولدرات — سلة المحذوفات افتراضيًا، و--permanent مفيش ترجيع بعده")
     q.add_argument("paths", nargs="+")
     q.add_argument("--permanent", action="store_true", help="مسح نهائي بدل سلة المحذوفات")
     q.add_argument("--yes", action="store_true", help="نفّذ المسح (من غيره بيوقف بعد الخطة)")
