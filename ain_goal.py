@@ -34,6 +34,7 @@ from ain_core import (
     read_json,
     write_json,
     guard_write,
+    out_lang,
     INDEX_PATH,
     norm_ar,
 )
@@ -57,7 +58,10 @@ def goal_dir():
     return GOAL_DIR
 
 
-BUILTIN_GOAL = {"text": "احمي اللابتوب: المساحة والحرارة والبطارية",
+# F: الهدف الافتراضي بيتكتب بلغة المستخدم وقت الإنشاء، مش عربي وبيترجم في العرض بس.
+BUILTIN_GOAL_TEXT = {"ar": "احمي اللابتوب: المساحة والحرارة والبطارية",
+                     "en": "protect the laptop: space, heat and battery"}
+BUILTIN_GOAL = {"text": BUILTIN_GOAL_TEXT["ar"],
                 "priority": 1, "status": "open", "builtin": "health", "steps": 0}
 
 
@@ -68,6 +72,10 @@ def load_all():
     data.setdefault("next_id", 1)
     if not data["goals"] and not data.get("seeded"):
         goal = dict(BUILTIN_GOAL)
+        try:
+            goal["text"] = BUILTIN_GOAL_TEXT["en" if out_lang() == "en" else "ar"]
+        except Exception:
+            pass
         goal["id"] = data["next_id"]
         goal["created"] = time.time()
         goal["created_at"] = dt(time.time())
