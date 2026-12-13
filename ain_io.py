@@ -96,11 +96,16 @@ def flush(cmd, code, facts=None, save=False, can_arabic=None):
         misses = out_misses().get("count", 0)
     except Exception:
         misses = 0
-    if code:
+    from ain_core import out_soft
+    if code and not out_soft():
         print("FAILED: ain %s exited %s" % (cmd or "", code))
-    head = "ain %s: exit %s, %d lines" % (cmd or "", code, len(lines))
+    # LOW-4: كود 2 بيطلع كمان لما الأمر بيقف على حالة عادية، و"FAILED" في الحالة
+    # دي بتعلّم المستخدم إن الكلمة دي مش دقيقة. بقى فيه soft_exit() للأوامر دي.
+    head = "ain %s: exit %s, %s" % (cmd or "", code,
+                                    "1 line" if len(lines) == 1 else "%d lines" % len(lines))
     if misses:
-        head += ", %d lines not yet in English" % misses
+        head += ", %s" % ("1 line not yet in English" if misses == 1
+                          else "%d lines not yet in English" % misses)
     if path:
         head += " -> %s" % path
     print(head)
