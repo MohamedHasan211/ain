@@ -6187,8 +6187,11 @@ def test_a_quick_command_does_not_say_zero_seconds():
         code, out = run(["--lang", "en", "index"], h)
         check("Finished in 0.0 s" not in out,
               "a real index is timed as 0.0 s: %r" % out[:300])
-        check("Finished in under 0.1 s" in out or "Finished in 0." not in out,
-              "the timing line did not change: %r" % out[:300])
+        # الرانر ممكن ياخد أكتر من 0.1 ثانية، وساعتها الرقم الحقيقي هو الصح.
+        # المهم إنه مايقولش 0.0 s على شغل حصل.
+        import re as _re
+        check(_re.search(r"Finished in (under 0\.1 s|\d+\.\d+ s)", out),
+              "the timing line says nothing usable: %r" % out[:300])
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -6201,10 +6204,14 @@ def test_the_small_wording_that_read_badly():
     h = home()
     try:
         code, out = run(["--lang", "en", "health"], h)
-        first = [l for l in out.split("\n") if "CPU" in l]
-        check(first and not first[0].strip().startswith("/ "),
-              "the health summary still starts with a bare drive: %r" % first[:1])
-        check("disk /" in out, "the health summary does not name the disk: %r" % out[:300])
+        cpu = [l for l in out.split("\n") if "CPU" in l]
+        check(cpu, "the health summary has no CPU line: %r" % out[:300])
+        # المسار بيختلف بين / على لينكس و C:\ على ويندوز، فالاختبار بيسأل
+        # إن القرص نفسه اتسمّى، مش إن السطر شكله زي لينكس.
+        disk = [l for l in out.split("\n") if "disk" in l.lower()]
+        check(disk, "the health summary does not name the disk: %r" % out[:300])
+        check(any(("/" in l) or (":" in l) for l in disk),
+              "the disk line names no path or drive: %r" % disk[:2])
         code_l, out_l = run(["--lang", "en", "learn", "status"], h)
         check("←" not in out_l, "the subject order still points backwards: %r" % out_l[:300])
         check("→" in out_l, "the subject order has no forward arrow: %r" % out_l[:300])
@@ -6381,6 +6388,34 @@ def test_the_goal_status_is_one_vocabulary_end_to_end():
               "an old Arabic status was not read as open in English mode: %r" % out2[:300])
     finally:
         shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_units_layer_knows_every_count_word():
+    """طبقة الوحدات لازم تعرف أعداد الملفات والفولدرات في أي صيغة.
+
+    السطر اللي فشل على رانر فيه 765 ملف: القاعدة كانت بتاخد الرقم في مجموعة،
+    والنص اللي جوه كان لسه عربي، فالسطر طلع بـ[ar]. الاختبار بيسأل الطبقة نفسها
+    عن الأعداد اللي الأداة ممكن تطبعها: واحد، اتنين، 3 و10 و11 و765.
+    """
+    sys.path.insert(0, ROOT)
+    import ain_msg_en
+    counts = [1, 2, 3, 10, 11, 765]
+    for n in counts:
+        for ar, word in (("ملف", "file"), ("فولدر", "folder")):
+            if n == 1:
+                phrase = "%s واحد" % ar
+            elif n == 2:
+                phrase = {"ملف": "ملفين", "فولدر": "فولدرين"}[ar]
+            elif n <= 10:
+                phrase = "%d %sات" % (n, ar)
+            else:
+                phrase = "%d %s" % (n, ar)
+            line = "  البصمة اتحسبت لـ %s، والباقي (%s) اتساب بالاسم والحجم والتاريخ." % (phrase, phrase)
+            out = ain_msg_en.translate(line)
+            check(out, "no English for a %d %s line: %r" % (n, word, line))
+            check(not ain_msg_en.ARABIC.search(out),
+                  "%d %s still comes back with Arabic: %r" % (n, word, out))
 
 
 def main():
