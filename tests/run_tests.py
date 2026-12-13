@@ -6039,6 +6039,98 @@ def test_his_own_words_are_not_counted_as_untranslated():
         shutil.rmtree(h, ignore_errors=True)
         shutil.rmtree(src, ignore_errors=True)
 
+
+def _rule_sample(pattern, marks):
+    """بيبني سطر يمشي على القاعدة: كل مجموعة بتاخد علامة عربية، والباقي حرفي.
+
+    بيرجع None لو القاعدة فيها حاجة مش مدعومة، فالاختبار بيسيبها ويعدّ اللي غطاه.
+    """
+    out = []
+    i = 0
+    g = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            nxt = pattern[i + 1] if i + 1 < n else ""
+            if nxt == "d":
+                out.append("5"); i += 2; continue
+            if nxt == "s":
+                out.append(" "); i += 2; continue
+            out.append(nxt); i += 2; continue
+        if ch in "^$":
+            i += 1; continue
+        if ch == "(":
+            if pattern.startswith("(?:", i):
+                end = pattern.index(")", i)
+                inner = pattern[i + 3:end].split("|")[0]
+                sub = _rule_sample(inner, marks)
+                if sub is None:
+                    return None
+                out.append(sub); i = end + 1; continue
+            if pattern.startswith("(\\d+)", i):
+                out.append("5"); i += 5; continue
+            if pattern.startswith("([0-9]+)", i):
+                out.append("5"); i += 9; continue
+            if pattern.startswith("(.+)", i):
+                out.append(marks[g % len(marks)]); g += 1; i += 4; continue
+            if pattern.startswith("(.+?)", i):
+                out.append(marks[g % len(marks)]); g += 1; i += 5; continue
+            return None
+        if ch == "[":
+            end = pattern.index("]", i)
+            out.append("0" if "0-9" in pattern[i + 1:end] else "x"); i = end + 1; continue
+        if ch in "*+?|":
+            return None
+        out.append(ch); i += 1
+    return "".join(out)
+
+
+@test
+def test_a_rule_only_lets_his_own_words_through():
+    """كل قاعدة بتلتقط عربي: العربي اللي بيفضل في ناتجها لازم يكون هو اللي اتلقّط.
+
+    الحماية الجديدة ("كلامه هو يعدي، عربي القاعدة نفسها لأ") مش بتتفرّق لوحدها
+    بين الاتنين في الناتج، فالاختبار ده بيسأل كل قاعدة لوحدها: بيبني سطر يمشي
+    عليها، بيحط مكان كل مجموعة علامة عربية، وبيتأكد إن مفيش كلمة عربية في
+    الناتج غير اللي اتلقّطت. قاعدة سايبة عربيها هي بتفشل هنا.
+    """
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    import ain_msg_en
+    marks = ["مجلدألفا", "مجلدبيتا", "مجلدجاما", "مجلددلتا", "مجلدهاء"]
+    covered = 0
+    leaks = []
+    for pattern, repl in ain_msg_en.RULES:
+        sample = _rule_sample(pattern, marks)
+        if sample is None:
+            continue
+        try:
+            m = re.search(pattern, sample)
+        except re.error:
+            continue
+        if not m:
+            continue
+        covered += 1
+        try:
+            out = m.expand(repl)
+        except (re.error, IndexError):
+            continue
+        # كلمة كلمة لكل مجموعة على حدة: لو جمعناهم الأول بيتلزقوا في كلمة واحدة
+        cap_words = set()
+        for grp in m.groups():
+            if grp:
+                cap_words |= set(re.findall("[\u0600-\u06ff]+", grp))
+        out_words = set(re.findall("[\u0600-\u06ff]+", out))
+        extra = out_words - cap_words
+        if extra:
+            leaks.append((pattern[:60], sorted(extra)[:3]))
+    check(covered >= 100, "the sample builder covered only %d rules" % covered)
+    check(not leaks,
+          "%d rules keep their own Arabic in what they call English: %r"
+          % (len(leaks), leaks[:6]))
+
+
 @test
 def test_the_help_says_what_delete_can_do():
     """HIGH-3: المساعدة ما تقولش "مفيش مسح خالص" وفيه --permanent بيمسح نهائي.
