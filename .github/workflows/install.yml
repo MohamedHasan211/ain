@@ -6,7 +6,12 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    # كل تعديل على main بيمشي من هنا، مش بس تعديلات الإنستولر: تغيير في أي ملف
+    # بايثون لازم يتأكد إنه لسه بيتسطّب وبيشتغل، مش بس إن اختباراته عدّت.
     paths:
+      - '*.py'
+      - 'ain.cmd'
+      - 'ain.files'
       - 'install.ps1'
       - '.github/workflows/install.yml'
 
@@ -43,6 +48,29 @@ jobs:
           if ($version -notmatch [regex]::Escape($short)) {
             throw "installed copy does not report the pinned commit $short (it said: $version)"
           }
+      - name: installed bytes match the pinned commit
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:LOCALAPPDATA 'ain'
+          $sha = $env:GITHUB_SHA
+          $names = @(Get-Content (Join-Path $dir 'ain.files') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          if ($names.Count -lt 8) { throw "the installed manifest looks wrong ($($names.Count) files)" }
+          $bad = @()
+          foreach ($name in $names) {
+            $local = Join-Path $dir $name
+            if (-not (Test-Path $local)) { $bad += "$name (missing)"; continue }
+            $url = "https://raw.githubusercontent.com/MohamedHasan211/ain/$sha/$name"
+            $tmp = Join-Path $env:TEMP ("cmp_" + $name)
+            try { Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 60 } catch { $bad += "$name (download failed)"; continue }
+            $a = (Get-FileHash -Algorithm SHA256 -Path $local).Hash
+            $b = (Get-FileHash -Algorithm SHA256 -Path $tmp).Hash
+            if ($a -ne $b) { $bad += "$name (bytes differ)" }
+          }
+          Write-Host "compared $($names.Count) installed files against commit $sha"
+          if ($bad.Count -gt 0) { throw "installed files do not match the pinned commit: $($bad -join ', ')" }
+          Write-Host "every installed file is byte-identical to the pinned commit"
+
       - name: show the installer log
         if: always()
         shell: powershell
