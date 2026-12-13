@@ -11,8 +11,12 @@
 سطر واحد في PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 | iex
+$p = Join-Path $env:TEMP 'ain-install.ps1'; irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
 ```
+
+السطر ده هو نفسه اللي في أول `install.ps1`. مش `irm | iex`: جرّبناه على جهاز ويندوز حقيقي وفشل —
+المحتوى بيرجع وعلامة BOM في أوله، و `iex` بيقراها جزء من أول سطر، فأول سطر بيتنفّذ كأمر بدل ما يتقرا كتعليق،
+و `param` بتتقرا كأنها أمر. الطريقة اللي فوق بتنزّل الملف وبتشغّله بـ `-File`، فالملف بيتقرا بالـ BOM بتاعه زي أي سكربت.
 
 بينزّل الملفات في `%LOCALAPPDATA%\ain`، وبيضيف الفولدر للـ PATH بتاعك، وبيتأكد إن الأمر شغال قبل ما يقول تم.
 بعدها افتح نافذة جديدة (عشان الـ PATH يتقرا من جديد) واكتب `ain index`.
