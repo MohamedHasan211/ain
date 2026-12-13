@@ -355,7 +355,8 @@ RISKY_CALLS = ("os.remove", "os.unlink", "os.rmdir", "shutil.rmtree", "os.rename
 # الحاجات اللي مش بنشغّل كود فيها أبدًا: مسح، أوامر نظام، شبكة، صلاحيات.
 # نفس القايمة بتتطبّق على المسار التلقائي وعلى التشغيل بالاسم.
 BLOCKED_ACTIONS = ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir",
-                   "os.system", "subprocess", "network", "os.chmod")
+                   "os.system", "subprocess", "network", "os.chmod",
+                   "os.rename", "os.replace", "shutil.move")
 
 
 def code_actions(script):
@@ -409,6 +410,42 @@ def same_value(a, b):
         return False
 
 
+# حارس الكتابة اللي بيتحط جنب السكربت وقت التشغيل. الفحص النصي مش حبس: ده
+# اللي بيمنع الكتابة فوق ملف موجود فعلًا، حتى لو الطريقة مش في قايمة الأسماء.
+WRITE_GUARD = '''# ain write guard: a skill may create a new file, not replace an existing one.
+import builtins
+import io
+import os
+
+_real_open = builtins.open
+
+
+def _check(path, mode):
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        return
+    mode = mode or "r"
+    # "x" بينشئ ملف جديد أو يفشل لو موجود، فمش خطر. "w" و"+" بيستبدلوا المحتوى.
+    if "x" in mode or not ("w" in mode or "+" in mode):
+        return
+    try:
+        exists = os.path.exists(path)
+    except OSError:
+        return
+    if exists:
+        raise PermissionError(
+            "عين: مش بكتب فوق ملف موجود / ain: will not replace an existing file: %s" % path)
+
+
+def _guarded_open(file, mode="r", *a, **k):
+    _check(file, mode)
+    return _real_open(file, mode, *a, **k)
+
+
+builtins.open = _guarded_open
+io.open = _guarded_open
+'''
+
+
 def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -418,6 +455,12 @@ def run_script(path, args, timeout=RUN_TIMEOUT, extra_env=None):
     cmd = [sys.executable, path] + [str(a) for a in args]
     # فولدر شغل مؤقت: الكود المتولّد بيشتغل من جوه فولدر فاضي، مش من فولدر بيانات عين.
     work = tempfile.mkdtemp(prefix="ain_run_")
+    # الحارس بيتحمّل مع بداية العملية (sitecustomize) قبل أول سطر من السكربت.
+    guard = os.path.join(work, "_guard")
+    os.makedirs(guard, exist_ok=True)
+    with open(os.path.join(guard, "sitecustomize.py"), "w", encoding="utf-8") as fh:
+        fh.write(WRITE_GUARD)
+    env["PYTHONPATH"] = guard + ((os.pathsep + env["PYTHONPATH"]) if env.get("PYTHONPATH") else "")
     t0 = time.time()
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=work)
