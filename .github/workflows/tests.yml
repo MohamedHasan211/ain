@@ -27,14 +27,14 @@ jobs:
         shell: powershell
         run: |
           # الدليل على الطريقة اللي ain بينادي بيها سكربتات PowerShell: كل اللي
-          # بعد -Command بيتحسب جزء من نص الأمر. بنكتب السكربت في ملف عشان
-          # التنصيص مايتلخبطش، وبعدها بنمرّره زي ما الكود بيعمل بالظبط.
+          # بعد -Command بيتحسب جزء من نص الأمر. مفيش علامات تنصيص مزدوجة جوه
+          # السكربت، عشان اللي بيمر بين البرامج مايتلخبطش.
           # السطر ده للعلم بس: مابيفشّلش الشغل، وبيكتب النتيجة في الملخص.
           $ErrorActionPreference = 'Continue'
           $dir = Join-Path $env:RUNNER_TEMP 'probe'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $s1 = Join-Path $dir 's1.ps1'
-          Set-Content -Path $s1 -Encoding utf8 -Value 'param([string]$X) Write-Output ("got [" + $X + "]")'
+          Set-Content -Path $s1 -Encoding utf8 -Value 'param([string]$X) Write-Output (''got ['' + $X + '']'')'
           $text = (Get-Content -Raw -Path $s1).Trim()
           function Probe([string]$Label, [string]$Script, [string[]]$Extra) {
             $out = & powershell -NoProfile -NonInteractive -Command $Script @Extra 2>&1 | Out-String
@@ -45,7 +45,7 @@ jobs:
           }
           Probe 'appended-after-command' $text @('-X', 'hi')
           $env:AIN_PROBE = 'hi'
-          Probe 'value-from-environment' 'Write-Output ("got [" + $env:AIN_PROBE + "]")' @()
+          Probe 'value-from-environment' 'Write-Output (''got ['' + $env:AIN_PROBE + '']'')' @()
           Probe 'appended-with-env-fallback' $text @('-X', 'hi')
           exit 0
 
