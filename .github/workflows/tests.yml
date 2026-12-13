@@ -247,12 +247,17 @@ jobs:
                 echo "could not collect the failing test names from suite.log"
               fi
               echo
-              echo "<details><summary>last 40 lines of the run</summary>"
+              echo "#### last 40 lines of the run"
               echo
               echo '```'
               tail -40 suite.log
               echo '```'
-              echo "</details>"
+              echo
+              echo "#### traceback lines"
+              echo
+              echo '```'
+              grep -nE 'Traceback|File "|Error|Exception|line [0-9]+' suite.log | tail -40
+              echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           exit $code
