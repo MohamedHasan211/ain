@@ -5901,14 +5901,20 @@ def test_the_doctor_says_a_broken_subsystem_is_broken_not_green():
               "a memory folder that cannot be written says something else: %r" % memory_line[0])
         check("cannot write" in memory_line[0],
               "the broken line does not say why: %r" % memory_line[0])
-        check(code >= 1, "the exit code is 0 with a broken subsystem: %r" % code)
+        # الجهاز فيه عطل، والفحص لسه ناجح: الحكم في السطر، مش في كود الخروج.
+        check(code == 0, "a verdict on the machine turned into a process failure: %r" % code)
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
 
 @test
-def test_the_doctor_leaves_nothing_behind_and_its_exit_code_counts_failures():
-    """الفحص ما بيسيبش ملف ولا قفل، وكود الخروج = عدد اللي مش شغال."""
+def test_the_doctor_leaves_nothing_behind_and_does_not_fail_a_good_install():
+    """الفحص ما بيسيبش ملف ولا قفل، وكود الخروج صفر لما الفحص كله يشتغل.
+
+    install.ps1 بيعتبر أي كود غير صفر فشل تثبيت، وdoctor على قايمته. جهاز
+    عادي فيه whisper والواكر مش متسطّبين لازم يطلع تثبيت سليم، والعداد في سطر
+    الخلاصة هو اللي بيتقرا، مش كود الخروج.
+    """
     h = home()
     try:
         code, out = _run_doctor(h, "en")
@@ -5916,8 +5922,10 @@ def test_the_doctor_leaves_nothing_behind_and_its_exit_code_counts_failures():
         check(summary, "there is no summary line: %r" % out[:600])
         m = re.search(r"does not work (\d+)", summary[0])
         check(m, "the summary does not count what does not work: %r" % summary[0])
-        check(int(m.group(1)) == code,
-              "the exit code %r is not the number of broken subsystems %r" % (code, m.group(1)))
+        check(code == 0,
+              "the doctor exited %r on a machine where every check ran; install.ps1 reads that as a failed install" % code)
+        # العدد لسه في سطر الخلاصة، عشان سكربت يقدر يقراه
+        check(m.group(1) is not None, "the summary does not carry the count")
         # مفيش ملف فحص سايب وراه، والقفل مش ماسكه
         for root, _dirs, files in os.walk(h):
             leftovers = [f for f in files if f.startswith(".doctor-")]
