@@ -155,6 +155,36 @@ def head_size(url):
         return 0
 
 
+def range_size(url):
+    """حجم الملف من طلب بايت واحد: Content-Range: bytes 0-0/12345.
+
+    في سيرفرات بترفض HEAD أو بترجّع من غيره، والفحص بيبقى أعمى. طلب المدى
+    بياخد نفس المعلومة من غير ما ينزّل الملف: بنقرا الترويسة وبنسيب الجسم.
+    """
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": "bytes=0-0"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            match = re.match(r"bytes\s+\d+-\d+/(\d+)",
+                             (resp.headers.get("Content-Range") or "").strip())
+            if match:
+                return int(match.group(1))
+            length = resp.headers.get("Content-Length")
+            if getattr(resp, "status", 0) == 200 and length:
+                # السيرفر تجاهل المدى وبيبدأ يبعت الملف كله: بنقفل قبل ما نقرا جسم
+                return int(length)
+    except Exception:
+        return 0
+    return 0
+
+
+def remote_size(url):
+    """حجم الملف قبل التنزيل: HEAD الأول، ولو ما جابش حاجة، طلب مدى بايت واحد."""
+    size = head_size(url)
+    if size:
+        return size
+    return range_size(url)
+
+
 def model_sha(repo, filename):
     """بصمة sha256 اللي Hugging Face بينشرها للملف، أو "" لو مش منشورة."""
     try:
@@ -717,7 +747,9 @@ def archive_uncompressed_size(path):
             with zipfile.ZipFile(path) as zf:
                 return sum(int(i.file_size) for i in zf.infolist())
         if path.endswith((".tar.gz", ".tgz", ".tar")):
-            mode = "r:gz" if path.endswith((".tar.gz", ".tgz")) else "r"
+            # البث (r|) بيمشي على الأرشيف مرة واحدة من غير ما يرجع لورا؛
+            # r:gz كان بيفك الضغط تاني كل مرة يحتاج يقفز لمكان.
+            mode = "r|gz" if path.endswith((".tar.gz", ".tgz")) else "r|"
             with tarfile.open(path, mode) as tf:
                 return sum(int(m.size) for m in tf.getmembers() if m.isfile())
     except Exception:
@@ -964,7 +996,7 @@ def cmd_setup(args):
         except Exception:
             pass
         if not msize:
-            msize = head_size(murl)
+            msize = remote_size(murl)
         planned.append({"key": mkey, "spec": mspec, "url": murl, "size": msize})
     need_total = download_footprint(runner_size, runtime_size,
                                     [item["size"] for item in planned])
@@ -1020,7 +1052,7 @@ def cmd_setup(args):
     except Exception:
         pass
     if not model_size:
-        model_size = head_size(model_url)
+        model_size = remote_size(model_url)
     say("  %s  (%s)  الترخيص: %s" % (spec["file"], human(model_size) if model_size else "حجمه مش معروف",
                                       spec["license"]))
     say("")
