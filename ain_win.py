@@ -9,6 +9,7 @@
 
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -53,9 +54,22 @@ def downloads_dir():
     return home
 
 
+QUOTED_RE = re.compile(r'"([^"]+)"' + r"|'([^']+)'")
+
+
+def looks_like_path(token):
+    return os.sep in token or "/" in token or "\\" in token or ":" in token
+
+
 def find_path(text):
+    # F78: مسار بين علامتي تنصيص بيتاخد كامل. قبل كده التنصيص كان بيتشال
+    # والتقسيم بيحصل على المسافات، فـ"C:\My Files\a.txt" كان بيطلع "C:\My".
+    for match in QUOTED_RE.finditer(text):
+        quoted = (match.group(1) or match.group(2) or "").strip()
+        if quoted and looks_like_path(quoted):
+            return quoted.strip("،,.")
     for token in text.replace('"', " ").replace("'", " ").split():
-        if os.sep in token or "/" in token or "\\" in token or ":" in token:
+        if looks_like_path(token):
             return token.strip("،,.")
     for word in AR_DOWNLOADS:
         if word in text.lower():
@@ -220,6 +234,25 @@ def route(text):
     return None, "no route", None
 
 
+_BUSY = {"on": False}
+
+
+def try_begin():
+    """بيحجز الشغل. لو فيه طلب لسه شغال، بيرجع False.
+
+    F79: كل Enter كان بيفتح ثريد جديد، فطلبين كانوا بيشتغلوا في نفس الوقت
+    على نفس الملفات ونفس الشاشة.
+    """
+    if _BUSY["on"]:
+        return False
+    _BUSY["on"] = True
+    return True
+
+
+def finish():
+    _BUSY["on"] = False
+
+
 def run(args, emit, timeout=1800):
     """يشغّل أمر ain ويعرض كل سطر وهو طالع. بيرجع كود الخروج."""
     cmd = [sys.executable, AIN] + list(args) + ["--lang", "en"]
@@ -234,9 +267,36 @@ def run(args, emit, timeout=1800):
     except Exception as exc:
         emit("could not start ain: %s" % exc)
         return 1
-    for line in proc.stdout:
-        emit(line.rstrip())
-    proc.wait(timeout=timeout)
+    # F79: لو الأمر علّق، الثريد كان بيموت بـTimeoutExpired من غير أي سطر في
+    # الشاشة، والمستخدم يستنى على شغل مش جاي. دلوقتي بيتقفل ويتقال إنه اتوقف.
+    timed_out = {"on": False}
+
+    def kill():
+        timed_out["on"] = True
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+    timer = threading.Timer(timeout, kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        for line in proc.stdout:
+            emit(line.rstrip())
+        try:
+            proc.wait(timeout=max(1, timeout))
+        except subprocess.TimeoutExpired:
+            timed_out["on"] = True
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    finally:
+        timer.cancel()
+    if timed_out["on"]:
+        emit("[stopped: it ran longer than %s seconds and was killed]" % timeout)
+        return 1
     emit("[done: exit %d]" % proc.returncode)
     return proc.returncode
 
@@ -284,7 +344,7 @@ def main_window():
             feed.configure(state="disabled")
         root.after(80, pump)
 
-    def worker(text):
+    def answer(text):
         args, note, reply = route(text)
         emit("")
         emit("> " + text)
@@ -336,11 +396,21 @@ def main_window():
         emit("(this is: ain skills build \"" + text + "\")")
         run(["skills", "build", text, "--attempts", "3"], emit, timeout=900)
 
+    def worker(text):
+        try:
+            answer(text)
+        finally:
+            finish()
+
     def submit(_event=None):
         text = entry.get().strip()
+        if not text:
+            return
+        if not try_begin():
+            emit("still working on the previous request - wait for it to finish.")
+            return
         entry.delete(0, "end")
-        if text:
-            threading.Thread(target=worker, args=(text,), daemon=True).start()
+        threading.Thread(target=worker, args=(text,), daemon=True).start()
 
     send = tk.Button(box, text="Send", command=submit, bg="#2b6cf6", fg="white",
                      activebackground="#1f57cf", activeforeground="white",
