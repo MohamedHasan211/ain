@@ -774,8 +774,8 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
                 shown, cut = clip_text(json.dumps(run["result"], ensure_ascii=False), 300)
                 say("    اشتغل. النتيجة: %s" % shown)
                 if cut:
-                    say2("      (النتيجة أطول من كده: اللي فوق أول ٣٠٠ حرف، والكاملة في attempts.jsonl)",
-                         "      (the result is longer than that: above is the first 300 characters, the full one is in attempts.jsonl)")
+                    say2("      (النتيجة أطول من كده: اللي فوق أول ٣٠٠ حرف؛ الكاملة بتتطبع في آخر الأمر ومحفوظة في attempts.jsonl)",
+                         "      (the result is longer than that: above is the first 300 characters; the full one is printed at the end of this run and saved in attempts.jsonl)")
             else:
                 say("    فشل: %s" % why)
                 if run.get("err"):
@@ -927,8 +927,8 @@ def cmd_skills(args):
                 say2("  يعني: اشتغل، بس الرقم مش متأكد منه.",
                      "  so: it ran, but the answer is not verified.")
             if cut:
-                say2("  (النتيجة معروضة أول ٤٠٠ حرف؛ الكاملة في skill.json و attempts.jsonl)",
-                     "  (above is the first 400 characters of the result; the full one is in skill.json and attempts.jsonl)")
+                say2("  (اللي فوق أول ٤٠٠ حرف من النتيجة؛ الكاملة بتتطبع تحت ومحفوظة في skill.json)",
+                     "  (above is the first 400 characters of the result; the full one is printed below and saved in skill.json)")
             say("النتيجة: %s" % json.dumps(last.get("result"), ensure_ascii=False))
             if last.get("out"):
                 rows = last["out"].splitlines()[:-1]
