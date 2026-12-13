@@ -119,6 +119,17 @@ def hash_file(path, limit_bytes):
 
 
 REPARSE_ATTR = 0x400
+RECALL_ON_DATA_ACCESS = 0x400000
+
+
+def is_cloud_placeholder(st):
+    """ملف على السحابة مش موجود على القرص (OneDrive Files On-Demand).
+
+    قرايته بتنزّل الملف على الجهاز: مساحة القرص تنقص من غير ما المستخدم
+    يعرف ليه. الحجم والتاريخ بيتقروا من غير ما الملف يتفتح، ودي الحاجة
+    الوحيدة اللي بناخدها منه — مفيش open ولا قراية.
+    """
+    return bool(getattr(st, "st_file_attributes", 0) & RECALL_ON_DATA_ACCESS)
 
 
 def dir_identity(path):
@@ -152,6 +163,7 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
     seen_dirs = 0
     excluded_dirs = 0
     hidden_files = 0
+    cloud_skipped = 0
     progress_shown = False
     walked_roots = []
     missing_roots = []
@@ -234,6 +246,10 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
                 if has_hidden_attr(st):
                     hidden_files += 1
                     continue
+                if is_cloud_placeholder(st):
+                    # ملف على السحابة: قرايته بتنزّله، فبنعده ونسيبه زي ما هو.
+                    cloud_skipped += 1
+                    continue
                 size = st.st_size
                 mtime = int(st.st_mtime)
                 digest = None
@@ -269,6 +285,7 @@ def scan(roots, hash_max_bytes, hash_cache, verbose=True):
         "overlap_roots": overlap_roots,
         "excluded_dirs": excluded_dirs,
         "hidden_files": hidden_files,
+        "cloud_skipped": cloud_skipped,
         "duration": time.time() - started,
     }
 
@@ -357,6 +374,7 @@ def cmd_index(args):
         "total_bytes": result["total_bytes"],
         "dirs": result["dirs"],
         "hashed_count": len(new_cache),
+        "cloud_skipped": result.get("cloud_skipped") or 0,
     }
     write_json(INDEX_PATH, index)
     write_json(HASHES_PATH, new_cache)
@@ -378,6 +396,12 @@ def cmd_index(args):
             % dirs_word(result["excluded_dirs"]))
     if result["hidden_files"]:
         say("  واستثنيت %s مخفي." % files_word(result["hidden_files"]))
+    cloud = result.get("cloud_skipped") or 0
+    if cloud:
+        say(_pick("  وسيبت %s على السحابة زي ما هو: مش موجود على القرص، وقرايته بتنزّله."
+                  % files_word(cloud),
+                  "  Left %d cloud file%s alone: not on this disk, and reading one would download it."
+                  % (cloud, "" if cloud == 1 else "s")))
     if result["missing_roots"]:
         say("  مسارات مش موجودة (اتخطيت): %s" % "، ".join(result["missing_roots"]))
     if result.get("overlap_roots"):
