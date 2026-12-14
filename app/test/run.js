@@ -483,6 +483,113 @@ test('التحديث: القطع بيسيب اللي نزل، والمرة ال�
   }).catch(function (e) { try { srv.close(); } catch (x) {} throw e; });
 });
 
+test('الفحص عند الفتح: مرة كل ٢٤ ساعة، والنتيجة بتتسجل مش بتتعاد', function () {
+  const now = Date.parse('2026-12-14T10:00:00Z');
+  assert.strictEqual(updater.shouldCheckOnLaunch(null, now), true, 'أول مرة لازم يفحص');
+  assert.strictEqual(updater.shouldCheckOnLaunch({ at: new Date(now - 3600 * 1000).toISOString() }, now), false,
+    'فحص قبل ساعة وبيعيد تاني');
+  assert.strictEqual(updater.shouldCheckOnLaunch({ at: new Date(now - 25 * 3600 * 1000).toISOString() }, now), true,
+    'فات ٢٥ ساعة وما فحصش');
+  assert.strictEqual(updater.shouldCheckOnLaunch({ at: 'not a date' }, now), true, 'تاريخ بايظ لازم يفحص');
+  const dir = tmp();
+  const res = path.join(dir, 'resources');
+  fs.mkdirSync(res, { recursive: true });
+  assert.strictEqual(updater.readLast(res), null);
+  updater.writeLast(res, { state: 'newer', latest: '0.1.2' });
+  const got = updater.readLast(res);
+  assert.strictEqual(got.state, 'newer');
+  assert.strictEqual(got.latest, '0.1.2');
+  assert.ok(got.at, 'مفيش وقت للفحص');
+});
+
+test('الثقة: رقم من حاجة محسوبة، ومفيش رقم لما مفيش حاجة تتقاس', function () {
+  const conf = require(path.join(ROOT, 'confidence.js'));
+  const math_ = conf.confidence({ working: { steps: [1], expression: '12 * 7', exact: true } });
+  assert.strictEqual(math_.value, 1);
+  assert.strictEqual(math_.unit, 'exact computation');
+  assert.strictEqual(math_.inputs.computed, true);
+  assert.strictEqual(conf.confidence({ working: null }), null,
+    'كلام من موديل من غير حساب ولا دليل أخد رقم');
+  assert.strictEqual(conf.confidence({ working: { steps: [] } }), null);
+  const ev = conf.confidence({ working: null, memory: [{ cosine: 0.82 }, { cosine: 0.62 }], coverage: 0.5 });
+  assert.strictEqual(ev.value, 0.66);
+  assert.strictEqual(ev.inputs.topCosine, 0.82);
+  assert.strictEqual(ev.inputs.passages, 2);
+});
+
+test('الأساس: الثقة بتظهر لما فيه رقم، وما بتظهرش لما مفيش', function () {
+  const withConf = basisMod.buildBasis({ working: null, modelLabel: 'm', confidence: { value: 1, unit: 'exact computation', inputs: { computed: true } } });
+  const row = withConf.filter(function (r) { return r.kind === 'confidence'; })[0];
+  assert.ok(row, 'الثقة مش في الأساس');
+  assert.strictEqual(row.data.value, 1);
+  const without = basisMod.buildBasis({ working: null, modelLabel: 'm', confidence: null });
+  assert.strictEqual(without.filter(function (r) { return r.kind === 'confidence'; }).length, 0,
+    'خانة الثقة ظهرت من غير رقم');
+  assert.deepStrictEqual(basisMod.normalizeBasis(without).length, without.length);
+});
+
+test('المرصد: بيسجل وبيرجع الأحدث الأول، والرقم بمدخلاته', function () {
+  const observe = require(path.join(ROOT, 'observe.js'));
+  const file = path.join(tmp(), 'observations.jsonl');
+  const obs = observe.createObserver({ file: file, maxLines: 100 });
+  obs.record('ask.route', 'q1', observe.routeMeasure('12 * 7', '12 * 7', false), 'model=none');
+  obs.record('update.check', 'feed', { name: 'update.newer', value: 1, unit: 'flag', inputs: { current: '0.1.0' } }, 'newer');
+  const rows = obs.recent(10);
+  assert.strictEqual(rows.length, 2);
+  assert.strictEqual(rows[0].kind, 'update.check', 'الأحدث مش الأول');
+  assert.strictEqual(rows[1].kind, 'ask.route');
+  assert.strictEqual(rows[1].measure.name, 'ask.route');
+  assert.strictEqual(rows[1].measure.value, 1, 'سؤال معادلة بس لازم تغطيته تبقى ١');
+  assert.strictEqual(rows[1].measure.inputs.usedModel, false);
+  assert.ok(rows[0].at, 'مفيش وقت للسطر');
+  fs.appendFileSync(file, '{not json\n');
+  assert.strictEqual(obs.recent(10).length, 2);
+});
+
+test('المرصد: الملف بيكبر لآخر حد وبعدها الأقدم هو اللي بيروح', function () {
+  const observe = require(path.join(ROOT, 'observe.js'));
+  const file = path.join(tmp(), 'observations.jsonl');
+  const obs = observe.createObserver({ file: file, maxLines: 3 });
+  for (let i = 0; i < 6; i++) obs.record('machine.state', 'run' + i, { name: 'machine.ram', value: i, unit: 'GB' }, '');
+  assert.strictEqual(obs.count(), 3, 'الملف ما اتقصرش');
+  const rows = obs.recent(10);
+  assert.deepStrictEqual(rows.map(function (r) { return r.measure.value; }), [5, 4, 3], 'القديم فضل والأحدث راح');
+});
+
+test('المرصد: مقياس اختيار الموديل بيحمل الأرقام اللي اتقرر بيها', function () {
+  const observe = require(path.join(ROOT, 'observe.js'));
+  const m = observe.modelFitMeasure({ ramGb: 32, freeBytes: 20 * 1073741824 }, { id: 'qwen-7b-q3', bytes: 3808391072, minRamGb: 16 }, 'largest-that-fits');
+  assert.strictEqual(m.name, 'model.fit');
+  assert.strictEqual(m.value, 16);
+  assert.strictEqual(m.inputs.ramGb, 32);
+  assert.strictEqual(m.inputs.freeGb, 20);
+  assert.strictEqual(m.inputs.chosen, 'qwen-7b-q3');
+  assert.strictEqual(m.inputs.reason, 'largest-that-fits');
+});
+
+test('تنضيف التحضير: بيشيل القديم، بيسيب المستني، وما بيلمسش نسخة الرجوع', function () {
+  const install = tmp();
+  const stageRoot = path.join(install, '.ain-update', 'stage');
+  const oldStage = path.join(stageRoot, '0.1.0', 'app');
+  const newStage = path.join(stageRoot, '0.1.1', 'app');
+  fs.mkdirSync(oldStage, { recursive: true });
+  fs.mkdirSync(newStage, { recursive: true });
+  const oldTime = new Date(Date.now() - 7200 * 1000);
+  fs.utimesSync(path.join(stageRoot, '0.1.0'), oldTime, oldTime);
+  fs.mkdirSync(path.join(install, 'app_prev-0.1.0'), { recursive: true });
+  fs.writeFileSync(path.join(install, 'app_prev-0.1.0', 'package.json'), '{"version":"0.1.0"}');
+  fs.writeFileSync(path.join(install, '.ain-update', 'swapper-123456.js'), 'x');
+  fs.writeFileSync(path.join(install, '.ain-update', 'update.log'), 'log');
+
+  const r = updater.cleanupStaging(install);
+  assert.deepStrictEqual(r.removed, ['0.1.0'], 'المحضّر القديم ما اتشالش');
+  assert.ok(fs.existsSync(path.join(stageRoot, '0.1.1')), 'المحضّر المستني اتمسح');
+  assert.ok(!fs.existsSync(path.join(stageRoot, '0.1.0')), 'المحضّر القديم لسه موجود');
+  assert.ok(fs.existsSync(path.join(install, 'app_prev-0.1.0', 'package.json')), 'نسخة الرجوع اتمسحت');
+  assert.ok(!fs.existsSync(path.join(install, '.ain-update', 'swapper-123456.js')), 'مساعد قديم فضل');
+  assert.ok(fs.existsSync(path.join(install, '.ain-update', 'update.log')), 'اللوج اتمسح');
+});
+
 test('بعد التبديل: النسخة الشغالة هي اللي بتأكد، والرقم اللي ما اتغيّرش فشل', function () {
   const dir = tmp();
   const res = path.join(dir, 'resources');
