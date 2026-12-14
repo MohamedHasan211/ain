@@ -55,6 +55,21 @@ jobs:
             Write-Host '#### failing tests' -ForegroundColor Yellow
             $bad | Select-Object -First 20 | ForEach-Object { Write-Host $_ }
           }
+          {
+            Write-Output '### app shell tests (node)'
+            Write-Output ''
+            Write-Output "exit $code"
+            Write-Output ''
+            Write-Output '```'
+            if ($bad) { $bad | Select-Object -First 20 }
+            Write-Output '```'
+            Write-Output ''
+            Write-Output '#### last 40 lines'
+            Write-Output ''
+            Write-Output '```'
+            Get-Content node.log -Encoding UTF8 | Select-Object -Last 40
+            Write-Output '```'
+          } >> $env:GITHUB_STEP_SUMMARY
           if ($code -ne 0) { throw "the app shell suite failed with exit $code - the failing tests are listed above and in node.log" }
 
       - name: Engine tests (Python)
