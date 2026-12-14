@@ -64,11 +64,21 @@ jobs:
             if ($bad) { $bad | Select-Object -First 20 }
             Write-Output '```'
             Write-Output ''
-            Write-Output '#### last 40 lines'
+            Write-Output ("node " + (& node --version))
             Write-Output ''
-            Write-Output '```'
-            Get-Content node.log -Encoding UTF8 | Select-Object -Last 40
-            Write-Output '```'
+            if ($bad) {
+              Write-Output '#### whole node.log'
+              Write-Output ''
+              Write-Output '```'
+              Get-Content node.log -Encoding UTF8
+              Write-Output '```'
+            } else {
+              Write-Output '#### last 40 lines'
+              Write-Output ''
+              Write-Output '```'
+              Get-Content node.log -Encoding UTF8 | Select-Object -Last 40
+              Write-Output '```'
+            }
           } >> $env:GITHUB_STEP_SUMMARY
           if ($code -ne 0) { throw "the app shell suite failed with exit $code - the failing tests are listed above and in node.log" }
 
