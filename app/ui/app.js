@@ -401,12 +401,80 @@ async function readEngine() {
   out.textContent = ((r.out || '') + (r.err ? '\n' + r.err : '')) || (r.error || '');
 }
 
+/* خانة التحديث: كل سطر فيها بيقول حالة اتأكدت، مش حالة متوقعة. مفيش
+   «جاري» من غير نتيجة، ومفيش «اتحدّث» قبل ما التبديل يحصل ويتأكد. */
+function setUpdNote(text, warn) {
+  const n = $('upd-note');
+  if (!n) return;
+  n.className = warn ? 'note warn' : 'note';
+  n.textContent = text || '';
+}
+
 async function checkUpdate() {
+  setUpdNote(tr('upd.checking'));
+  const btn = $('btn-get');
+  if (btn) btn.hidden = true;
   const r = await ain.update.check();
-  $('v-upd').textContent = new Date().toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG');
-  if (!r || !r.ok) { toast(tr('toast.updateFail', { v: (r && r.error) || '?' })); return; }
-  if (!r.update) { toast(tr('toast.updateNone', { v: r.current })); return; }
-  toast(tr('toast.updateFound', { v: r.update.version }));
+  setBdi($('v-upd'), new Date().toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG'));
+  if (!r || !r.ok) {
+    if (r && r.code === 'NO_FEED') { setUpdNote(tr('upd.noFeed'), true); return; }
+    setUpdNote(tr('upd.fail', { v: (r && (r.error || r.code)) || '?' }), true);
+    return;
+  }
+  if (r.state === 'current') { setUpdNote(tr('upd.current', { v: r.current })); return; }
+  const extra = r.update && r.update.notes ? ' ' + r.update.notes : '';
+  setUpdNote(tr('upd.newer', { v: r.update.version, cur: r.current }) + extra);
+  if (btn) btn.hidden = false;
+}
+
+async function downloadUpdate() {
+  const btn = $('btn-get');
+  if (btn) btn.disabled = true;
+  setUpdNote(tr('upd.downloading', { pct: 0, mb: 0, total: '?' }));
+  const off = ain.update.onProgress(function (p) {
+    const total = Number((p && p.total) || 0);
+    const got = Number((p && p.got) || 0);
+    const pct = total ? Math.floor(got * 100 / total) : 0;
+    setUpdNote(tr('upd.downloading', { pct: pct, mb: sizeText(got), total: total ? Math.round(total / 1048576) : '?' }));
+  });
+  let r;
+  try { r = await ain.update.download(); }
+  catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+  finally { off(); if (btn) btn.disabled = false; }
+  if (!r || !r.ok) { setUpdNote(tr('upd.downloadFail', { v: (r && (r.error || r.code)) || '?' }), true); return; }
+  setUpdNote(tr('upd.verified') + ' ' + tr('upd.staged', { n: num(r.files || 0), h: num(r.hashed || 0) }));
+  if (btn) btn.hidden = true;
+  const ab = $('btn-apply');
+  if (ab) ab.hidden = false;
+}
+
+/* التثبيت بيقفل البرنامج: المساعد بيستنى العملية تقفل، بيبدّل، وبيعيد الفتح.
+   الشاشة بتقول ده قبل ما يحصل، مش بعده. */
+async function applyUpdate() {
+  setUpdNote(tr('upd.applying'));
+  let r;
+  try { r = await ain.update.apply(); }
+  catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+  if (!r || !r.ok) setUpdNote(tr('upd.applyFail', { v: (r && (r.error || r.code)) || '?' }), true);
+}
+
+/* اللي حصل في التحديث الماضي، زي ما النسخة الشغالة شافته بنفسها. */
+async function renderUpdateStatus() {
+  let r = null;
+  try { r = await ain.update.status(); } catch (e) { r = null; }
+  /* البرنامج بيرجّع { detail: ... } من ipc، فبنفكها هنا بدل ما الشاشة تفضل فاضية. */
+  if (r && r.detail) r = r.detail;
+  if (!r || !r.result) return;
+  if (r.result === 'rollback') {
+    setUpdNote(tr('upd.rolledBack', { v: r.from || '?', why: r.detail || r.code || '' }), true);
+    return;
+  }
+  if (r.result === 'fail') {
+    if (r.code === 'VERSION_UNCHANGED') { setUpdNote(tr('upd.unchanged', { v: (S.info && S.info.version) || '?' }), true); return; }
+    setUpdNote(tr('upd.applyFail', { v: (r.code || '') + (r.detail ? ': ' + r.detail : '') }), true);
+    return;
+  }
+  if (r.result === 'ok') setUpdNote(tr('upd.confirmed', { v: r.to || (S.info && S.info.version) || '?' }));
 }
 
 function bind() {
@@ -414,6 +482,10 @@ function bind() {
     b.addEventListener('click', function () { go(b.getAttribute('data-screen')); });
   });
   $('btn-ask').addEventListener('click', ask);
+  const getBtn = $('btn-get');
+  if (getBtn) getBtn.addEventListener('click', downloadUpdate);
+  const applyBtn = $('btn-apply');
+  if (applyBtn) applyBtn.addEventListener('click', applyUpdate);
   $('q').addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ask(); }
   });
@@ -454,6 +526,7 @@ function bind() {
 async function boot() {
   bind();
   S.info = await ain.info();
+  renderUpdateStatus();
   S.settings = await ain.getSettings();
   S.lang = S.settings.lang === 'en' ? 'en' : 'ar';
   applyLang();
