@@ -315,6 +315,77 @@ function verifyTree(appDir, expectVersion, opts) {
 
 function statusFile(resourcesDir) { return path.join(path.dirname(resourcesDir), STATUS_NAME); }
 
+/* نتيجة آخر فحص بتتسجل جنب ملف الحالة، عشان الخانة تفتح وهي عارفة آخر حاجة
+   اتقالت، بدل ما تفتح فاضية وتستنى. */
+const LAST_NAME = 'ain-update-last.json';
+
+function lastFile(resourcesDir) { return path.join(path.dirname(resourcesDir), LAST_NAME); }
+
+function readLast(resourcesDir) {
+  try {
+    const f = lastFile(resourcesDir);
+    if (!fs.existsSync(f)) return null;
+    const j = JSON.parse(stripBom(fs.readFileSync(f, 'utf8')));
+    if (!j || typeof j !== 'object') return null;
+    return { at: String(j.at || ''), state: String(j.state || ''), latest: String(j.latest || ''),
+      error: String(j.error || ''), code: String(j.code || '') };
+  } catch (e) { return null; }
+}
+
+function writeLast(resourcesDir, rec) {
+  const o = { at: new Date().toISOString(), state: String((rec && rec.state) || ''),
+    latest: String((rec && rec.latest) || ''), error: String((rec && rec.error) || ''),
+    code: String((rec && rec.code) || '') };
+  try { fs.writeFileSync(lastFile(resourcesDir), JSON.stringify(o), 'utf8'); } catch (e) { return null; }
+  return o;
+}
+
+/* الفحص في الخلفية مرة كل ٢٤ ساعة، مش كل فتحة. النتيجة بتتسجل، ومفيش تنزيل
+   ولا تثبيت من نفسه: الفحص بيقول، والقرار لمحمد. */
+function shouldCheckOnLaunch(last, nowMs, hours) {
+  const gap = (typeof hours === 'number' ? hours : 24) * 3600 * 1000;
+  if (!last || !last.at) return true;
+  const then = Date.parse(last.at);
+  if (!isFinite(then)) return true;
+  return (nowMs - then) >= gap;
+}
+
+/* تنضيف مجلدات التحضير القديمة. بيسيب المحضّر الحالي (اللي ممكن يتثبت)،
+   وما بيلمسش app_prev-* أبداً: دي نسخة الرجوع. */
+function cleanupStaging(installDir, opts) {
+  opts = opts || {};
+  const removed = [];
+  const kept = [];
+  const root = path.join(installDir, '.ain-update', 'stage');
+  let keep = String(opts.keepVersion || '');
+  let names = [];
+  try { names = fs.readdirSync(root); } catch (e) { return { removed: removed, kept: kept, ok: true }; }
+  /* لو مفيش إصدار محدّد، بنسيب أحدث محضّر (اللي ممكن يكون مستني التثبيت)
+     وبنشيل الأقدم. */
+  if (!keep && names.length > 1) {
+    const byTime = names.map(function (n) {
+      let t = 0;
+      try { t = fs.statSync(path.join(root, n)).mtimeMs; } catch (e) {}
+      return { n: n, t: t };
+    }).sort(function (a, b) { return b.t - a.t; });
+    keep = byTime[0].n;
+  }
+  names.forEach(function (name) {
+    const full = path.join(root, name);
+    if (keep && name === keep) { kept.push(name); return; }
+    try { fs.rmSync(full, { recursive: true, force: true }); removed.push(name); } catch (e) { kept.push(name); }
+  });
+  /* مساعدات التبديل اللي خلصت بتتشال كمان؛ ملف اللوج بيفضل. */
+  const helpers = path.join(installDir, '.ain-update');
+  let files = [];
+  try { files = fs.readdirSync(helpers); } catch (e) { files = []; }
+  files.forEach(function (name) {
+    if (!/^swapper-\d+\.js$/.test(name)) return;
+    try { fs.rmSync(path.join(helpers, name), { force: true }); } catch (e) {}
+  });
+  return { removed: removed, kept: kept, ok: true };
+}
+
 function readStatusDetail(resourcesDir) {
   try {
     const f = statusFile(resourcesDir);
@@ -393,7 +464,9 @@ function apply(opts) {
 module.exports = {
   cmpVer: cmpVer, check: check, download: download, extract: extract, findAppDir: findAppDir,
   verifyTree: verifyTree, readStatus: readStatus, readStatusDetail: readStatusDetail,
-  statusFile: statusFile, writeStatusDetail: writeStatusDetail, confirmVersion: confirmVersion, apply: apply, swapperScriptPath: swapperScriptPath, treeBytes: treeBytes, freeBytes: freeBytes,
+  statusFile: statusFile, readLast: readLast, writeLast: writeLast,
+  shouldCheckOnLaunch: shouldCheckOnLaunch, cleanupStaging: cleanupStaging, LAST_NAME: LAST_NAME,
+  writeStatusDetail: writeStatusDetail, confirmVersion: confirmVersion, apply: apply, swapperScriptPath: swapperScriptPath, treeBytes: treeBytes, freeBytes: freeBytes,
   sha256File: sha256File, readManifestText: readManifestText, stage: stage, extractTo: extractTo,
   manifestUrl: manifestUrl, MANIFEST_ASSET: MANIFEST_ASSET, DEFAULT_MANIFEST_URL: DEFAULT_MANIFEST_URL,
   MANIFEST_NAME: MANIFEST_NAME, HASH_LIMIT: HASH_LIMIT, REPO: REPO, ASSET_RE: ASSET_RE, STATUS_NAME: STATUS_NAME
