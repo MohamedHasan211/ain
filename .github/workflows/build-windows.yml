@@ -35,9 +35,22 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      # الإصدارات كلها من versions.json: عقدة، إلكترون، بايثون. مفيش رقم
+      # مكتوب في الوركفلو، والاختبار بيفشل لو الملفات اختلفت.
+      - name: Read the pinned versions
+        id: versions
+        shell: pwsh
+        run: |
+          $v = Get-Content 'versions.json' -Raw | ConvertFrom-Json
+          if (-not $v.electron.version) { throw 'versions.json has no electron version' }
+          if (-not $v.node) { throw 'versions.json has no node version' }
+          "node=$($v.node)" >> $env:GITHUB_OUTPUT
+          "electron=$($v.electron.version)" >> $env:GITHUB_OUTPUT
+          Write-Host "pinned: node $($v.node), electron $($v.electron.version), python $($v.python.version)"
+
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: ${{ steps.versions.outputs.node }}
 
       # اختبارات النافذة الأول: لما تشتغل جوه خطوة بايثون، فشلها بيبان كفشل
       # «Engine tests» ومخرجاته بتضيع. كخطوة لوحدها، اسم الاختبار اللي فشل
@@ -101,7 +114,13 @@ jobs:
       - name: Download Electron
         shell: pwsh
         run: |
-          curl.exe -L -o electron.zip https://github.com/electron/electron/releases/download/v45.6.2/electron-v45.6.2-win32-x64.zip
+          # الإصدار والبصمة من versions.json، مش مكتوبين هنا. البصمة بتتحقق قبل
+          # الفك، زي بايثون بالظبط: نفس الملف اللي اتوقّع، أو مفيش حاجة تتنشر.
+          $v = Get-Content 'versions.json' -Raw | ConvertFrom-Json
+          curl.exe -L -o electron.zip $v.electron.zip
+          $sha = (Get-FileHash electron.zip -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne ([string]$v.electron.sha256).ToLower()) { throw "electron hash $sha is not the pinned $($v.electron.sha256). Nothing was published." }
+          Write-Host "electron $($v.electron.version) verified"
           Expand-Archive -Path electron.zip -DestinationPath Ain -Force
 
       - name: Download the llama.cpp runner the manifest names
