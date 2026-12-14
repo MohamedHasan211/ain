@@ -191,9 +191,29 @@ def _walk_files(root, top_only=False):
                 out.append(full)
         return out
     for here, _dirs, files in os.walk(root):
+        _dirs[:] = [d for d in _dirs if not _is_linked(os.path.join(here, d))]
         for name in files:
             out.append(os.path.join(here, name))
     return out
+
+
+def _is_linked(path):
+    """فولدر رابط: junction أو symlink أو أي reparse point.
+
+    على ويندوز فولدر المستخدم فيه وصلات، وبعضها بيلف على نفسه. os.walk بيمشي
+    ورا الـjunction لأنها مش symlink، فالمشي ما بيخلصش وبيتقفل بمهلة بدل نتيجة.
+    ain.py عنده نفس القاعدة في الفهرس؛ دي نفسها هنا.
+    """
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if getattr(st, "st_file_attributes", 0) & 0x400:   # FILE_ATTRIBUTE_REPARSE_POINT
+        return True
+    try:
+        return os.path.islink(path)
+    except OSError:
+        return True
 
 
 def _args_root(args):
@@ -287,6 +307,20 @@ limit = int(sys.argv[2]) if len(sys.argv) > 2 else 5
 safe = len(sys.argv) > 3 and sys.argv[3] == "safe"
 
 
+def _linked(path):
+    """وصلة: مش بنمشي وراها. على ويندوز وصلات فولدر المستخدم بيلفّوا على نفسهم."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if getattr(st, "st_file_attributes", 0) & 0x400:
+        return True
+    try:
+        return os.path.islink(path)
+    except OSError:
+        return True
+
+
 def tree_size(path):
     total = 0
     if safe:
@@ -302,6 +336,7 @@ def tree_size(path):
             pass
         return total
     for here, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if not _linked(os.path.join(here, d))]
         for name in files:
             try:
                 total += os.path.getsize(os.path.join(here, name))
@@ -364,6 +399,19 @@ if not os.path.isdir(root):
                                      ensure_ascii=False))
     sys.exit(1)
 
+def _linked(path):
+    """وصلة: مش بنمشي وراها. على ويندوز وصلات فولدر المستخدم بيلفّوا على نفسهم."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if getattr(st, "st_file_attributes", 0) & 0x400:
+        return True
+    try:
+        return os.path.islink(path)
+    except OSError:
+        return True
+
 count = 0
 total = 0
 biggest = 0
@@ -376,6 +424,7 @@ if _TOP:
 else:
     walk = os.walk(root)
 for here, dirs, files in walk:
+    dirs[:] = [d for d in dirs if not _linked(os.path.join(here, d))]
     for name in files:
         full = os.path.join(here, name)
         try:
@@ -419,6 +468,19 @@ root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~")
 limit = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 safe = len(sys.argv) > 3 and sys.argv[3] == "safe"
 
+def _linked(path):
+    """وصلة: مش بنمشي وراها. على ويندوز وصلات فولدر المستخدم بيلفّوا على نفسهم."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if getattr(st, "st_file_attributes", 0) & 0x400:
+        return True
+    try:
+        return os.path.islink(path)
+    except OSError:
+        return True
+
 counts = collections.Counter()
 sizes = collections.Counter()
 total = 0
@@ -428,6 +490,7 @@ if not os.path.isdir(root):
     sys.exit(1)
 walk = [(root, [], sorted(os.listdir(root)))] if (safe or _TOP) else os.walk(root)
 for here, dirs, files in walk:
+    dirs[:] = [d for d in dirs if not _linked(os.path.join(here, d))]
     for name in files:
         ext = os.path.splitext(name)[1].lower() or "(بدون امتداد)"
         counts[ext] += 1
