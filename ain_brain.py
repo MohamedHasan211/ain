@@ -774,11 +774,14 @@ def is_installed():
 
 
 # ------------------------------------------------------------------ commands
-# قد إيه الأرشيف بيكبر لما يتفك. مقاس مش تخمين: من قايمة الأرشيف نفسه
-# (مراجعة 03:57) حزمة ويندوز CPU 25.7 ميجا مضغوطة بقت 67.5 ميجا (×2.63)،
-# وحزمة الـruntime بتاعة CUDA 391.4 بقت 574.1 (×1.47). بناخد الأكبر، لأن
-# الفحص بيحصل قبل التنزيل ومش عارف الأرقام الحقيقية.
-EXTRACT_RATIO = 2.7
+# تقدير المساحة اللي الأرشيف بيفكها، قبل ما الأرشيف يبقى على القرص.
+#
+# ده تقدير مش قياس، والاسم بيقول كده. الرقم الحقيقي معروف بدقة: كل أرشيف
+# zip أو tar بيدّي الحجم غير المضغوط في قايمته، وبنقراه بعد التنزيل
+# (archive_uncompressed_size) قبل الفك. النسبة دي بتتستخدم في الفحص اللي
+# بيحصل قبل التنزيل بس، والمخرجات بتقول إنها تقدير.
+EXTRACT_ESTIMATE_RATIO = 2.7
+EXTRACT_RATIO = EXTRACT_ESTIMATE_RATIO   # الاسم القديم، لسه بيتقري
 
 
 def archive_uncompressed_size(path):
@@ -801,17 +804,35 @@ def archive_uncompressed_size(path):
     return 0
 
 
-def download_footprint(runner_size, runtime_size, model_sizes):
-    """المساحة اللي لازم تكون فاضية قبل التنزيل: الأرشيف + اللي بيتفك منه + الموديلات.
+def record_unpacked_size(archive, estimate, ratio, exact):
+    """بيسجل التقدير والقياس في المرصد. الفشل في التسجيل مابيوقفش التسطيب."""
+    try:
+        import ain_obs
+        return ain_obs.record(
+            "download.size", archive,
+            ain_obs.unpacked_size_measure(archive, estimate, ratio, exact),
+            "" if exact else "no exact size: the archive index could not be read")
+    except Exception:
+        return None
 
-    قبل كده الحساب كان بيعدّي المشغّل والـruntime مرة واحدة، والفك بياخد مساحة
-    تانية جنبهم. اللي كان بيخلي الفحص يقول «فيه مساحة» والتنزيل يقف في النص
-    هو إن الفك مش قد الأرشيف: 25.7 ميجا بتتفك 67.5.
+
+def download_footprint_detail(runner_size, runtime_size, model_sizes):
+    """التقدير قبل التنزيل، ومعاه اللي بيبين إنه تقدير.
+
+    بيرجع {bytes, exact, ratio, archives, models}: exact=False دايماً هنا،
+    لأن الأرشيف لسه مش على القرص. بعد التنزيل بنستخدم
+    archive_uncompressed_size ودي exact=True.
     """
     archives = int(runner_size or 0) + int(runtime_size or 0)
-    extracted = int(archives * EXTRACT_RATIO)
+    extracted = int(archives * EXTRACT_ESTIMATE_RATIO)
     models = sum(int(s or 0) for s in model_sizes)
-    return archives + extracted + models
+    return {"bytes": archives + extracted + models, "exact": False,
+            "ratio": EXTRACT_ESTIMATE_RATIO, "archives": archives, "extracted": extracted, "models": models}
+
+
+def download_footprint(runner_size, runtime_size, model_sizes):
+    """نفس التقدير، بالرقم لوحده (اللي بينده من غير ما يهمه التفصيل)."""
+    return download_footprint_detail(runner_size, runtime_size, model_sizes)["bytes"]
 
 
 def other_drive_with_room(need_bytes):
@@ -1048,8 +1069,9 @@ def cmd_setup(args):
         if not msize:
             msize = remote_size(murl)
         planned.append({"key": mkey, "spec": mspec, "url": murl, "size": msize})
-    need_total = download_footprint(runner_size, runtime_size,
-                                    [item["size"] for item in planned])
+    need_plan = download_footprint_detail(runner_size, runtime_size,
+                                          [item["size"] for item in planned])
+    need_total = need_plan["bytes"]
     bdir = brain_dir()
     try:
         os.makedirs(bdir, exist_ok=True)
@@ -1067,6 +1089,8 @@ def cmd_setup(args):
     say("")
     say2("اللي هننزّله: %s (مشغّل %s + %d موديل)." % (human(need_total), human(runner_size), len(planned)),
          "To download: %s (runner %s + %d model(s))." % (human(need_total), human(runner_size), len(planned)))
+    say2("  الرقم ده تقدير: الأرشيف + اللي بيفكه (×%.1f) + الموديلات. الرقم الحقيقي بيتقري من قايمة الأرشيف بعد التنزيل." % need_plan["ratio"],
+         "  that number is an estimate: archives + what they unpack to (x%.1f) + models. The exact size is read from the archive's own index once it is downloaded." % need_plan["ratio"])
     for item in planned:
         say2("  %s  (%s، ترخيص %s)" % (item["spec"]["file"], human(item["size"]), item["spec"]["license"]),
              "  %s  (%s, license %s)" % (item["spec"]["file"], human(item["size"]), item["spec"]["license"]))
@@ -1187,6 +1211,16 @@ def cmd_setup(args):
     # الأرشيف نفسه بدل النسبة التقريبية، وبنقول على الشاشة الرقم جاي منين.
     exact_unpacked = archive_uncompressed_size(path)
     if exact_unpacked:
+        # التقدير اللي اتقال قبل التنزيل والرقم الحقيقي بيتقالوا مع بعض، عشان
+        # أي حد يقدر يشوف الفرق بين اللي اتخمن واللي اتقاس.
+        say2("  المساحة بعد الفك: تقدير قبل التنزيل %s، والرقم من قايمة الأرشيف %s."
+             % (human(need_plan["extracted"]), human(exact_unpacked)),
+             "  unpacked size: the pre-download estimate was %s, the archive's own index says %s."
+             % (human(need_plan["extracted"]), human(exact_unpacked)))
+        # المرصد بيسجل الاتنين مع بعض: التقدير متعلّم إنه تقدير، والقياس جنبه.
+        # السطر ده هو اللي بيخلي «اللي اتخمن» و«اللي اتقاس» يتشافوا في مكان واحد.
+        record_unpacked_size(archive_name, need_plan["extracted"],
+                             need_plan["ratio"], exact_unpacked)
         try:
             _e, _w, free_now, _t = dir_report(bdir)
         except Exception:
