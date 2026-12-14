@@ -671,8 +671,56 @@ def concepts_in(need):
     return found
 
 
+# الوصفة بتتقاس بحاجة واحدة: قد إيه من المعاني اللي هي محتاجاها موجودة في الطلب.
+# قبل كده كانت أرقام مزوّقة بإيد (٦ و٤ و٥ و٣) لكل حالة، والرقم ماكانش معناه
+# حاجة تقدر تشوفها: ليه ٦ وليه ٤؟ التغطية نسبة: المشترك على اللي الوصفة محتاجاه.
+# والأرضية نص: أقل من نص معاني الوصفة معناه إن الطلب مش طالبها، مش إنها قريبة.
+COVERAGE_FLOOR = 0.5
+# وكل وصفة بتقول المعاني اللي مش بتخدمها. «عدّ أكبر الفولدرات» فيه «عدّ»،
+# ووصفة أكبر الفولدرات بتعرض الأحجام مش بتعدّ حاجة — فبلاش نختارها ونقول
+# للمستخدم بعدين إنها محتاجة فولدر. المعنى ده مش وزن، ده الفرق بين سؤالين.
+RECIPE_CONFLICTS = {
+    "biggest_folders": ("count",),
+    "count_by_ext": ("compare",),
+    "count_threshold": (),
+    "text_stats": (),
+}
+
+
+def recipe_coverage(need):
+    """تغطية كل وصفة: المعاني المشتركة، واللي الوصفة محتاجاه، والنسبة.
+
+    «الفولدر اللي إحنا فيه» بمعنى فولدر: الطلب اللي بيقول «هنا» بيتكلم عن
+    فولدر، فالوصفة اللي محتاجة فولدر بيخدمها.
+    """
+    found = concepts_in(need)
+    if "here" in found:
+        found.add("folder")
+    out = {}
+    for recipe in RECIPES:
+        wants = RECIPE_NEEDS.get(recipe["name"], ())
+        if not wants:
+            continue
+        shared = [concept for concept in wants if concept in found]
+        out[recipe["name"]] = {
+            "shared": shared,
+            "needed": len(wants),
+            "coverage": round(len(shared) / float(len(wants)), 4),
+        }
+    return out
+
+
 def recipe_scores(need):
-    """درجة كل وصفة من معاني الطلب. مش موجودة في الdic معناها الوصفة مش بتخدمه."""
+    """نسبة التغطية لكل وصفة. الاسم القديم، والقيمة بقت نسبة مش رقم مزوّق."""
+    return {name: got["coverage"] for name, got in recipe_coverage(need).items()}
+
+
+def hand_assigned_scores(need):
+    """الأرقام اللي كانت بتقرر قبل التغطية (٦ و٤ و٥ و٣).
+
+    مش بتقرر حاجة. موجودة عشان المرصد يقدر يقول الرقم اللي كان قبل واللي بقى
+    على نفس الطلب، بدل ما التغيير يبان كأنه مكانش فيه رقم قبله.
+    """
     found = concepts_in(need)
     number = request_number(need)
     scores = {}
@@ -690,13 +738,46 @@ def recipe_scores(need):
     return scores
 
 
+def record_recipe_choice(need, chosen, coverage, runner_up, runner_coverage, margin):
+    """المرصد: الوصفة اللي اختارت، وتغطيتها، واللي بعدها والفرق، والرقم القديم."""
+    try:
+        import ain_obs
+        before = hand_assigned_scores(need)
+        ain_obs.record(
+            "recipe.pick", str(need)[:80],
+            {"name": "recipe.coverage", "value": coverage, "unit": "shared meanings / needed",
+             "inputs": {"recipe": chosen or "", "runner_up": runner_up or "",
+                        "runner_up_coverage": runner_coverage, "margin": margin,
+                        "floor": COVERAGE_FLOOR,
+                        "before_hand_scores": before,
+                        "before_hand_choice": (max(before, key=lambda n: before[n]) if before else "")}},
+            "" if chosen else "no recipe reached the coverage floor")
+    except Exception:
+        return None
+
+
 def pick_recipe(need):
     """الوصفة اللي بتخدم الطلب، من معناه مش من جملته."""
-    scores = recipe_scores(need)
-    if not scores:
+    coverage = recipe_coverage(need)
+    if not coverage:
         return None
     order = [recipe["name"] for recipe in RECIPES]
-    best = max(scores, key=lambda name: (scores[name], -order.index(name)))
+    found = concepts_in(need)
+    if "here" in found:
+        found.add("folder")
+    allowed = {name: got for name, got in coverage.items()
+               if not any(concept in found for concept in RECIPE_CONFLICTS.get(name, ()))}
+    ranked = sorted(allowed.items(), key=lambda kv: (-kv[1]["coverage"], order.index(kv[0])))
+    if not ranked:
+        record_recipe_choice(need, "", 0.0, "", None, None)
+        return None
+    best, got = ranked[0]
+    runner_up, runner_coverage = (ranked[1][0], ranked[1][1]["coverage"]) if len(ranked) > 1 else ("", None)
+    if got["coverage"] < COVERAGE_FLOOR:
+        record_recipe_choice(need, "", got["coverage"], runner_up, runner_coverage, None)
+        return None
+    margin = got["coverage"] - runner_coverage if runner_coverage is not None else got["coverage"]
+    record_recipe_choice(need, best, got["coverage"], runner_up, runner_coverage, round(margin, 4))
     for recipe in RECIPES:
         if recipe["name"] == best:
             return recipe
@@ -713,25 +794,23 @@ RECIPE_NEEDS = {
 
 
 def closest_recipe(need):
-    """أقرب وصفة للطلب، لو فيه معنيين مشتركين على الأقل.
+    """أقرب وصفة للطلب: نفس مقياس التغطية، وأرضيته.
 
-    معنى واحد مش كفاية: «rename every photo in this folder» فيه فولدر، وأقرب
-    وصفة ليها «أكبر الفولدرات» — وده مش قريب، فالأمانة إننا نقول مفيش.
+    «rename every photo in this folder» فيه فولدر، وتغطيته لأكبر وصفة أقل من
+    الأرضية — وده مش قريب، فالأمانة إننا نقول مفيش.
     """
-    found = concepts_in(need)
-    best = None
-    best_score = 0
+    coverage = recipe_coverage(need)
+    if not coverage:
+        return None
+    order = [recipe["name"] for recipe in RECIPES]
+    ranked = sorted(coverage.items(), key=lambda kv: (-kv[1]["coverage"], order.index(kv[0])))
+    best, got = ranked[0]
+    if got["coverage"] < COVERAGE_FLOOR:
+        return None
     for recipe in RECIPES:
-        wants = RECIPE_NEEDS.get(recipe["name"], ())
-        shared = [concept for concept in wants if concept in found]
-        if len(shared) < 2:
-            continue
-        if shared[0] not in ("file", "folder", "text") and not any(
-                concept in ("file", "folder", "text") for concept in shared):
-            continue
-        if len(shared) > best_score:
-            best, best_score = recipe, len(shared)
-    return best
+        if recipe["name"] == best:
+            return recipe
+    return None
 
 
 def brain_ready():
@@ -1234,14 +1313,55 @@ fixture("count_threshold", ["larger than", "bigger than", "اكبر من", "أك
 fixture("sum_list", ["sum", "total", "مجموع", "اجمع"], _fx_sum_list, "sum")
 
 
-def pick_fixture(need):
+def fixture_scores(need):
+    """كل عيّنة وعدد الكلمات اللي بتشغّلها من الطلب، وكام كلمة عندها."""
     low = (need or "").lower()
-    best, best_score = None, 0
+    out = []
     for item in FIXTURES:
-        score = sum(1 for word in item["words"] if word_in(word, low))
-        if score > best_score:
-            best, best_score = item, score
-    return best
+        matched = [word for word in item["words"] if word_in(word, low)]
+        out.append({"kind": item["kind"], "matched": len(matched),
+                    "triggers": len(item["words"]), "words": matched, "item": item})
+    return out
+
+
+def record_fixture_choice(need, chosen, matched, runner_up, runner_matches, detail=""):
+    """المرصد: العيّنة اللي اختارت، وعدد اللي شغّلها، واللي بعدها، والفرق."""
+    try:
+        import ain_obs
+        ain_obs.record(
+            "fixture.pick", str(need)[:80],
+            {"name": "fixture.triggers_matched", "value": matched, "unit": "trigger words matched",
+             "inputs": {"fixture": chosen or "", "runner_up": runner_up or "",
+                        "runner_up_matches": runner_matches,
+                        "margin": (matched - runner_matches) if runner_matches is not None else None,
+                        "before_rule": "the first equal score won"}},
+            detail)
+    except Exception:
+        return None
+
+
+def pick_fixture(need):
+    """العيّنة اللي بتقيس الطلب: أكتر كلمات مشغّلة، ولو اتعادلوا مفيش اختيار.
+
+    قبل كده أول واحدة بتتعادل كانت بتاخدها. عيّنتين متعادلتين معناه إن الطلب
+    ينفع الاتنين، والاختيار بينهم تخمين — والتخمين هنا معناه إن الرقم اللي
+    بيتأكد عليه السكربت ممكن يكون رقم حاجة تانية.
+    """
+    scored = sorted(fixture_scores(need), key=lambda got: -got["matched"])
+    if not scored or scored[0]["matched"] <= 0:
+        record_fixture_choice(need, "", 0, "", None, "nothing in the request matches a fixture")
+        return None
+    best = scored[0]
+    tie = [got for got in scored[1:] if got["matched"] == best["matched"]]
+    runner = scored[1] if len(scored) > 1 else None
+    if tie:
+        record_fixture_choice(need, "", best["matched"], tie[0]["kind"], tie[0]["matched"],
+                              "two fixtures fit the request equally: %s and %s"
+                              % (best["kind"], tie[0]["kind"]))
+        return None
+    record_fixture_choice(need, best["kind"], best["matched"],
+                          runner["kind"] if runner else "", runner["matched"] if runner else None)
+    return best["item"]
 
 
 def check_fixture(script, shape):
@@ -1271,6 +1391,21 @@ def check_fixture(script, shape):
                     return False, "wrong number: %s=%r, expected %r" % (key, value, want)
                 seen.append("%s=%s" % (key, value))
         return True, "checked on %d of my own folders: %s" % (len(variants), ", ".join(seen))
+
+
+def example_root(home=None):
+    """فولدر مثال محدود لما المسار اللي طلبه مش موجود.
+
+    ما بنجرّبش فولدر المستخدم كله: ده بيقرا بروفايل كامل (ومرات بيمشي على
+    وصلات) مقابل إجابة عن سؤال تاني. بنجرّب أول فولدر معروف وصغير، وبنسأل
+    المستوى الأول بس. بيرجع (المسار، الاسم بلغتين).
+    """
+    base = home or os.path.expanduser("~")
+    for name, ar in (("Documents", "المستندات"), ("Desktop", "سطح المكتب"), ("Downloads", "التنزيلات")):
+        cand = os.path.join(base, name)
+        if os.path.isdir(cand):
+            return cand, (ar, "your " + name)
+    return base, ("فولدر المستخدم", "your home folder")
 
 
 def check_on_your_input(recipe, args, run, scope=None):
@@ -1474,13 +1609,19 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
     asked_input = str(run_args[0]) if run_args else None
     swapped = None
     if writer == "template" and asked_input and not os.path.exists(asked_input):
-        swapped = (asked_input, os.path.expanduser("~"))
-        run_args = [swapped[1]]
+        example, example_names = example_root()
+        swapped = (asked_input, example)
+        run_args = [example]
+        # مثال محدود: المستوى الأول بس، والتحقق بيحسب بنفس النطاق، وإلا الرقمين
+        # ما يتفقوش والسكربت يترفض لسبب مش حقيقي.
+        scope = "top"
         if not quiet:
             say2("  المسار اللي إدّيته مش موجود: %s" % asked_input,
                  "  the path you gave is not there: %s" % asked_input)
-            say2("  هجرّب فولدر المستخدم كمثال (%s)، والنتيجة هتبقى عنه مش عن اللي إنت طلبته." % swapped[1],
-                 "  I will try your home folder as an example (%s); the numbers will be about that, not about what you asked for." % swapped[1])
+            say2("  هجرّب %s كمثال (%s)، والمستوى الأول بس — مش هلف على الفولدر كله."
+                 % (example_names[0], example),
+                 "  I will use %s as an example (%s), and only its top level — I will not walk the whole folder."
+                 % (example_names[1], example))
     for attempt in range(1, attempts + 1):
         changed = None
         code = None
@@ -1651,7 +1792,7 @@ def build(need, args=None, name=None, attempts=MAX_ATTEMPTS, writer="auto",
     record["self_test"] = bool((last_run or {}).get("self_test"))
     if swapped:
         # النتيجة عن فولدر تاني: بتتسجّل كده، فمش بتتقري كإجابة عن طلبه.
-        record["input_swapped"] = {"asked": swapped[0], "used": swapped[1]}
+        record["input_swapped"] = {"asked": swapped[0], "used": swapped[1], "scope": scope or "all"}
         if not quiet:
             say2("  ملاحظة: النتيجة اللي فوق عن %s، لأن %s مش موجود. مش إجابة عن اللي إنت طلبته."
                  % (swapped[1], swapped[0]),
