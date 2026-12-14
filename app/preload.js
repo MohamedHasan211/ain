@@ -38,6 +38,13 @@ contextBridge.exposeInMainWorld('ain', {
   engine: function () { return ipcRenderer.invoke('engine:status'); },
   update: {
     check: function () { return ipcRenderer.invoke('update:check'); },
-    status: function () { return ipcRenderer.invoke('update:status'); }
+    download: function () { return ipcRenderer.invoke('update:download'); },
+    apply: function () { return ipcRenderer.invoke('update:apply'); },
+    status: function () { return ipcRenderer.invoke('update:status'); },
+    onProgress: function (cb) {
+      const fn = function (evt, data) { cb(data); };
+      ipcRenderer.on('update:progress', fn);
+      return function () { ipcRenderer.removeListener('update:progress', fn); };
+    }
   }
 });
