@@ -73,49 +73,131 @@ function request(url, opts, redirects) {
   });
 }
 
+const MANIFEST_ASSET = 'Ain-update.json';
+const DEFAULT_MANIFEST_URL = 'https://github.com/MohamedHasan211/ain/releases/latest/download/' + MANIFEST_ASSET;
+
+function manifestUrl(opts) { return String((opts && opts.manifestUrl) || DEFAULT_MANIFEST_URL); }
+
+/* خلاصة التحديث: الإصدار، رابط الملف، بصمته، حجمه، وسطر عن اللي اتغير. البصمة
+   والحجم شرط مش اختياري: من غيرهم مفيش تنزيل، لأن تنزيل من غير بصمة بيخلي
+   التحقق كلام. */
+function readManifestText(txt) {
+  let j;
+  try { j = JSON.parse(stripBom(txt)); } catch (e) { return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مش JSON مقروء.' }; }
+  const version = String(j.version || j.tag || '').replace(/^v/i, '');
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش رقم إصدار سليم.' };
+  const url = String(j.url || j.zip || '');
+  if (!/^https?:\/\//.test(url)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش رابط للملف.' };
+  const sha256 = String(j.sha256 || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش بصمة sha256، ومش هننزّل من غيرها.' };
+  const size = Number(j.size || j.bytes || 0);
+  if (!(size > 0)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش حجم الملف.' };
+  return { ok: true, manifest: { version: version, url: url, sha256: sha256, size: size, notes: String(j.notes || ''), at: String(j.at || j.publishedAt || '') } };
+}
+
+/* الفحص: بيقرا الخلاصة ويقارن. الرد بيقول حالة واحدة بس: current أو newer،
+   أو خطأ بالسبب. مفيش «ولا حاجة» صامتة. */
 async function check(opts) {
   opts = opts || {};
   const current = opts.current || '0.0.0';
-  const apiBase = opts.apiBase || 'https://api.github.com';
-  const url = apiBase + '/repos/' + REPO.owner + '/' + REPO.repo + '/releases?per_page=20';
-  let res;
-  try { res = await request(url, { token: opts.token }); }
-  catch (e) { return { ok: false, code: 'NETWORK', error: 'مش قادر أوصل لجيت هب: ' + (e.message || 'خطأ شبكة') }; }
-  if (res.status === 404) return { ok: false, code: 'NOT_FOUND', status: 404, error: 'جيت هب مش لاقي المستودع أو الإصدارات (404).' };
-  if (res.status !== 200) return { ok: false, code: 'HTTP', status: res.status, error: 'جيت هب رجّع ' + res.status };
-  let list;
-  try { list = JSON.parse(res.body); } catch (e) { return { ok: false, code: 'PARSE', error: 'رد جيت هب مش مفهوم' }; }
-  if (!Array.isArray(list)) return { ok: false, code: 'PARSE', error: 'رد جيت هب مش قائمة إصدارات' };
-  let best = null;
-  list.forEach(function (rel) {
-    if (!rel || rel.draft) return;
-    const v = String(rel.tag_name || '').replace(/^v/i, '');
-    if (!/^\d+\.\d+\.\d+$/.test(v)) return;
-    if (cmpVer(v, current) <= 0) return;
-    const asset = (rel.assets || []).filter(function (a) { return ASSET_RE.test(String(a.name || '')); })[0];
-    if (!asset) return;
-    if (!best || cmpVer(v, best.version) > 0) {
-      best = { version: v, tag: rel.tag_name, name: rel.name || '', size: asset.size || 0, url: asset.browser_download_url, publishedAt: rel.published_at || '' };
+  const checkedAt = new Date().toISOString();
+  let got = null;
+  if (opts.manifest) got = readManifestText(JSON.stringify(opts.manifest));
+  if (!got) {
+    let res = null;
+    try { res = await request(manifestUrl(opts), {}); }
+    catch (e) { got = { ok: false, code: 'NETWORK', error: 'مش قادر أوصل لخلاصة التحديث: ' + (e.message || 'خطأ شبكة') }; }
+    if (!got) {
+      if (res.status === 200) got = readManifestText(res.body);
+      else if (res.status === 404) got = { ok: false, code: 'NO_FEED', error: 'مفيش خلاصة تحديث منشورة لسه، فالفحص مالوش حاجة يقارن بيها.' };
+      else got = { ok: false, code: 'HTTP', error: 'سيرفر التحديث رجّع ' + res.status };
     }
+  }
+  if (!got.ok) return { ok: false, code: got.code, error: got.error, current: current, checkedAt: checkedAt };
+  const m = got.manifest;
+  const state = cmpVer(m.version, current) > 0 ? 'newer' : 'current';
+  return { ok: true, current: current, checkedAt: checkedAt, state: state,
+    latest: m.version, update: state === 'newer' ? m : null };
+}
+
+/* تنزيل بيكمّل: لو فيه .part، بنبعت Range ونكمّل عليه. سيرفر بيرد ٢٠٠ على
+   طلب استكمال معناه إنه مش بيدعم الاستكمال، فبنكتب من الأول بدل ما نلزق
+   بايتات فوق بايتات. */
+function fetchRange(url, part, from, onProgress, redirects) {
+  redirects = redirects === undefined ? 5 : redirects;
+  return new Promise(function (resolve, reject) {
+    const u = new URL(url);
+    const mod = u.protocol === 'http:' ? http : https;
+    const headers = { 'User-Agent': 'Ain-Updater' };
+    if (from > 0) headers['Range'] = 'bytes=' + from + '-';
+    const req = mod.request({ protocol: u.protocol, hostname: u.hostname, port: u.port || undefined,
+      path: u.pathname + u.search, method: 'GET', headers: headers, timeout: 60000 },
+      function (res) {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
+          res.resume();
+          return resolve(fetchRange(new URL(res.headers.location, url).toString(), part, from, onProgress, redirects - 1));
+        }
+        if (res.statusCode !== 200 && res.statusCode !== 206) {
+          res.resume();
+          return reject(Object.assign(new Error('HTTP ' + res.statusCode), { status: res.statusCode }));
+        }
+        const append = res.statusCode === 206 && from > 0;
+        const out = fs.createWriteStream(part, { flags: append ? 'a' : 'w' });
+        let got = append ? from : 0;
+        let settled = false;
+        /* الاتصال اللي بيتقطع ما يسيبش الوعد معلّق: من غير السطرين دول،
+           الطلب بيقعد مستني للأبد والواجهة بتفضل بتقول «بنزّل». */
+        function fail(e) {
+          if (settled) return;
+          settled = true;
+          try { out.destroy(); } catch (x) {}
+          reject(e instanceof Error ? e : new Error(String(e)));
+        }
+        res.on('data', function (c) {
+          got += c.length;
+          if (onProgress) onProgress(got, Number(res.headers['content-length'] || 0) + (append ? from : 0));
+        });
+        res.on('aborted', function () { fail(new Error('الاتصال اتقطع')); });
+        res.on('error', fail);
+        out.on('error', fail);
+        out.on('finish', function () {
+          if (settled) return;
+          settled = true;
+          out.close(function () { resolve({ status: res.statusCode, bytes: got, resumed: append }); });
+        });
+        res.pipe(out);
+      });
+    req.on('timeout', function () { req.destroy(new Error('انتهى وقت التنزيل')); });
+    req.on('error', reject);
+    req.end();
   });
-  return { ok: true, current: current, update: best };
 }
 
 async function download(info, opts) {
   opts = opts || {};
-  if (!info || !info.url) return { ok: false, error: 'مفيش ملف للتحديث' };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ain-dl-'));
-  const file = path.join(dir, 'Ain-App-' + info.version + '.zip');
+  if (!info || !info.url) return { ok: false, code: 'NO_URL', error: 'مفيش ملف للتحديث.' };
+  const dir = opts.dir || fs.mkdtempSync(path.join(os.tmpdir(), 'ain-dl-'));
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
+  const file = path.join(dir, 'Ain-App-' + (info.version || 'update') + '.zip');
+  const part = file + '.part';
+  let have = 0;
+  try { have = fs.statSync(part).size; } catch (e) { have = 0; }
+  if (info.size && have > Number(info.size)) { try { fs.unlinkSync(part); } catch (e) {} have = 0; }
   let r;
-  try { r = await request(info.url, { token: opts.token, toFile: file, onProgress: opts.onProgress }); }
-  catch (e) { return { ok: false, error: 'التنزيل فشل: ' + (e.message || 'خطأ'), file: null }; }
-  if (r.bytes < 100000) return { ok: false, error: 'الملف اللي نزل صغير أوي (' + r.bytes + ' بايت)، مش تطبيق كامل.' };
-  const fd = fs.openSync(file, 'r');
-  const head = Buffer.alloc(2);
-  fs.readSync(fd, head, 0, 2, 0);
-  fs.closeSync(fd);
-  if (head[0] !== 0x50 || head[1] !== 0x4b) return { ok: false, error: 'الملف اللي نزل مش ملف zip.' };
-  return { ok: true, file: file, bytes: r.bytes, dir: dir };
+  try { r = await fetchRange(info.url, part, have, opts.onProgress); }
+  catch (e) { return { ok: false, code: 'NETWORK', error: 'التنزيل وقف: ' + (e.message || 'خطأ'), bytes: have }; }
+  if (info.size && r.bytes !== Number(info.size)) {
+    return { ok: false, code: 'SIZE', error: 'نزل ' + r.bytes + ' بايت والخلاصة بتقول ' + info.size + '.', bytes: r.bytes };
+  }
+  if (info.sha256) {
+    const digest = sha256File(part);
+    if (digest !== String(info.sha256).toLowerCase()) {
+      try { fs.unlinkSync(part); } catch (e) {}
+      return { ok: false, code: 'HASH', error: 'بصمة الملف مش مطابقة للخلاصة، والملف اتمسح.' };
+    }
+  }
+  try { fs.renameSync(part, file); } catch (e) { return { ok: false, code: 'RENAME', error: String(e.message) }; }
+  return { ok: true, file: file, bytes: r.bytes, resumed: r.resumed, dir: dir };
 }
 
 function runCmd(cmd, args) {
@@ -128,8 +210,7 @@ function runCmd(cmd, args) {
   });
 }
 
-async function extract(zipFile) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ain-upd-'));
+async function extractTo(zipFile, dir) {
   let r;
   if (process.platform === 'win32') {
     r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
@@ -137,8 +218,33 @@ async function extract(zipFile) {
   } else {
     r = await runCmd('unzip', ['-q', '-o', zipFile, '-d', dir]);
   }
-  if (r.code !== 0) return { ok: false, error: 'فك الضغط فشل: ' + (r.error || ('كود ' + r.code)), dir: dir };
+  if (r.code !== 0) return { ok: false, code: 'UNZIP', error: 'فك الضغط فشل: ' + (r.error || ('كود ' + r.code)), dir: dir };
   return { ok: true, dir: dir };
+}
+
+async function extract(zipFile) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ain-upd-'));
+  const r = await extractTo(zipFile, dir);
+  return r.ok ? { ok: true, dir: dir } : r;
+}
+
+/* التحضير: بنفك في مجلد جوه مكان التثبيت، مش فوق التطبيق الشغال، وبنتحقق من
+   الشجرة كلها قبل أي كلام عن تبديل. */
+async function stage(info, opts) {
+  opts = opts || {};
+  const installDir = opts.installDir;
+  if (!installDir) return { ok: false, code: 'NOT_INSTALLED', error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.' };
+  if (!opts.zipFile) return { ok: false, code: 'NO_FILE', error: 'مفيش ملف نزل.' };
+  const dest = path.join(installDir, '.ain-update', 'stage', String((info && info.version) || 'update'));
+  try { fs.rmSync(dest, { recursive: true, force: true }); } catch (e) {}
+  try { fs.mkdirSync(dest, { recursive: true }); } catch (e) { return { ok: false, code: 'STAGE_DIR', error: String(e.message) }; }
+  const ex = await extractTo(opts.zipFile, dest);
+  if (!ex.ok) return ex;
+  const appDir = findAppDir(dest);
+  if (!appDir) return { ok: false, code: 'NO_APP_DIR', error: 'الملف اللي نزل مفيهوش فولدر app.' };
+  const v = verifyTree(appDir, (info && info.version) || undefined);
+  if (!v.ok) return { ok: false, code: v.code || 'STAGED_VERIFY', file: v.file || '', error: 'النسخة اللي اتفكت مش سليمة: ' + (v.error || ''), dir: appDir };
+  return { ok: true, dir: appDir, version: v.version, files: v.files, hashed: v.hashed };
 }
 
 function findAppDir(dir) {
@@ -221,97 +327,39 @@ function readStatusDetail(resourcesDir) {
 }
 function readStatus(resourcesDir) { const d = readStatusDetail(resourcesDir); return d ? d.result : null; }
 
-/* المساعد: PowerShell. بيستنى البرنامج يقفل، بيتأكد من المساحة والملفات،
-   بينقل app لـapp_prev، بيحط الجديد، وبيتحقق تاني بعد التبديل. كل خطوة في لوج،
-   وأي فشل بيترجع بـapp_prev وبيتكتب في ملف الحالة بكود واسم الملف. */
-function helperScript() {
-  const ps = [
-    'param([string]$Res, [string]$Exe, [string]$Staged, [string]$From, [string]$To, [string]$Log)',
-    "$ErrorActionPreference = 'Stop'",
-    '$parent = Split-Path -Parent $Res',
-    "$statusFile = Join-Path $parent '" + STATUS_NAME + "'",
-    "$stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')",
-    'function Log($m) { try { Add-Content -LiteralPath $Log -Value ($stamp + "  " + $m) -Encoding UTF8 } catch {} }',
-    'function WriteStatus($result, $code, $detail) {',
-    '  $o = [ordered]@{ result = $result; code = $code; detail = $detail; at = $stamp; from = $From; to = $To }',
-    '  try { ($o | ConvertTo-Json -Compress) | Set-Content -LiteralPath $statusFile -Encoding UTF8 } catch { Log ("status write failed: " + $_.Exception.Message) }',
-    '}',
-    'function StartApp() { try { Start-Process -FilePath $Exe -ErrorAction Stop; Log "app started" } catch { Log ("start failed: " + $_.Exception.Message) } }',
-    'function TreeBytes($p) { try { return [int64]((Get-ChildItem -LiteralPath $p -Recurse -File -ErrorAction Stop | Measure-Object -Property Length -Sum).Sum) } catch { return [int64]0 } }',
-    'function Verify($dir) {',
-    "  $manPath = Join-Path $dir '" + MANIFEST_NAME + "'",
-    "  if (-not (Test-Path -LiteralPath $manPath)) { return '" + MANIFEST_NAME + "' }",
-    '  try { $man = (Get-Content -LiteralPath $manPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $manPath }',
-    '  if (-not $man.files) { return $manPath }',
-    '  foreach ($prop in $man.files.PSObject.Properties) {',
-    '    $rel = $prop.Name; $want = $prop.Value',
-    '    $f = Join-Path $dir $rel',
-    '    if (-not (Test-Path -LiteralPath $f)) { return $rel }',
-    '    $len = [int64](Get-Item -LiteralPath $f).Length',
-    '    if ($len -ne [int64]$want.size) { return $rel }',
-    '    if ($len -le 8388608 -and $want.sha256) {',
-    '      $h = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower()',
-    '      if ($h -ne ([string]$want.sha256).ToLower()) { return $rel }',
-    '    }',
-    '  }',
-    "  return ''",
-    '}',
-    "Log 'start'",
-    'try {',
-    '  $deadline = (Get-Date).AddSeconds(120)',
-    "  while ((Get-Process -Name '" + PROCESS_NAME + "' -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 700 }",
-    "  if (Get-Process -Name '" + PROCESS_NAME + "' -ErrorAction SilentlyContinue) { Log 'app still running'; WriteStatus 'fail' 'APP_STILL_RUNNING' ''; StartApp; exit 1 }",
-    "  Log 'app exited'",
-    '  $need = (TreeBytes $Staged) + 67108864',
-    "  $drive = (Split-Path -Qualifier $parent).TrimEnd(':')",
-    '  $free = (Get-PSDrive -Name $drive).Free',
-    '  Log ("free=" + $free + " need=" + $need)',
-    "  if ($free -lt $need) { Log 'disk space'; WriteStatus 'fail' 'DISK_SPACE' ''; StartApp; exit 1 }",
-    '  $bad = Verify $Staged',
-    "  if ($bad) { Log ('staged verify failed: ' + $bad); WriteStatus 'fail' 'STAGED_VERIFY' $bad; StartApp; exit 1 }",
-    "  Log 'staged verified'",
-    '  Push-Location -LiteralPath $parent',
-    "  if (Test-Path -LiteralPath 'app_prev') { try { Remove-Item -LiteralPath 'app_prev' -Recurse -Force -ErrorAction Stop } catch { Log ('remove app_prev: ' + $_.Exception.Message) } }",
-    "  try { Move-Item -LiteralPath 'app' -Destination 'app_prev' -ErrorAction Stop }",
-    "  catch { Log ('move app to app_prev: ' + $_.Exception.Message); WriteStatus 'fail' 'MOVE_APP_FAILED' 'app'; StartApp; exit 1 }",
-    "  Log 'old app moved to app_prev'",
-    "  try { Move-Item -LiteralPath $Staged -Destination 'app' -ErrorAction Stop }",
-    '  catch {',
-    "    Log ('move staged to app: ' + $_.Exception.Message)",
-    "    if (Test-Path -LiteralPath 'app') { try { Remove-Item -LiteralPath 'app' -Recurse -Force -ErrorAction Stop } catch {} }",
-    "    try { Move-Item -LiteralPath 'app_prev' -Destination 'app' -ErrorAction Stop; WriteStatus 'rollback' 'MOVE_STAGED_FAILED' 'app' }",
-    "    catch { Log ('rollback failed: ' + $_.Exception.Message); WriteStatus 'fail' 'ROLLBACK_FAILED' 'app' }",
-    '    Pop-Location; StartApp; exit 1',
-    '  }',
-    "  Log 'new app in place'",
-    "  $bad2 = Verify (Join-Path $parent 'app')",
-    '  if ($bad2) {',
-    "    Log ('post-swap verify failed: ' + $bad2)",
-    "    try { Remove-Item -LiteralPath 'app' -Recurse -Force -ErrorAction Stop } catch {}",
-    "    try { Move-Item -LiteralPath 'app_prev' -Destination 'app' -ErrorAction Stop; WriteStatus 'rollback' 'VERIFY_FAILED' $bad2 }",
-    "    catch { Log ('rollback failed: ' + $_.Exception.Message); WriteStatus 'fail' 'ROLLBACK_FAILED' $bad2 }",
-    '    Pop-Location; StartApp; exit 1',
-    '  }',
-    "  Log 'post-swap verified'",
-    '  Pop-Location',
-    "  WriteStatus 'ok' '' ''",
-    '  StartApp',
-    '  exit 0',
-    '} catch {',
-    "  Log ('unexpected: ' + $_.Exception.Message)",
-    "  WriteStatus 'fail' 'HELPER_ERROR' $_.Exception.Message",
-    '  StartApp',
-    '  exit 1',
-    '}',
-    ''
-  ];
-  return ps.join('\n');
+function writeStatusDetail(resourcesDir, obj) {
+  const o = { result: String((obj && obj.result) || 'fail'), code: String((obj && obj.code) || ''),
+    detail: String((obj && obj.detail) || ''), at: new Date().toISOString(),
+    from: String((obj && obj.from) || ''), to: String((obj && obj.to) || '') };
+  try { fs.writeFileSync(statusFile(resourcesDir), JSON.stringify(o), 'utf8'); } catch (e) { return null; }
+  return o;
 }
 
+/* بعد ما النسخة الجديدة تفتح، هي اللي بتقول إنها فعلاً النسخة الجديدة.
+   المساعد كتب «تم»، لكن «تم» مش دليل: لو الرقم الشغال لسه القديم، ده تحديث
+   فاشل، وبيتكتب كده بدل ما يتسجل نجاح. */
+function confirmVersion(resourcesDir, running) {
+  const d = readStatusDetail(resourcesDir);
+  if (!d || !d.to) return null;
+  if (d.result === 'ok' && String(d.to) !== String(running)) {
+    writeStatusDetail(resourcesDir, { result: 'fail', code: 'VERSION_UNCHANGED',
+      detail: 'expected ' + d.to + ', running ' + running, from: d.from, to: d.to });
+    return readStatusDetail(resourcesDir);
+  }
+  return d;
+}
+
+/* التبديل: مساعد node بيتشغّل كعملية لوحدها (نفس ملف إلكترون بوضع
+   ELECTRON_RUN_AS_NODE)، بيستنى البرنامج يقفل، وبعدين ينقل. اتعمل كده بدل
+   PowerShell عشان يبقى نفس الكود شغال على ويندوز ولينكس، ويتجرب هنا فعلاً
+   بدل ما يبقى سكربت ما حد شغّله. */
+function swapperScriptPath() { return path.join(__dirname, 'swapper.js'); }
+
 function apply(opts) {
+  opts = opts || {};
   const resourcesDir = opts.resourcesDir;
-  const exePath = opts.exePath;
-  const newAppDir = opts.newAppDir;
+  const exePath = opts.exePath || '';
+  const stagedApp = opts.stagedAppDir;
   const fromVersion = opts.fromVersion || '';
   const toVersion = opts.toVersion || '';
   if (!resourcesDir || path.basename(resourcesDir) !== 'resources') {
@@ -319,34 +367,34 @@ function apply(opts) {
   }
   const liveApp = path.join(resourcesDir, 'app');
   if (!fs.existsSync(path.join(liveApp, 'package.json'))) return { ok: false, code: 'NO_LIVE_APP', error: 'مفيش فولدر app جوه resources.' };
-  const v = verifyTree(newAppDir, toVersion || undefined);
+  if (!stagedApp || !fs.existsSync(stagedApp)) return { ok: false, code: 'NO_STAGE', error: 'مفيش نسخة محضّرة.' };
+  const v = verifyTree(stagedApp, toVersion || undefined);
   if (!v.ok) return v;
-  const helperDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ain-swap-'));
-  const stagedApp = path.join(helperDir, 'app');
-  try { fs.cpSync(newAppDir, stagedApp, { recursive: true }); }
-  catch (e) { return { ok: false, code: 'COPY_FAILED', error: 'نقل الملفات الجديدة فشل: ' + e.message }; }
-  const again = verifyTree(stagedApp, toVersion || undefined);
-  if (!again.ok) return { ok: false, code: 'STAGED_VERIFY', file: again.file || '', error: 'النسخة اللي اتنسخت مش سليمة: ' + again.error };
-  const need = treeBytes(stagedApp) + 64 * 1024 * 1024;
-  const free = freeBytes(os.tmpdir());
-  if (free !== null && free < need) {
-    return { ok: false, code: 'DISK_SPACE', error: 'مساحة القرص مش كفاية: محتاج ' + Math.ceil(need / 1048576) + ' ميجا فاضي والمتاح ' + Math.floor(free / 1048576) + ' ميجا.' };
-  }
-  const ps1 = path.join(helperDir, 'update.ps1');
-  fs.writeFileSync(ps1, '\uFEFF' + helperScript(), 'utf8');
+  const parent = path.dirname(resourcesDir);
+  const helperDir = path.join(parent, '.ain-update');
+  try { fs.mkdirSync(helperDir, { recursive: true }); } catch (e) { return { ok: false, code: 'HELPER_DIR', error: String(e.message) }; }
+  const sw = path.join(helperDir, 'swapper-' + Date.now() + '.js');
+  try { fs.copyFileSync(swapperScriptPath(), sw); } catch (e) { return { ok: false, code: 'COPY_FAILED', error: String(e.message) }; }
   const logFile = path.join(helperDir, 'update.log');
+  const statusPath = path.join(parent, STATUS_NAME);
+  const args = [sw, '--resources', resourcesDir, '--exe', exePath, '--staged', stagedApp,
+    '--from', fromVersion, '--to', toVersion, '--log', logFile, '--status', statusPath,
+    '--pid', String(process.pid), '--wait', '120'];
+  if (opts.noRestart) args.push('--no-restart');
+  if (opts.breakAfterMove) args.push('--break-after-move');   /* للاختبار فقط */
   try {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1,
-      '-Res', resourcesDir, '-Exe', exePath, '-Staged', stagedApp, '-From', fromVersion, '-To', toVersion, '-Log', logFile],
-      { detached: true, stdio: 'ignore', windowsHide: true, cwd: helperDir });
+    const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore',
+      env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' }) });
     child.unref();
-  } catch (e) { return { ok: false, code: 'SPAWN_FAILED', error: 'تشغيل المساعد فشل: ' + e.message }; }
-  return { ok: true, helperDir: helperDir, log: logFile, files: again.files, hashed: again.hashed, bytes: treeBytes(stagedApp) };
+  } catch (e) { return { ok: false, code: 'SPAWN_FAILED', error: 'تشغيل مساعد التبديل فشل: ' + e.message }; }
+  return { ok: true, helperDir: helperDir, log: logFile, status: statusPath, files: v.files, hashed: v.hashed };
 }
 
 module.exports = {
   cmpVer: cmpVer, check: check, download: download, extract: extract, findAppDir: findAppDir,
-  verifyTree: verifyTree, apply: apply, readStatus: readStatus, readStatusDetail: readStatusDetail,
-  statusFile: statusFile, helperScript: helperScript, treeBytes: treeBytes, freeBytes: freeBytes,
-  sha256File: sha256File, MANIFEST_NAME: MANIFEST_NAME, HASH_LIMIT: HASH_LIMIT, REPO: REPO, ASSET_RE: ASSET_RE, STATUS_NAME: STATUS_NAME
+  verifyTree: verifyTree, readStatus: readStatus, readStatusDetail: readStatusDetail,
+  statusFile: statusFile, writeStatusDetail: writeStatusDetail, confirmVersion: confirmVersion, apply: apply, swapperScriptPath: swapperScriptPath, treeBytes: treeBytes, freeBytes: freeBytes,
+  sha256File: sha256File, readManifestText: readManifestText, stage: stage, extractTo: extractTo,
+  manifestUrl: manifestUrl, MANIFEST_ASSET: MANIFEST_ASSET, DEFAULT_MANIFEST_URL: DEFAULT_MANIFEST_URL,
+  MANIFEST_NAME: MANIFEST_NAME, HASH_LIMIT: HASH_LIMIT, REPO: REPO, ASSET_RE: ASSET_RE, STATUS_NAME: STATUS_NAME
 };
