@@ -9,7 +9,11 @@
   "node": "22",
   "python": {
     "version": "3.12.8",
-    "manifest": "app/vendor/python/python.json"
+    "manifest": "app/vendor/python/python.json",
+    "ci_fallback": {
+      "version": "3.12",
+      "why": "صور لينكس مابقتش فيها 3.12.8 بالظبط (Ubuntu 26.04)، فشغل لينكس بيدور على أقرب 3.12 متاح ويقول أي نسخة اشتغلت. النسخة المنشورة هي نسخة ويندوز المثبتة فوق."
+    }
   },
   "typescript": null
 }
