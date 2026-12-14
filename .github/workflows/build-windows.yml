@@ -41,7 +41,7 @@ jobs:
         id: versions
         shell: pwsh
         run: |
-          $v = Get-Content 'versions.json' -Raw | ConvertFrom-Json
+          $v = Get-Content 'versions.json' -Raw -Encoding UTF8 | ConvertFrom-Json
           if (-not $v.electron.version) { throw 'versions.json has no electron version' }
           if (-not $v.node) { throw 'versions.json has no node version' }
           "node=$($v.node)" >> $env:GITHUB_OUTPUT
@@ -116,7 +116,7 @@ jobs:
         run: |
           # الإصدار والبصمة من versions.json، مش مكتوبين هنا. البصمة بتتحقق قبل
           # الفك، زي بايثون بالظبط: نفس الملف اللي اتوقّع، أو مفيش حاجة تتنشر.
-          $v = Get-Content 'versions.json' -Raw | ConvertFrom-Json
+          $v = Get-Content 'versions.json' -Raw -Encoding UTF8 | ConvertFrom-Json
           curl.exe -L -o electron.zip $v.electron.zip
           $sha = (Get-FileHash electron.zip -Algorithm SHA256).Hash.ToLower()
           if ($sha -ne ([string]$v.electron.sha256).ToLower()) { throw "electron hash $sha is not the pinned $($v.electron.sha256). Nothing was published." }
