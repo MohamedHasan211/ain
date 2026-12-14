@@ -1178,6 +1178,20 @@ def cmd_open(args):
 
 
 # ------------------------------------------------------------------ find
+
+def record_line_pick(source, line_no, density, hits):
+    """المرصد: أي سطر اتاخد، وكثافة الكلمة فيه، وعدد المرات اللي كان بيقرر قبل."""
+    try:
+        import ain_obs
+        ain_obs.record(
+            "memory.line_pick", str(source)[:80],
+            {"name": "memory.word_density", "value": density, "unit": "matched words / words in the line",
+             "inputs": {"line": int(line_no) + 1, "occurrences": hits,
+                        "before_measure": "raw occurrences, longer lines won"}},
+            "")
+    except Exception:
+        return None
+
 def cmd_find(args):
     shown = [w for w in args.words if w.strip()]
     words = [norm_ar(w) for w in shown]
@@ -1224,12 +1238,18 @@ def cmd_find(args):
         for idx, line in enumerate(lines):
             norm = norm_ar(line)
             if all(w in norm for w in words):
-                score = sum(norm.count(w) for w in words)
+                # الترتيب بكثافة الكلمة في السطر، مش بعدد مراتها: سطر طويل
+                # بيكرر كلمة خمس مرات كان بيغلب سطر قصير فيه كل الكلمات.
+                # الكثافة نسبة (مرات / كلمات)، فالسطرين بيتقارنوا بنفس المقياس.
+                hits = sum(norm.count(w) for w in words)
+                line_words = max(1, len(norm.split()))
+                score = round(hits / float(line_words), 6)
                 if best is None or score > best[0]:
-                    best = (score, idx, line.strip())
+                    best = (score, idx, line.strip(), hits)
         if best:
             slot = scored.setdefault(entry["source"], [0, best[1], best[2], entry])
             slot[0] += best[0]
+            record_line_pick(entry["source"], best[1], best[0], best[3])
     if not scored:
         say("   مفيش مستند في الذاكرة فيه الكلمات دي. جرّب: ain ask %s" % " ".join(shown))
         say(READONLY_NOTE)
