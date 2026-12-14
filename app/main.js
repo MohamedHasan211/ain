@@ -19,6 +19,8 @@ const math = require('./math');
 const basisMod = require('./basis');
 const engineMod = require('./engine');
 const modelmsg = require('./modelmsg');
+const observeMod = require('./observe');
+const confidenceMod = require('./confidence');
 
 app.setName('Ain');
 app.disableHardwareAcceleration();
@@ -44,6 +46,19 @@ function log(m) {
 }
 
 const store = storeMod.createStore({ dir: USER_DIR });
+/* المرصد: سطر لكل حاجة عين شافتها أو قررتها، بالرقم اللي وراها. */
+const OBS_FILE = path.join(USER_DIR, 'observations.jsonl');
+/* المحرّك بيقرا مكان ده عشان ملف المرصد يبقى ملف واحد للطرفية وللنافذة.
+   بنكتبه بدل ما المحرّك يخمّن قواعد تسمية إلكترون، لأن التخمين الغلط معناه
+   ملفين وستريم مقطوع. */
+function recordAppHome() {
+  try {
+    const home = process.env.AIN_HOME || path.join(os.homedir(), '.ain');
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(home, 'app-home.txt'), USER_DIR, 'utf8');
+  } catch (e) { log('app home not recorded: ' + e.message); }
+}
+const observer = observeMod.createObserver({ file: OBS_FILE, maxLines: 5000 });
 
 function settings() { return store.settings(); }
 
@@ -74,6 +89,28 @@ function send(channel, payload) {
 /* ---------- المحرّك: ain.py كعملية منفصلة ---------- */
 /* المحرّك بيتحدد مرة واحدة: مضمّن جوه النسخة، أو جنب app/ في التطوير، أو
    مش موجود خالص — والتالت بيقال بالاسم بدل ما ننادي مسار مستحيل. */
+function updaterDir() { return app.isPackaged ? process.resourcesPath : path.join(ROOT, 'resources'); }
+
+/* فحص التحديث عند الفتح: مرة كل ٢٤ ساعة، في الخلفية، ونتيجته بتتسجل.
+   مفيش تنزيل ولا تثبيت من نفسه — الفحص بيقول، والقرار لمحمد. */
+async function launchUpdateCheck() {
+  try {
+    const dir = updaterDir();
+    if (app.isPackaged) updater.cleanupStaging(path.dirname(process.resourcesPath));
+    const last = updater.readLast(dir);
+    if (!updater.shouldCheckOnLaunch(last, Date.now(), 24)) return;
+    const r = await updater.check({ current: app.getVersion() });
+    updater.writeLast(dir, r.ok ? { state: r.state, latest: r.latest } : { state: 'error', code: r.code, error: r.error });
+    try {
+      observer.record('update.check', 'feed', {
+        name: 'update.newer', value: r.ok ? (r.state === 'newer' ? 1 : 0) : null, unit: '1 = a newer version exists',
+        inputs: { current: app.getVersion(), latest: (r.ok && r.latest) || '', code: (r.ok ? '' : (r.code || '')) }
+      }, r.ok ? r.state : (r.error || ''));
+    } catch (e) {}
+    log('launch update check: ' + (r.ok ? r.state : (r.code || 'error')));
+  } catch (e) { log('launch update check failed: ' + e.message); }
+}
+
 function engine() { return engineMod.resolveEngine(__dirname); }
 
 function runAin(args, timeoutMs) {
@@ -89,7 +126,8 @@ function runAin(args, timeoutMs) {
     });
   }
   return new Promise(function (resolve) {
-    const env = Object.assign({}, process.env, { AIN_LANG: lang });
+    /* المحرّك بيسجّل في نفس ملف المرصد اللي الشاشة بتقراه، مش في ملف تاني. */
+    const env = Object.assign({}, process.env, { AIN_LANG: lang, AIN_OBS_FILE: OBS_FILE, AIN_SURFACE: 'app' });
     let out = '', err = '', done = false;
     let p;
     try {
@@ -186,7 +224,29 @@ async function handleAsk(req) {
   /* الرد بيتخزن مع أساسه: الحساب اللي اتعمل هنا، والموديل اللي كتب الكلام.
      المكانين التانيين (مقاطع من الذاكرة، وحركات حصلت) بيتضافوا هنا بعد كده
      بنفس الشكل، من غير ما الشاشة تتغيّر. */
-  const basis = basisMod.buildBasis({ working: working, lines: lines, modelLabel: modelUsed });
+  /* الثقة: رقم من حاجات محسوبة، أو مفيش رقم خالص. بتتحسب قبل ما تتسجل. */
+  let conf = null;
+  try { conf = confidenceMod.confidence({ working: working, memory: null, coverage: null }); } catch (e) { conf = null; }
+
+  try {
+    observer.record('ask.route', q.slice(0, 80),
+      observeMod.routeMeasure(q, working && working.expression, !!modelUsed),
+      'model=' + (modelUsed || 'none') + (modelError ? ' error=' + modelError : ''));
+    if (st0.model) {
+      observer.record('model.fit', st0.model.id || st0.model.fileName || 'model',
+        observeMod.modelFitMeasure({ ramGb: Math.round(os.totalmem() / 1073741824), freeBytes: localmodel.freeBytes(USER_DIR) }, st0.model, st0.reason || ''),
+        st0.model.label || '');
+    }
+    /* الثقة بتتسجل لما تكون فيه حقيقة تتقاس، وبتتسجل إنها مش موجودة لما لأ. */
+    if (conf) {
+      observer.record('answer.confidence', q.slice(0, 60),
+        { name: 'answer.confidence', value: conf.value, unit: conf.unit, inputs: conf.inputs }, '');
+    } else {
+      observer.record('answer.confidence', q.slice(0, 60), null, 'no honest measure: no computation, no evidence');
+    }
+  } catch (e) { log('observe failed: ' + e.message); }
+
+  const basis = basisMod.buildBasis({ working: working, lines: lines, modelLabel: modelUsed, confidence: conf });
   const rec = store.addExchange({ question: q, answer: answer, model: modelUsed, lang: lang, basis: basis });
   send('ask:progress', { stage: 'done' });
   return { ok: true, exchange: rec, model: st0.model, modelError: modelError };
@@ -305,6 +365,8 @@ ipcMain.handle('model:download', async function () {
 ipcMain.handle('model:stop', function () { llm().stop(); return { ok: true }; });
 
 ipcMain.handle('ask:send', function (evt, req) { return handleAsk(req); });
+ipcMain.handle('observe:recent', function (evt, limit) { return observer.recent(limit || 50); });
+
 ipcMain.handle('history:list', function () { return { items: store.exchanges() }; });
 ipcMain.handle('history:clear', function () { return store.clearExchanges(); });
 
@@ -330,14 +392,25 @@ ipcMain.handle('update:apply', async function () {
   return { ok: true, version: c.update.version };
 });
 
+ipcMain.handle('update:last', function () { return updater.readLast(updaterDir()); });
+
 ipcMain.handle('update:status', function () {
   const dir = app.isPackaged ? process.resourcesPath : path.join(ROOT, 'resources');
   return { detail: updater.readStatusDetail(dir) };
 });
 
 app.whenReady().then(function () {
+  recordAppHome();
   /* النسخة اللي بتفتح بتأكد بنفسها إنها بقت النسخة الجديدة. */
   try { if (app.isPackaged) updater.confirmVersion(process.resourcesPath, app.getVersion()); } catch (e) { log('confirm failed: ' + e.message); }
+  try {
+    observer.record('machine.state', 'launch', {
+      name: 'machine.ram', value: Math.round(os.totalmem() / 1073741824), unit: 'GB',
+      inputs: { version: app.getVersion(), platform: process.platform,
+        freeDiskGb: (function () { const f = localmodel.freeBytes(USER_DIR); return f ? Math.round(f / 1073741824) : null; })() }
+    }, '');
+  } catch (e) { log('observe failed: ' + e.message); }
+  launchUpdateCheck();
   log('ready version=' + app.getVersion() + ' userDir=' + USER_DIR);
   createWindow();
   app.on('activate', function () { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
