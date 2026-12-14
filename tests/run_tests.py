@@ -45,9 +45,19 @@ def run(args, home_dir, timeout=180, env_extra=None):
     if env_extra:
         env.update(env_extra)
     # ain writes UTF-8 now, so decode as UTF-8 here: on Windows the default is cp1252
-    p = subprocess.run([PY, os.path.join(ROOT, "ain.py")] + args,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       timeout=timeout, env=env, cwd=ROOT)
+    try:
+        p = subprocess.run([PY, os.path.join(ROOT, "ain.py")] + args,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, env=env, cwd=ROOT)
+    except subprocess.TimeoutExpired as exc:
+        # الاختبار اللي بيوقف الأمر مش عارف يقول السبب لو الاستثناء طلع بره
+        # كـERROR: الرانر بيطبع traceback والملخص ما بيوصلهوش. بنحوّله لفشل
+        # بيسمّي نفسه: اسم الأمر والوقت.
+        raise AssertionError("the command did not finish in %ss: %s"
+                             % (timeout, " ".join(args[:3]))) from exc
+    except OSError as exc:
+        raise AssertionError("the command could not be started: %s (%s)"
+                             % (exc, " ".join(args[:3]))) from exc
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
