@@ -6,7 +6,7 @@
    وبترسم اللي مش عارفه بالاسم اللي معاه. ده اللي بيمنع الشاشة إنها تبقى
    صندوق دردشة مقفول لازم يتفتح بعد كده. */
 
-const KINDS = ['computation', 'model', 'memory', 'action', 'engine'];
+const KINDS = ['computation', 'model', 'memory', 'action', 'engine', 'confidence'];
 
 function buildBasis(o) {
   o = o || {};
@@ -20,6 +20,14 @@ function buildBasis(o) {
     });
   }
   if (o.modelLabel) out.push({ kind: 'model', detail: String(o.modelLabel) });
+  /* الثقة بتتضاف بس لما يكون فيه رقم حقيقي. غيابها مقصود، مش نسيان. */
+  if (o.confidence && typeof o.confidence.value === 'number') {
+    out.push({
+      kind: 'confidence',
+      detail: String(o.confidence.unit || ''),
+      data: { value: o.confidence.value, unit: o.confidence.unit || '', inputs: o.confidence.inputs || null }
+    });
+  }
   if (o.memory && o.memory.length) out.push({ kind: 'memory', detail: String(o.memory.length) + ' passages', data: o.memory });
   if (o.actions && o.actions.length) out.push({ kind: 'action', detail: '', data: o.actions });
   return out;
