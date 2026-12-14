@@ -1379,6 +1379,22 @@ def answer_flow(args, shown, docs, hits):
     return 0
 
 
+
+def record_passage_pick(hit):
+    """المرصد: المقطع اللي اتاخد، وعدد سطوره المتتالية، وعدّ الكلمات، والرقم القديم."""
+    try:
+        import ain_obs
+        ain_obs.record(
+            "memory.passage_pick", str(hit.get("line")) + ":" + str((hit.get("entry") or {}).get("source", ""))[:60],
+            {"name": "memory.passage_lines", "value": int(hit.get("group_lines") or 0),
+             "unit": "consecutive matching lines",
+             "inputs": {"line": hit.get("line"), "occurrences": hit.get("occurrences"),
+                        "before_score": hit.get("before_score"),
+                        "before_measure": "lines x 10 + occurrences"}},
+            "")
+    except Exception:
+        return None
+
 def cmd_ask(args):
     shown = [w for w in args.words if w.strip()]
     words = [norm_ar(w) for w in shown]
@@ -1443,11 +1459,16 @@ def cmd_ask(args):
             start = max(0, group[0] - 1)
             end = min(len(body), group[-1] + 2)
             passage = "\n".join(line for line in body[start:end] if line.strip())
-            score = len(group) * 10 + sum(norm_ar(passage).count(w) for w in words)
+            # المقطع اللي فيه سطور متتالية أكتر هو اللي بيجاوب، ولو اتساوى
+            # اتنين بعدد السطور اللي فيهم، عدد مرات الكلمة هو اللي بيفصل.
+            # قبل كده كان فيه ١٠ مضروبة في عدد السطور: رقم مزوّق بيقول إن سطر
+            # زيادة يساوي ١٠ مرات كلمة، من غير أي حاجة تتقاس تقول كده.
+            occurrences = sum(norm_ar(passage).count(w) for w in words)
             hits.append({"entry": entry, "line": start + 1, "passage": passage[:700],
                          "passage_cut": len(passage) > 700, "passage_len": len(passage),
-                         "score": score})
-    hits.sort(key=lambda h: -h["score"])
+                         "group_lines": len(group), "occurrences": occurrences,
+                         "before_score": len(group) * 10 + occurrences})
+    hits.sort(key=lambda h: (-h["group_lines"], -h["occurrences"]))
     say("لقيت %d مقطع في %s. النص اللي اتقرا: %s."
         % (len(hits), docs_word(len(docs)), chars_word(scanned_chars)))
     if missing:
@@ -1458,6 +1479,7 @@ def cmd_ask(args):
         say(READONLY_NOTE)
         return 0
     for hit in hits[: args.limit]:
+        record_passage_pick(hit)
         entry = hit["entry"]
         say("")
         if entry["kind"] == "page":
