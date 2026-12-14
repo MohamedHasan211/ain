@@ -313,12 +313,31 @@ ipcMain.handle('engine:status', function () { return runAin(['status'], 20000); 
 ipcMain.handle('update:check', async function () {
   return updater.check({ current: app.getVersion(), token: process.env.AIN_UPDATE_TOKEN || '' });
 });
+/* التثبيت: بنقول للمساعد يبدأ، وبعدين بنقفل. المساعد بيستنى العملية تقفل،
+   بيبدّل، وبيعيد الفتح. لو أي حاجة فشلت، بيرجّع النسخة القديمة. */
+ipcMain.handle('update:apply', async function () {
+  const cur = app.getVersion();
+  const c = await updater.check({ current: cur });
+  if (!c.ok) return c;
+  if (!c.update) return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').' };
+  if (!app.isPackaged) return { ok: false, code: 'NOT_INSTALLED', error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.' };
+  const resourcesDir = process.resourcesPath;
+  const stagedApp = path.join(path.dirname(resourcesDir), '.ain-update', 'stage', c.update.version, 'app');
+  const r = updater.apply({ resourcesDir: resourcesDir, exePath: process.execPath, stagedAppDir: stagedApp,
+    fromVersion: cur, toVersion: c.update.version });
+  if (!r.ok) return r;
+  setTimeout(function () { try { app.quit(); } catch (e) {} }, 500);
+  return { ok: true, version: c.update.version };
+});
+
 ipcMain.handle('update:status', function () {
   const dir = app.isPackaged ? process.resourcesPath : path.join(ROOT, 'resources');
   return { detail: updater.readStatusDetail(dir) };
 });
 
 app.whenReady().then(function () {
+  /* النسخة اللي بتفتح بتأكد بنفسها إنها بقت النسخة الجديدة. */
+  try { if (app.isPackaged) updater.confirmVersion(process.resourcesPath, app.getVersion()); } catch (e) { log('confirm failed: ' + e.message); }
   log('ready version=' + app.getVersion() + ' userDir=' + USER_DIR);
   createWindow();
   app.on('activate', function () { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
