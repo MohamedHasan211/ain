@@ -861,6 +861,46 @@ def write_bench_cache(path, cache):
     write_json(path, cache)
 
 
+WARM_ROUNDS = 3
+
+
+def speedup_interval(py_runs, rs_runs):
+    """مدى معامل السرعة من قياسات متكررة، وهل المدى بيشمل ١ (يعني مفيش فرق).
+
+    النسبة الواحدة مش بتقول حاجة عن نفسها: لو الرقمين بيتذبذبوا، ممكن تكون
+    النسبة ١.٤ النهاردة و١.١ بكرة على نفس الجهاز. المدى بيقول الحقيقة: أرجع
+    نسبة ممكنة ونسبة ممكنة، ولو ١ جوّاهم يبقى الفرق مش باين من القياس ده.
+    """
+    py_runs = [float(x) for x in py_runs if x and x > 0]
+    rs_runs = [float(x) for x in rs_runs if x and x > 0]
+    if not py_runs or not rs_runs:
+        return None
+    lo = min(py_runs) / max(rs_runs)
+    hi = max(py_runs) / min(rs_runs)
+    return {"low": round(lo, 3), "high": round(hi, 3),
+            "overlaps_one": lo <= 1.0 <= hi,
+            "py": [round(x, 4) for x in py_runs], "rs": [round(x, 4) for x in rs_runs]}
+
+
+def record_bench(interval, cold_ratio):
+    """المرصد: معامل السرعة ومداه، وهل الفرق باين، والعتبة اللي كانت بتقرر قبل."""
+    try:
+        import ain_obs
+        row = ain_obs.record(
+            "bench.compare", "walk",
+            {"name": "bench.warm_speedup", "value": interval["high"] if interval else None,
+             "unit": "python seconds / rust seconds",
+             "inputs": {"interval": [interval["low"], interval["high"]] if interval else None,
+                        "overlaps_one": interval["overlaps_one"] if interval else None,
+                        "cold_ratio": cold_ratio,
+                        "warm_runs": {"python": interval["py"], "rust": interval["rs"]} if interval else None,
+                        "before_rule": "cold ratio below 1.3 was called not clear"}},
+            "" if interval else "no interval: not enough measurements")
+        return row
+    except Exception:
+        return None
+
+
 def cmd_bench(args):
     cfg = load_config()
     roots = list(args.roots) if args.roots else list(cfg.get("roots", []))
@@ -887,8 +927,11 @@ def cmd_bench(args):
     rows = {}
     for label in ("بايثون", "رست"):
         cold = warm = None
+        warm_runs = []
         result = None
-        for round_no in (1, 2):
+        # الجولة الأولى هي الباردة الوحيدة الممكنة، والبقية سخنة: التكرار
+        # بيقيس السخنة، والباردة بتفضل قياس واحد ومكتوب إنها كده.
+        for round_no in range(1, 2 + WARM_ROUNDS):
             if label == "بايثون":
                 cache = {} if round_no == 1 else cache_from(result)
                 started = time.perf_counter()
@@ -911,9 +954,10 @@ def cmd_bench(args):
             if round_no == 1:
                 cold = took
             else:
+                warm_runs.append(took)
                 warm = took
             result = res
-        rows[label] = (cold, warm, result)
+        rows[label] = (cold, warm, result, list(warm_runs))
 
     py = rows["بايثون"][2]
     rs = rows["رست"][2]
@@ -927,7 +971,7 @@ def cmd_bench(args):
 
     say("  %-8s %-14s %-14s %s" % ("المسار", "من غير كاش", "بالكاش", "ملفات"))
     for label in ("بايثون", "رست"):
-        cold, warm, res = rows[label]
+        cold, warm, res = rows[label][0], rows[label][1], rows[label][2]
         say("  %-8s %-14s %-14s %s"
             % (label, elapsed_word(cold), elapsed_word(warm), files_word(len(res["files"]))))
     say("")
@@ -940,13 +984,25 @@ def cmd_bench(args):
     else:
         say("  تنبيه: %s فيهم اختلاف في الحجم أو التاريخ أو البصمة." % files_word(diff))
     say("")
-    py_cold, py_warm, _ = rows["بايثون"]
-    rs_cold, rs_warm, _ = rows["رست"]
+    py_cold, py_warm, _, py_runs = rows["بايثون"]
+    rs_cold, rs_warm, _, rs_runs = rows["رست"]
     r_cold = py_cold / rs_cold if rs_cold > 0 else 0
     r_warm = py_warm / rs_warm if rs_warm > 0 else 0
     say("  الفرق: رست أسرع %.1f مرة من غير كاش، و%.1f مرة بالكاش." % (r_cold, r_warm))
-    if r_cold < 1.3:
-        say("  وده مش فرق واضح. لو الأرقام دي هي اللي على جهازك، الأفضل نسيب مسار البايثون هو الأساس.")
+    interval = speedup_interval(py_runs, rs_runs)
+    if interval:
+        say("  بالكاش، من %d قياسات: النسبة بين %.2f و%.2f."
+            % (len(py_runs), interval["low"], interval["high"]))
+        if interval["overlaps_one"]:
+            say("  والمدى ده فيه ١: يعني الفرق مش باين من القياس ده. مش معناها إنهم"
+                " زي بعض — معناها إن الأرقام دي مش كفاية تقول أيهم أسرع.")
+        else:
+            say("  والمدى كله فوق ١ أو تحته: الفرق باين من القياس ده، مش تقدير.")
+    else:
+        say("  مفيش قياسات كفاية للسخنة، فمفيش مدى يتقال.")
+    say("  من غير كاش فيه قياس واحد لكل مسار، والقياس الواحد ملهوش مدى:"
+        " الرقم بيتقال زي ما هو ومش بيتحكم عليه.")
+    record_bench(interval, round(r_cold, 3))
     say("  ملاحظة: الأرقام دي للقراءة بس. الوقت الكلي لـ`ain index` فيه كمان كتابة"
         " الفهرس بالبايثون (index.json و hashes.json)، ودي نفسها في المسارين، فبتاكل جزء من الفرق.")
     say("  الأرقام دي من الجهاز اللي شغّلت عليه الأمر، مش من جهاز تاني.")
