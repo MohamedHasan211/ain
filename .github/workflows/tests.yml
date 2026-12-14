@@ -13,13 +13,52 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          # ويندوز بياخد النسخة المثبتة بالظبط: دي النسخة اللي بتتنشر.
+          - os: windows-latest
+            python: "3.12.8"
+          # صور لينكس مابقتش فيها 3.12.8 (Ubuntu 26.04)، فشغل لينكس بيدور على
+          # أقرب 3.12 متاح. الرقمين الاتنين ملك versions.json، والاختبار بيفشل
+          # لو واحد منهم اختلف عنه.
+          - os: ubuntu-latest
+            python: "3.12"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12.8"
+          python-version: ${{ matrix.python }}
+      - name: which python actually ran
+        shell: bash
+        run: |
+          # الشغل الأخضر لازم يقول أي نسخة اشتغلت فعلاً. النسخة المثبتة هي
+          # نسخة النسخة المنشورة (ويندوز)، ولينكس بيدور على أقرب 3.12 متاح،
+          # والخطوة دي هي اللي بتخلي الفرق باين بدل ما يعدّي في السكات.
+          set +e
+          got=$(python -c "import sys; print('%d.%d.%d' % sys.version_info[:3])")
+          pin=$(python -c "import json; print(json.load(open('versions.json'))['python']['version'])")
+          fallback=$(python -c "import json; print((json.load(open('versions.json'))['python'].get('ci_fallback') or {}).get('version',''))")
+          echo "python $got (pinned $pin, linux fallback $fallback)"
+          note=""
+          if [ "$got" = "$pin" ]; then
+            note="the pinned interpreter ($pin)"
+          elif [ "$RUNNER_OS" != "Windows" ] && [ -n "$fallback" ] && case "$got" in "$fallback".*) true;; *) false;; esac; then
+            note="the nearest $fallback on this image ($got), not the pinned $pin - the shipped interpreter is the Windows one"
+          fi
+          {
+            echo "### which python actually ran"
+            echo
+            echo "runner: $RUNNER_OS"
+            echo
+            echo "python: $got (pinned $pin)"
+            echo
+            echo "${note:-neither the pinned interpreter nor the fallback}"
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          if [ -z "$note" ]; then
+            echo "this job ran $got, which is neither the pinned $pin nor the $fallback fallback"
+            exit 1
+          fi
+          echo "$note"
       - name: ain version
         run: python ain.py --version
       - name: app shell tests (node)
