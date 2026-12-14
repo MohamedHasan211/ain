@@ -1,0 +1,15 @@
+{
+  "note": "كل إصدار في مكان واحد. أي ملف تاني بيقرا من هنا، والاختبار بيفشل لو اختلفوا.",
+  "electron": {
+    "version": "45.7.0",
+    "zip": "https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-win32-x64.zip",
+    "sha256": "911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82",
+    "sha256_source": "https://github.com/electron/electron/releases/download/v45.7.0/SHASUMS256.txt"
+  },
+  "node": "22",
+  "python": {
+    "version": "3.12.8",
+    "manifest": "app/vendor/python/python.json"
+  },
+  "typescript": null
+}
