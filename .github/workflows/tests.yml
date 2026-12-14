@@ -36,8 +36,11 @@ jobs:
           # والخطوة دي هي اللي بتخلي الفرق باين بدل ما يعدّي في السكات.
           set +e
           got=$(python -c "import sys; print('%d.%d.%d' % sys.version_info[:3])")
-          pin=$(python -c "import json; print(json.load(open('versions.json'))['python']['version'])")
-          fallback=$(python -c "import json; print((json.load(open('versions.json'))['python'].get('ci_fallback') or {}).get('version',''))")
+          # الملف فيه عربي (الأسباب مكتوبة جنب الأرقام)، وopen() من غير
+          # encoding بيقرا بـcp1252 على ويندوز ويرمي UnicodeDecodeError.
+          # اللي بيقرا الملف لازم يقول الترميز، على أي رانر.
+          pin=$(python -c "import json; print(json.load(open('versions.json', encoding='utf-8'))['python']['version'])")
+          fallback=$(python -c "import json; print((json.load(open('versions.json', encoding='utf-8'))['python'].get('ci_fallback') or {}).get('version',''))")
           echo "python $got (pinned $pin, linux fallback $fallback)"
           note=""
           if [ "$got" = "$pin" ]; then
