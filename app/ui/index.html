@@ -21,6 +21,7 @@
 
     <nav class="steps" id="nav">
       <button class="tbtn is-on" data-screen="ask" type="button" id="nav-ask">اسأل</button>
+      <button class="tbtn" data-screen="observe" type="button" id="nav-observe">المرصد</button>
       <button class="tbtn" data-screen="settings" type="button" id="nav-settings">الإعدادات</button>
     </nav>
 
@@ -66,6 +67,16 @@
           </div>
           <div class="rail-list" id="rail-list"></div>
         </aside>
+      </div>
+    </section>
+
+    <section class="screen" id="screen-observe" hidden>
+      <div class="settings">
+        <div class="card">
+          <div class="card-h" id="obs-h">المرصد</div>
+          <div class="note" id="obs-hint"></div>
+          <div class="obs" id="obs-list"></div>
+        </div>
       </div>
     </section>
 
