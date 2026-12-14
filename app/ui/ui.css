@@ -117,3 +117,25 @@ body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:14.
 .modal-actions{display:flex;justify-content:flex-end;margin-top:14px}
 [hidden]{display:none !important}
 html[dir="ltr"] .working-steps{padding:0}
+
+
+/* المرصد بياخد عرض الشاشة كله: السطور فيها JSON طويل، والعمود الضيق بيقصّه */
+#screen-observe .settings { display: block; }
+#screen-observe .card { max-width: none; }
+
+/* المرصد: سطر لكل حاجة اتسجلت، بوقتها ونوعها ورقمها */
+.obs { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.obs-row { display: grid; grid-template-columns: 150px 130px 1fr; gap: 10px; align-items: baseline;
+  padding: 8px 10px; border-radius: 10px; background: rgba(20, 40, 30, 0.04); font-size: 13px; }
+.obs-time { opacity: 0.72; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.obs-kind { font-weight: 600; }
+.obs-what { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; direction: ltr; text-align: left;
+  word-break: break-word; font-size: 12px; }
+
+.obs-mname { font-weight: 600; }
+.obs-val { font-weight: 700; color: #0b3d2c; font-variant-numeric: tabular-nums; }
+.obs-unit { opacity: 0.8; }
+.obs-inp { opacity: 0.6; }
+
+.conf-val { font-weight: 700; color: #0b3d2c; font-variant-numeric: tabular-nums; }
+.conf-unit { opacity: 0.75; }
