@@ -3481,11 +3481,31 @@ def test_every_version_is_pinned_in_one_place_and_the_files_agree():
         py = _json.load(fh)
     check(py["version"] == v["python"]["version"],
           "python disagrees: versions.json %s, python.json %s" % (v["python"]["version"], py["version"]))
-    for name in ("tests.yml", "install.yml"):
-        with open(os.path.join(ROOT, ".github", "workflows", name), encoding="utf-8") as fh:
-            other = fh.read()
-        check('python-version: "%s"' % v["python"]["version"] in other,
-              "%s does not pin the exact python patch (%s)" % (name, v["python"]["version"]))
+    # اللي بيسطّب النسخة المنشورة بياخد النسخة المثبتة بالظبط.
+    with open(os.path.join(ROOT, ".github", "workflows", "install.yml"), encoding="utf-8") as fh:
+        inst = fh.read()
+    check('python-version: "%s"' % v["python"]["version"] in inst,
+          "install.yml does not pin the exact python patch (%s)" % v["python"]["version"])
+    # والاختبارات: ويندوز بالنسخة المثبتة، ولينكس بالبديل اللي versions.json
+    # بيملكه هو كمان، والاتنين مكتوبين من مكان واحد.
+    with open(os.path.join(ROOT, ".github", "workflows", "tests.yml"), encoding="utf-8") as fh:
+        tst = fh.read()
+    fallback = (v["python"].get("ci_fallback") or {})
+    check(bool(fallback.get("version")), "versions.json has no linux fallback for python")
+    check(bool(fallback.get("why")),
+          "the linux fallback has no reason written next to it")
+    check('python: "%s"' % v["python"]["version"] in tst,
+          "tests.yml does not carry the exact python patch (%s)" % v["python"]["version"])
+    check('python: "%s"' % fallback["version"] in tst,
+          "tests.yml does not carry the linux fallback (%s)" % fallback["version"])
+    check("python-version: ${{ matrix.python }}" in tst,
+          "tests.yml does not use the per-runner python it declares")
+    check('python-version: "%s"' % v["python"]["version"] not in tst,
+          "tests.yml still hardcodes one python version for both runners")
+    check("which python actually ran" in tst,
+          "the workflow does not say which python it actually ran")
+    check("neither the pinned" in tst,
+          "the workflow does not fail when the interpreter is neither the pin nor the fallback")
 
 
 @test
