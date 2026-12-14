@@ -266,12 +266,14 @@ test('قايمة الملفات: شجرة سليمة بتعدي، وأي باي�
   assert.strictEqual(updater.verifyTree(appDir, '0.1.0').code, 'NO_MANIFEST');
 });
 
-test('مساعد التحديث بيرجّع app_prev وبيسمّي ملف الحالة بتاع عين', function () {
-  const ps = updater.helperScript();
-  assert.ok(ps.indexOf('ain-update-status.json') >= 0, 'اسم ملف الحالة مش بتاع عين');
-  assert.ok(ps.indexOf('app_prev') >= 0, 'مفيش رجوع للنسخة القديمة');
-  assert.ok(ps.indexOf("Get-Process -Name 'Ain'") >= 0, 'بيستنى عملية اسمها غلط');
-  assert.ok(ps.indexOf('Rakza') < 0, 'الاسم القديم فضل جوه المساعد');
+test('مساعد التبديل بيحتفظ بالنسخة القديمة وبيسمّي ملف الحالة بتاع عين', function () {
+  const src = fs.readFileSync(updater.swapperScriptPath(), 'utf8');
+  assert.ok(src.indexOf('app_prev-') >= 0, 'مفيش رجوع للنسخة القديمة');
+  assert.ok(src.indexOf('ROLLBACK_FAILED') >= 0, 'مفيش حالة للرجوع اللي فشل');
+  assert.ok(src.indexOf('Rakza') < 0, 'الاسم القديم فضل جوه المساعد');
+  assert.ok(updater.STATUS_NAME.indexOf('ain-') === 0);
+  const notInstalled = updater.apply({ resourcesDir: '/tmp', stagedAppDir: '/tmp' });
+  assert.strictEqual(notInstalled.code, 'NOT_INSTALLED');
 });
 
 /* ---------- الكلام على الشاشة ---------- */
@@ -358,6 +360,173 @@ test('المحرّك بيتلاقى مضمّن في النسخة، وبعده ف
   const bundled = engineMod.resolveEngine(appDir);
   assert.strictEqual(bundled.where, 'bundled');
   assert.strictEqual(path.resolve(bundled.dir), path.resolve(path.join(appDir, 'engine')));
+});
+
+/* ---------- التحديث: خلاصة، استكمال، بصمة، تحضير ---------- */
+const http = require('http');
+
+function crc32(buf) {
+  let c, crc = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) {
+    c = (crc ^ buf[i]) & 0xFF;
+    for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1;
+    crc = (crc >>> 8) ^ c;
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+/* zip من غير ضغط: الملفات اللي في الاختبار صغيرة، والاختبار لازم يشتغل على
+   ويندوز ولينكس من غير أدوات برّه node. */
+function makeZip(files) {
+  const locals = [], centrals = [];
+  let offset = 0;
+  Object.keys(files).forEach(function (name) {
+    const data = Buffer.from(files[name], 'utf8');
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4);
+    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(data.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    locals.push(lh, nameBuf, data);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6);
+    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(data.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28); ch.writeUInt32LE(offset, 42);
+    centrals.push(ch, nameBuf);
+    offset += lh.length + nameBuf.length + data.length;
+  });
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(Object.keys(files).length, 8);
+  eocd.writeUInt16LE(Object.keys(files).length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([Buffer.concat(locals), cd, eocd]);
+}
+
+function appZip(version, tamper) {
+  const pkg = JSON.stringify({ name: 'ain', version: version });
+  const txt = 'hello ' + version + '\n';
+  const files = { 'app/package.json': pkg, 'app/x.txt': txt };
+  const man = { version: version, files: {
+    'package.json': { size: Buffer.byteLength(pkg), sha256: crypto.createHash('sha256').update(pkg).digest('hex') },
+    'x.txt': { size: Buffer.byteLength(txt), sha256: crypto.createHash('sha256').update(txt).digest('hex') }
+  } };
+  files['app/ui-manifest.json'] = JSON.stringify(man);
+  if (tamper) files['app/x.txt'] = 'tampered\n';
+  return makeZip(files);
+}
+
+test('التحديث: الخلاصة لازم تكون كاملة، والفحص بيقول حالته', function () {
+  assert.strictEqual(updater.readManifestText('{"version":"1.0.0"}').code, 'BAD_MANIFEST');
+  assert.strictEqual(updater.readManifestText(JSON.stringify({ version: '1.0.0', url: 'https://x/y.zip', sha256: 'a'.repeat(64) })).code, 'BAD_MANIFEST');
+  assert.strictEqual(updater.readManifestText(JSON.stringify({ version: '1.0.0', url: 'https://x/y.zip', sha256: 'zz', size: 10 })).code, 'BAD_MANIFEST');
+  const man = { version: '0.2.0', url: 'https://x/y.zip', sha256: 'a'.repeat(64), size: 10 };
+  return updater.check({ current: '0.1.0', manifest: man }).then(function (r) {
+    assert.strictEqual(r.state, 'newer');
+    assert.strictEqual(r.update.version, '0.2.0');
+    return updater.check({ current: '0.2.0', manifest: man });
+  }).then(function (r) {
+    assert.strictEqual(r.state, 'current');
+    assert.strictEqual(r.update, null);
+  });
+});
+
+test('التحديث: القطع بيسيب اللي نزل، والمرة التانية بتكمّل مش بتبدأ من الأول', function () {
+  const zip = appZip('0.1.1', false);
+  const sha = crypto.createHash('sha256').update(zip).digest('hex');
+  let mode = 'cut';
+  const srv = http.createServer(function (req, res) {
+    const range = req.headers.range;
+    let start = 0;
+    if (range) { const m = /bytes=(\d+)-/.exec(range); if (m) start = Number(m[1]); }
+    if (start > 0) {
+      res.writeHead(206, { 'content-length': zip.length - start });
+      return res.end(zip.slice(start));
+    }
+    res.writeHead(200, { 'content-length': zip.length });
+    if (mode === 'cut') { res.write(zip.slice(0, Math.floor(zip.length / 2))); setTimeout(function () { res.destroy(); }, 20); return; }
+    res.end(zip);
+  });
+  const dir = tmp();
+  return new Promise(function (resolve) { srv.listen(0, '127.0.0.1', resolve); }).then(function () {
+    const info = { version: '0.1.1', url: 'http://127.0.0.1:' + srv.address().port + '/z.zip', sha256: sha, size: zip.length };
+    return updater.download(info, { dir: dir }).then(function (bad) {
+      assert.strictEqual(bad.ok, false, 'التنزيل المقطوع ما لازمش ينجح');
+      const part = path.join(dir, 'Ain-App-0.1.1.zip.part');
+      assert.ok(fs.statSync(part).size > 0, 'الناقص اتمسح');
+      mode = 'full';
+      return updater.download(info, { dir: dir });
+    }).then(function (good) {
+      assert.strictEqual(good.ok, true);
+      assert.strictEqual(good.resumed, true, 'المرة التانية بدأت من الأول بدل ما تكمّل');
+      assert.strictEqual(good.bytes, zip.length);
+      assert.strictEqual(updater.sha256File(good.file), sha);
+      srv.close();
+      return good;
+    });
+  }).then(function (good) {
+    /* التحضير: بيتفك جوه مكان التثبيت، والتطبيق الشغال ما بيتلمسش */
+    const install = tmp();
+    fs.mkdirSync(path.join(install, 'resources', 'app'), { recursive: true });
+    fs.writeFileSync(path.join(install, 'resources', 'app', 'package.json'), JSON.stringify({ version: '0.1.0' }));
+    return updater.stage({ version: '0.1.1' }, { installDir: install, zipFile: good.file }).then(function (st) {
+      assert.strictEqual(st.ok, true, 'التحضير فشل: ' + (st.error || ''));
+      assert.strictEqual(st.version, '0.1.1');
+      assert.strictEqual(st.files, 2);
+      assert.strictEqual(st.hashed, 2);
+      const live = JSON.parse(fs.readFileSync(path.join(install, 'resources', 'app', 'package.json'), 'utf8'));
+      assert.strictEqual(live.version, '0.1.0', 'التطبيق الشغال اتغيّر والتحضير المفروض ما يلمسوش');
+    });
+  }).catch(function (e) { try { srv.close(); } catch (x) {} throw e; });
+});
+
+test('بعد التبديل: النسخة الشغالة هي اللي بتأكد، والرقم اللي ما اتغيّرش فشل', function () {
+  const dir = tmp();
+  const res = path.join(dir, 'resources');
+  fs.mkdirSync(res, { recursive: true });
+  updater.writeStatusDetail(res, { result: 'ok', from: '0.1.0', to: '0.1.1' });
+  assert.strictEqual(updater.readStatusDetail(res).result, 'ok');
+  const bad = updater.confirmVersion(res, '0.1.0');
+  assert.strictEqual(bad.result, 'fail', 'نسخة ما اتغيّرتش اتسجلت نجاح');
+  assert.strictEqual(bad.code, 'VERSION_UNCHANGED');
+  updater.writeStatusDetail(res, { result: 'ok', from: '0.1.0', to: '0.1.1' });
+  assert.strictEqual(updater.confirmVersion(res, '0.1.1').result, 'ok');
+  updater.writeStatusDetail(res, { result: 'rollback', code: 'VERIFY_FAILED', detail: 'x.txt', from: '0.1.0', to: '0.1.1' });
+  const rb = updater.confirmVersion(res, '0.1.0');
+  assert.strictEqual(rb.result, 'rollback');
+  assert.strictEqual(rb.detail, 'x.txt');
+});
+
+test('التحديث: بصمة غلط بتمسح الملف، وشجرة متلاعب فيها ما بتتحضرش', function () {
+  const zip = appZip('0.1.1', false);
+  const sha = crypto.createHash('sha256').update(zip).digest('hex');
+  const srv = http.createServer(function (req, res) {
+    res.writeHead(200, { 'content-length': zip.length });
+    res.end(zip);
+  });
+  const dir = tmp();
+  return new Promise(function (resolve) { srv.listen(0, '127.0.0.1', resolve); }).then(function () {
+    const url = 'http://127.0.0.1:' + srv.address().port + '/z.zip';
+    return updater.download({ version: '0.1.1', url: url, sha256: 'b'.repeat(64), size: zip.length }, { dir: dir }).then(function (r) {
+      assert.strictEqual(r.ok, false);
+      assert.strictEqual(r.code, 'HASH');
+      assert.deepStrictEqual(fs.readdirSync(dir), [], 'الملف اللي بصمته غلط لسه على الديسك');
+      return updater.download({ version: '0.1.1', url: url, sha256: sha, size: zip.length }, { dir: dir });
+    }).then(function (r) {
+      assert.strictEqual(r.ok, true);
+      const bad = path.join(dir, 'bad.zip');
+      fs.writeFileSync(bad, appZip('0.1.1', true));
+      const install = tmp();
+      return updater.stage({ version: '0.1.1' }, { installDir: install, zipFile: bad }).then(function (st) {
+        assert.strictEqual(st.ok, false, 'الشجرة المتلاعب فيها اتحضرت');
+        assert.strictEqual(st.file, 'x.txt');
+        srv.close();
+      });
+    });
+  }).catch(function (e) { try { srv.close(); } catch (x) {} throw e; });
 });
 
 test('رسالة عطل الموديل بتتقال بلغة الشاشة، مش عربي في نص شاشة إنجليزي', function () {
