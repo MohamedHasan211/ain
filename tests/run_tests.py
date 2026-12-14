@@ -3191,6 +3191,53 @@ def test_a_missing_input_is_said_out_loud_instead_of_swapped_in_silence():
 
 
 @test
+def test_a_linked_folder_is_not_walked_into():
+    """وصلة فولدر (junction على ويندوز) ما بنمشيش وراها.
+
+    على ويندوز فولدر المستخدم فيه وصلات، وبعضها بيلف على نفسه، وos.walk بيمشي
+    ورا الـjunction لأنها مش symlink، فالمشي بيتقفل بمهلة بدل نتيجة — وده اللي
+    وقّع skills build على ويندوز. على لينكس الـsymlink مش بيتتبع أصلاً، فالفروع
+    الاتنين مكتوبين هنا صريح.
+    """
+    sys.path.insert(0, ROOT)
+    import ain_skill
+    base = tempfile.mkdtemp(prefix="ain_link_")
+    real = os.path.join(base, "real")
+    os.makedirs(real, exist_ok=True)
+    link = os.path.join(base, "link")
+    made = False
+    try:
+        if os.name == "nt":
+            import subprocess as _sp
+            made = _sp.run(["cmd", "/c", "mklink", "/J", link, real],
+                           capture_output=True, text=True).returncode == 0
+        else:
+            os.symlink(real, link)
+            made = True
+        check(made, "the link could not be created, so nothing was proven")
+        check(ain_skill._is_linked(link) is True, "a linked folder was treated as a normal folder")
+        check(ain_skill._is_linked(real) is False, "a normal folder was treated as a link")
+        check(ain_skill._is_linked(os.path.join(base, "nope")) is True,
+              "a path that cannot be read should be skipped, not walked")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@test
+def test_the_generated_skill_code_never_walks_into_a_link():
+    """الكود المتولّد فيه نفس الحارس، وإلا الوصلة بترجع مع أول تعديل في القالب."""
+    sys.path.insert(0, ROOT)
+    import ain_skill
+    for recipe in ain_skill.RECIPES:
+        code = recipe.get("code") or ""
+        if "os.walk" not in code:
+            continue
+        check("def _linked(" in code, "recipe %s walks without the link guard" % recipe["name"])
+        check("_linked(os.path.join(here, d))" in code,
+              "recipe %s never prunes linked folders" % recipe["name"])
+
+
+@test
 def test_a_relative_model_path_that_escapes_the_data_folder_is_refused():
     """مسار نسبي فيه «..» يطلع بره فولدر البيانات: مش بيتحمّل على إنه الموديل."""
     sys.path.insert(0, ROOT)
