@@ -116,6 +116,8 @@ function go(screen) {
   S.screen = screen;
   $('screen-ask').hidden = screen !== 'ask';
   $('screen-settings').hidden = screen !== 'settings';
+  $('screen-observe').hidden = screen !== 'observe';
+  if (screen === 'observe') renderObserve();
   document.querySelectorAll('.steps .tbtn').forEach(function (b) {
     b.classList.toggle('is-on', b.getAttribute('data-screen') === screen);
   });
@@ -209,6 +211,19 @@ function renderBasis(ex) {
         ? tr('work.exact', { v: num(row.data.value) })
         : tr('work.approx', { v: num(row.data.value), f: num(row.data.fraction || '') });
       el.appendChild(foot);
+    } else if (row.kind === 'confidence' && row.data && typeof row.data.value === 'number') {
+      /* الرقم بأرقام لاتينية زي أي رقم بيتقارن، والوحدة جنبه. */
+      const d = document.createElement('div');
+      d.className = 'basis-detail';
+      const v = document.createElement('span');
+      v.className = 'conf-val';
+      v.setAttribute('dir', 'ltr');
+      v.textContent = String(row.data.value);
+      const u = document.createElement('span');
+      u.className = 'conf-unit';
+      u.textContent = '  ' + (row.data.unit || '');
+      d.appendChild(v); d.appendChild(u);
+      el.appendChild(d);
     } else {
       const d = document.createElement('div');
       d.className = 'basis-detail';
@@ -458,13 +473,30 @@ async function applyUpdate() {
   if (!r || !r.ok) setUpdNote(tr('upd.applyFail', { v: (r && (r.error || r.code)) || '?' }), true);
 }
 
+/* آخر فحص اتسجل عند الفتح: بيتعرض زي ما هو، من غير ما يدّعي إنه فحص جديد. */
+async function renderLastCheck() {
+  let l = null;
+  try { l = await ain.update.last(); } catch (e) { l = null; }
+  if (!l || !l.at) return;
+  const when = new Date(l.at).toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG');
+  setBdi($('v-upd'), when);
+  if (l.state === 'newer' && l.latest) {
+    setUpdNote(tr('upd.newer', { v: l.latest, cur: (S.info && S.info.version) || '?' }));
+    const g = $('btn-get');
+    if (g) g.hidden = false;
+    return;
+  }
+  if (l.state === 'current') { setUpdNote(tr('upd.current', { v: (S.info && S.info.version) || '?' })); return; }
+  if (l.state === 'error') { setUpdNote(tr('upd.fail', { v: l.error || l.code || '?' }), true); }
+}
+
 /* اللي حصل في التحديث الماضي، زي ما النسخة الشغالة شافته بنفسها. */
 async function renderUpdateStatus() {
   let r = null;
   try { r = await ain.update.status(); } catch (e) { r = null; }
   /* البرنامج بيرجّع { detail: ... } من ipc، فبنفكها هنا بدل ما الشاشة تفضل فاضية. */
   if (r && r.detail) r = r.detail;
-  if (!r || !r.result) return;
+  if (!r || !r.result) { await renderLastCheck(); return; }
   if (r.result === 'rollback') {
     setUpdNote(tr('upd.rolledBack', { v: r.from || '?', why: r.detail || r.code || '' }), true);
     return;
@@ -475,6 +507,61 @@ async function renderUpdateStatus() {
     return;
   }
   if (r.result === 'ok') setUpdNote(tr('upd.confirmed', { v: r.to || (S.info && S.info.version) || '?' }));
+}
+
+/* المرصد: بيعرض اللي اتسجل، وما بيعملش حاجة. كل سطر: الوقت، النوع، الرقم
+   بمدخلاته، والتفصيل. */
+async function renderObserve() {
+  const list = $('obs-list');
+  if (!list) return;
+  const hint = $('obs-hint');
+  if (hint) hint.textContent = tr('obs.hint');
+  let rows = [];
+  try { rows = await ain.observe(60); } catch (e) { rows = []; }
+  list.textContent = '';
+  if (!rows || !rows.length) {
+    const e = document.createElement('div');
+    e.className = 'note';
+    e.textContent = tr('obs.empty');
+    list.appendChild(e);
+    return;
+  }
+  rows.forEach(function (r) {
+    const row = document.createElement('div');
+    row.className = 'obs-row';
+    const when = document.createElement('div');
+    when.className = 'obs-time';
+    when.textContent = new Date(r.at).toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG');
+    const kind = document.createElement('div');
+    kind.className = 'obs-kind';
+    const klabel = tr('obs.kind.' + r.kind);
+    kind.textContent = (klabel === 'obs.kind.' + r.kind) ? r.kind : klabel;
+    const what = document.createElement('div');
+    what.className = 'obs-what';
+    if (r.measure && r.measure.name) {
+      /* الرقم هنا بأرقام لاتينية زي اللي في JSON على نفس السطر، عشان يتقرأ
+         ويتقارن. num() بتحوّل لأرقام عربية، وده صح في الكلام ومش صح في سطر
+         بيتقارن باللي مكتوب في الملف. وكل جزء في span لوحده. */
+      const v = (r.measure.value === null || r.measure.value === undefined) ? '—' : String(r.measure.value);
+      const parts = [
+        ['obs-mname', r.measure.name],
+        ['obs-eq', ' = '],
+        ['obs-val', v],
+        ['obs-unit', r.measure.unit ? ' ' + r.measure.unit : ''],
+        ['obs-inp', r.measure.inputs ? '   ' + JSON.stringify(r.measure.inputs) : '']
+      ];
+      parts.forEach(function (pair) {
+        const sp = document.createElement('span');
+        sp.className = pair[0];
+        sp.textContent = pair[1];
+        what.appendChild(sp);
+      });
+    } else {
+      what.textContent = r.detail || '—';
+    }
+    row.appendChild(when); row.appendChild(kind); row.appendChild(what);
+    list.appendChild(row);
+  });
 }
 
 function bind() {
