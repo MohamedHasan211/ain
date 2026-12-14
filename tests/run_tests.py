@@ -3509,6 +3509,46 @@ def test_every_version_is_pinned_in_one_place_and_the_files_agree():
 
 
 @test
+def test_every_reader_of_the_version_file_states_its_encoding():
+    """versions.json فيه عربي، فأي قارئ ليه لازم يقول الترميز.
+
+    اللي حصل: خطوة في tests.yml قالت versions.json بـjson.load(open(...)) من
+    غير encoding، فقراها بـcp1252 على ويندوز ورمت UnicodeDecodeError قبل أي
+    اختبار. الرانر كان مظبوط والمشكلة في القارئ. الاختبار ده بيمنع أي قارئ
+    جديد يرجع نفس الغلطة.
+    """
+    import glob
+    raw = open(os.path.join(ROOT, "versions.json"), "rb").read()
+    check(any(b > 127 for b in raw),
+          "versions.json is pure ASCII, so this guard is not needed any more - "
+          "and its Arabic reasons are gone")
+    readers = []
+    for path in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
+        for line in open(path, encoding="utf-8"):
+            if "versions.json" not in line:
+                continue
+            if "open('versions.json'" in line or 'open("versions.json"' in line:
+                readers.append((os.path.basename(path), line.strip()))
+                check("encoding='utf-8'" in line or 'encoding="utf-8"' in line,
+                      "%s reads versions.json without stating its encoding: %s"
+                      % (os.path.basename(path), line.strip()))
+            if "Get-Content 'versions.json'" in line or 'Get-Content "versions.json"' in line:
+                readers.append((os.path.basename(path), line.strip()))
+                check("-Encoding UTF8" in line,
+                      "%s reads versions.json with PowerShell's default encoding: %s"
+                      % (os.path.basename(path), line.strip()))
+    check(len(readers) >= 3,
+          "the guard found %d readers of versions.json, fewer than expected" % len(readers))
+    # والقراءة نفسها بتشتغل مع العربي على أي ترميز افتراضي
+    import json as _json
+    with open(os.path.join(ROOT, "versions.json"), encoding="utf-8") as fh:
+        v = _json.load(fh)
+    why = ((v.get("python") or {}).get("ci_fallback") or {}).get("why") or ""
+    check(any("\u0600" <= ch <= "\u06ff" for ch in why),
+          "the reason next to the fallback is not Arabic any more: %r" % why[:40])
+
+
+@test
 def test_meaning_search_order_is_computed_and_repeatable():
     """البحث بالمعنى: الترتيب من الرقم، وثابت لنفس المدخلات، والضعيف بيتشال ويُقال.
 
