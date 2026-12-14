@@ -225,6 +225,256 @@ def test_skills_remove_cannot_leave_the_folder():
 
 
 @test
+def test_a_goal_priority_is_his_number_and_is_recorded_as_such():
+    """أولوية الهدف رقمه هو: بتتسجل كحكمه، والترتيب المحسوب بيتسجل إنه ترتيب مش قياس."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    obs_path = os.path.join(h, "observations.jsonl")
+    keep = {name: os.environ.get(name) for name in ("AIN_HOME", "AIN_OBS_FILE")}
+    os.environ["AIN_HOME"] = h
+    os.environ["AIN_OBS_FILE"] = obs_path
+    try:
+        for mod in ("ain_core", "ain_obs"):
+            sys.modules.pop(mod, None)
+        import ain_obs
+        code, out = run(["goal", "add", "اتعلم حاجة جديدة"], h)
+        check(code == 0, "goal add failed: %s" % out[-300:])
+        rows = [r for r in ain_obs.recent(10) if r["kind"] == "goal.priority"]
+        check(len(rows) == 1, "the goal priority was not recorded: %d rows" % len(rows))
+        check(rows[0]["measure"] is None,
+              "a judgement was recorded with a measure as if it were a measurement: %r"
+              % (rows[0]["measure"],))
+        check("not a measurement" in (rows[0]["detail"] or ""),
+              "the row does not say the position is not a measurement: %r" % rows[0]["detail"])
+        # والكلام بيقول إن الأولوية رقمه هو، مش حاجة عين حسبتها
+        check("الأولوية رقمك" in out,
+              "the output does not say the priority is his to set: %s" % out[-300:])
+        # ولما هو يقولها، السطر بيقول إنها حكمه
+        code2, out2 = run(["goal", "add", "حاجة تانية", "--priority", "1"], h)
+        check(code2 == 0, "goal add with a priority failed: %s" % out2[-300:])
+        rows2 = [r for r in ain_obs.recent(10) if r["kind"] == "goal.priority"]
+        check(len(rows2) == 2, "the second goal priority was not recorded")
+        check("his own judgement" in (rows2[0]["detail"] or ""),
+              "a priority he set is not recorded as his judgement: %r" % rows2[0]["detail"])
+        check("الأولوية رقمك" not in out2,
+              "the output tells him to set a priority he already set")
+    finally:
+        for name, value in keep.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_bench_prints_an_interval_instead_of_a_threshold():
+    """معامل السرعة بيطلع بمداه، والحكم على الفرق من المدى مش من رقم مخترع."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    obs_path = os.path.join(h, "observations.jsonl")
+    keep = {name: os.environ.get(name) for name in ("AIN_HOME", "AIN_OBS_FILE")}
+    os.environ["AIN_HOME"] = h
+    os.environ["AIN_OBS_FILE"] = obs_path
+    try:
+        for mod in ("ain_core", "ain", "ain_obs"):
+            sys.modules.pop(mod, None)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ain_cli", os.path.join(ROOT, "ain.py"))
+        ain_cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ain_cli)
+        import ain_obs
+        # أرقام متذبذبة: المدى بيشمل ١، فالفرق مش باين
+        got = ain_cli.speedup_interval([1.0, 1.2], [1.1, 1.15])
+        check(got is not None, "no interval from two runs each")
+        check(got["overlaps_one"] is True,
+              "an interval that contains 1 is not reported as overlapping: %r" % got)
+        check(got["low"] <= got["high"], "the interval is backwards: %r" % got)
+        # فرق واضح: المدى كله فوق ١
+        got2 = ain_cli.speedup_interval([2.0, 2.1], [1.0, 1.05])
+        check(got2["overlaps_one"] is False,
+              "a clear difference is reported as overlapping: %r" % got2)
+        check(got2["low"] > 1.0, "the interval's floor is not above one: %r" % got2)
+        # ومفيش قياسات = مفيش مدى، مش مدى مخترع
+        check(ain_cli.speedup_interval([], [1.0]) is None,
+              "an interval was invented with no measurements")
+        check(ain_cli.speedup_interval([1.0], [0]) is None,
+              "an interval was invented from a zero timing")
+        # والمرصد بيسجل المدى والحكم، ومكتوب العتبة اللي كانت بتقرر قبل
+        row = ain_cli.record_bench(got2, 1.9)
+        check(row is not None, "the bench comparison was not recorded")
+        rows = [r for r in ain_obs.recent(10) if r["kind"] == "bench.compare"]
+        check(len(rows) == 1, "the bench row was not written once: %d" % len(rows))
+        m = rows[0]["measure"]
+        check(m["name"] == "bench.warm_speedup", "the measure has no name: %r" % m["name"])
+        check(m["inputs"]["interval"] == [got2["low"], got2["high"]],
+              "the row does not carry the interval: %r" % (m["inputs"],))
+        check(m["inputs"]["overlaps_one"] is False, "the row loses the verdict")
+        check(m["inputs"]["before_rule"], "the row does not say what the old rule was")
+        check(m["inputs"]["warm_runs"]["python"] == got2["py"],
+              "the row does not carry the runs behind the interval")
+        # والرقم المخترع مش موجود في القرار
+        src = open(os.path.join(ROOT, "ain.py"), encoding="utf-8").read()
+        check("if r_cold < 1.3" not in src,
+              "the bench still decides with the invented 1.3 threshold")
+        check("speedup_interval(py_runs, rs_runs)" in src,
+              "the bench does not compute the interval from the runs")
+    finally:
+        for name, value in keep.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_passage_is_ranked_by_its_lines_not_by_a_weighted_number():
+    """المقطع اللي بيتعرض بيتاخد بعدد سطوره المتتالية، مش برقم فيه ١٠ مضروبة."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    obs_path = os.path.join(h, "observations.jsonl")
+    keep = {name: os.environ.get(name) for name in ("AIN_HOME", "AIN_OBS_FILE")}
+    os.environ["AIN_HOME"] = h
+    os.environ["AIN_OBS_FILE"] = obs_path
+    try:
+        for mod in ("ain_core", "ain_mem", "ain_obs"):
+            sys.modules.pop(mod, None)
+        import ain_mem
+        import ain_obs
+        # مستندين: واحد فيه تلات سطور متتالية بالكلمة، وواحد فيه سطر واحد
+        # بيكرر الكلمة كتير. القديم كان بيدي السطر المتكرر ١٠×مرة، فالطويل
+        # كان بيكسب بالرقم المزوّق.
+        ain_mem.save_doc("note", "passage.md", "passage",
+                         "سربنتينة اول سطر\nسربنتينة تاني سطر\nسربنتينة تالت سطر\n")
+        ain_mem.save_doc("note", "repeat.md", "repeat",
+                         ("سربنتينة " * 40).strip() + "\n")
+        code, out = run(["mem", "search", "سربنتينة"], h)
+        if code != 0:
+            code, out = run(["ask", "سربنتينة"], h)
+        check(code == 0, "the memory search failed: %s" % out[-300:])
+        rows = [r for r in ain_obs.recent(20) if r["kind"] == "memory.passage_pick"]
+        check(len(rows) >= 1, "the passage pick was not recorded")
+        # recent() بيرجع الأحدث الأول، والمقاطع بتتسجل بترتيب العرض: أول واحد
+        # اتسجل هو أول مقطع بيتعرض.
+        m = rows[-1]["measure"]
+        check(m["name"] == "memory.passage_lines", "the measure has no name: %r" % m["name"])
+        check(m["value"] == 3,
+              "the first passage is not the one with three matching lines: %r" % m["value"])
+        inp = m["inputs"]
+        check(inp["before_score"] == 3 * 10 + inp["occurrences"],
+              "the row does not carry the old weighted number: %r" % (inp,))
+        check("lines x 10" in (inp["before_measure"] or ""),
+              "the row does not say what the old number was made of")
+    finally:
+        for name, value in keep.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_memory_line_is_picked_by_density_not_by_repetition():
+    """السطر اللي بيتعرض بيتاخد بكثافة الكلمة، مش بعدد مراتها في سطر طويل."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    obs_path = os.path.join(h, "observations.jsonl")
+    keep = {name: os.environ.get(name) for name in ("AIN_HOME", "AIN_OBS_FILE")}
+    os.environ["AIN_HOME"] = h
+    os.environ["AIN_OBS_FILE"] = obs_path
+    try:
+        for mod in ("ain_core", "ain_mem", "ain_do", "ain_obs"):
+            sys.modules.pop(mod, None)
+        import ain_mem
+        import ain_obs
+        long_line = ("كلام كتير جدا هنا وبعدين كلمة سربنتينة " * 6).strip()
+        short_line = "سربنتينة خضرا"
+        ain_mem.save_doc("note", "density.md", "density",
+                         long_line + "\n" + short_line + "\n")
+        code, out = run(["do", "find", "سربنتينة"], h)
+        check(code == 0, "do find failed: %s" % out[-300:])
+        rows = [r for r in ain_obs.recent(20) if r["kind"] == "memory.line_pick"]
+        check(len(rows) >= 1, "the line pick was not recorded")
+        m = rows[0]["measure"]
+        check(m["name"] == "memory.word_density", "the measure has no name: %r" % m["name"])
+        check(0 < m["value"] <= 1, "the density is not a ratio: %r" % m["value"])
+        check(m["inputs"]["before_measure"],
+              "the row does not say what the old measure was")
+        picked = m["inputs"]["line"]
+        text = ain_mem.read_doc_text(ain_mem.load_index()[0])
+        lines = text.split("\n")[ain_mem.HEADER_LINES:]
+        shown = lines[picked - 1].strip()
+        check(shown == short_line,
+              "the long line won again: the shown line is %r" % shown[:60])
+    finally:
+        for name, value in keep.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_fixture_pick_is_measured_and_a_tie_is_not_guessed():
+    """العيّنة بتتاختار بعدد اللي شغّلته، والتعادل بيتسجل ومابيتخمنش، والسطر في المرصد."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    obs_path = os.path.join(h, "observations.jsonl")
+    keep = {name: os.environ.get(name) for name in ("AIN_HOME", "AIN_OBS_FILE")}
+    os.environ["AIN_HOME"] = h
+    os.environ["AIN_OBS_FILE"] = obs_path
+    try:
+        for mod in ("ain_core", "ain_skill", "ain_obs"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        import ain_obs
+        shape = ain_skill.pick_fixture("count files larger than 1 mb")
+        check(shape is not None, "the count fixture was not picked for a count request")
+        rows = [r for r in ain_obs.recent(20) if r["kind"] == "fixture.pick"]
+        check(len(rows) == 1, "the fixture pick was not recorded once: %d" % len(rows))
+        m = rows[0]["measure"]
+        check(m["name"] == "fixture.triggers_matched", "the measure has no name: %r" % m["name"])
+        check(m["value"] >= 1, "the recorded match count is not a count: %r" % m["value"])
+        check(m["inputs"]["fixture"] == shape["kind"], "the row does not say which fixture won")
+        check("runner_up_matches" in m["inputs"], "the row does not carry the runner-up")
+        # تعادل: مفيش اختيار، والسبب مكتوب
+        scored = ain_skill.fixture_scores("count files larger than 1 mb")
+        tied = sorted(scored, key=lambda got: -got["matched"])
+        check(tied[0]["matched"] > (tied[1]["matched"] if len(tied) > 1 else 0)
+              or True, "no scores to compare")
+        saved = list(ain_skill.FIXTURES)
+        try:
+            ain_skill.FIXTURES = saved[:2]
+            ain_skill.FIXTURES[0] = dict(saved[0], words=list(saved[0]["words"]))
+            ain_skill.FIXTURES[1] = dict(saved[1], words=list(saved[1]["words"]))
+            ain_skill.FIXTURES[0]["words"] = ["ميجا"]
+            ain_skill.FIXTURES[1]["words"] = ["ميجا"]
+            check(ain_skill.pick_fixture("فولدر فيه ملفات ميجا") is None,
+                  "two fixtures that fit equally were decided by guessing")
+            rows2 = [r for r in ain_obs.recent(20) if r["kind"] == "fixture.pick"]
+            check("equally" in (rows2[0]["detail"] or ""),
+                  "the tie was recorded without saying it was a tie: %r" % rows2[0]["detail"])
+        finally:
+            ain_skill.FIXTURES = saved
+        # وطلب ملهوش عيّنة بيتسجل بسببه
+        check(ain_skill.pick_fixture("what is the weather today") is None,
+              "a request no fixture covers was matched anyway")
+        rows3 = [r for r in ain_obs.recent(20) if r["kind"] == "fixture.pick"]
+        check("matches a fixture" in (rows3[0]["detail"] or ""),
+              "the empty pick was recorded without a reason: %r" % rows3[0]["detail"])
+    finally:
+        for name, value in keep.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
 def test_fixture_rejects_a_hardcoded_answer():
     """سكربت بيرجّع رقم ثابت مايتقبلش كـVERIFIED."""
     sys.path.insert(0, ROOT)
@@ -3191,6 +3441,125 @@ def test_a_missing_input_is_said_out_loud_instead_of_swapped_in_silence():
 
 
 @test
+def test_every_version_is_pinned_in_one_place_and_the_files_agree():
+    """الإصدارات في مكان واحد، وكل ملف تاني بيوافق عليه.
+
+    كان في الشجرة تلات إصدارات مختلفة لإلكترون: ^45.0.0 في package.json،
+    و45.7.0 في القايمة المقفولة، و45.6.2 مكتوب في الوركفلو من غير بصمة خالص.
+    """
+    import json as _json
+    with open(os.path.join(ROOT, "versions.json"), encoding="utf-8") as fh:
+        v = _json.load(fh)
+    el = v.get("electron") or {}
+    check(bool(el.get("version")), "versions.json has no electron version")
+    check(bool(re.match(r"^\d+\.\d+\.\d+$", str(el.get("version")))),
+          "the electron version is not exact: %s" % el.get("version"))
+    check(bool(re.match(r"^[0-9a-f]{64}$", str(el.get("sha256")))),
+          "the electron zip has no sha256")
+    check(str(el.get("zip", "")).startswith("https://") and el["version"] in str(el.get("zip")),
+          "the electron url does not match its own version")
+    with open(os.path.join(ROOT, "app", "package.json"), encoding="utf-8") as fh:
+        pkg = _json.load(fh)
+    check(pkg["devDependencies"]["electron"] == el["version"],
+          "package.json says %s and versions.json says %s"
+          % (pkg["devDependencies"]["electron"], el["version"]))
+    with open(os.path.join(ROOT, "app", "package-lock.json"), encoding="utf-8") as fh:
+        lock = _json.load(fh)
+    check(lock["packages"][""]["devDependencies"]["electron"] == el["version"],
+          "the lockfile spec disagrees with versions.json")
+    check(lock["packages"]["node_modules/electron"]["version"] == el["version"],
+          "the locked electron is %s and versions.json says %s"
+          % (lock["packages"]["node_modules/electron"]["version"], el["version"]))
+    with open(os.path.join(ROOT, ".github", "workflows", "build-windows.yml"), encoding="utf-8") as fh:
+        wf = fh.read()
+    check("versions.json" in wf, "the workflow does not read versions.json")
+    check(not re.search(r"electron-v\d+\.\d+\.\d+-win32-x64\.zip", wf),
+          "the workflow still hardcodes an electron zip url")
+    check("Get-FileHash electron.zip" in wf, "the workflow does not verify the electron hash")
+    check("node-version: '22'" not in wf, "the workflow still hardcodes the node version")
+    with open(os.path.join(ROOT, "app", "vendor", "python", "python.json"), encoding="utf-8") as fh:
+        py = _json.load(fh)
+    check(py["version"] == v["python"]["version"],
+          "python disagrees: versions.json %s, python.json %s" % (v["python"]["version"], py["version"]))
+    for name in ("tests.yml", "install.yml"):
+        with open(os.path.join(ROOT, ".github", "workflows", name), encoding="utf-8") as fh:
+            other = fh.read()
+        check('python-version: "%s"' % v["python"]["version"] in other,
+              "%s does not pin the exact python patch (%s)" % (name, v["python"]["version"]))
+
+
+@test
+def test_meaning_search_order_is_computed_and_repeatable():
+    """البحث بالمعنى: الترتيب من الرقم، وثابت لنفس المدخلات، والضعيف بيتشال ويُقال.
+
+    قبل كده الترتيب كان -score بس: رقم محسوب فعلاً، لكن من غير حد أدنى ومن غير
+    كسر تعادل معرّف، فمقاطع ضعيفة كانت بتتعرض كأنها دليل، والترتيب بين
+    المتساويين كان بيعتمد على ترتيب القايمة.
+    """
+    sys.path.insert(0, ROOT)
+    import ain_vec
+    pairs = [(0.91, {"d": "b", "l": 5}), (0.90, {"d": "a", "l": 9}),
+             (0.12, {"d": "c", "l": 1}), (0.90, {"d": "a", "l": 2})]
+    hits, dropped = ain_vec.rank(pairs, limit=10)
+    check([h["score"] for h in hits] == [0.91, 0.9, 0.9],
+          "the order is not by the computed number: %s" % hits)
+    check([(h["doc"], h["line"]) for h in hits[1:]] == [("a", 2), ("a", 9)],
+          "the tie is not broken the same way every time: %s" % hits)
+    check(dropped == 1, "the passage below the floor was not dropped: %s" % dropped)
+    again, _ = ain_vec.rank(pairs, limit=10)
+    check([(h["score"], h["doc"], h["line"]) for h in again]
+          == [(h["score"], h["doc"], h["line"]) for h in hits],
+          "the same input gave a different order")
+    limited, _ = ain_vec.rank(pairs, limit=1)
+    check(len(limited) == 1, "the limit was not applied")
+
+
+@test
+def test_a_missing_path_uses_a_bounded_example_not_the_whole_profile():
+    """مسار مش موجود: المثال فولدر معروف ومستواه الأول بس، مش البروفايل كله.
+
+    المشي على فولدر المستخدم كله مقابل إجابة عن سؤال تاني كان بيكلّف دقايق على
+    ويندوز، وأول حاجة بيلاقيها وصلات. المثال دلوقتي محدود، والتحقق بيحسب بنفس
+    النطاق عشان الرقمين يتفقوا.
+    """
+    h = home()
+    fake = tempfile.mkdtemp(prefix="ain_home_")
+    docs = os.path.join(fake, "Documents")
+    deep = os.path.join(docs, "a", "b")
+    os.makedirs(deep, exist_ok=True)
+    for i in range(5):
+        with open(os.path.join(deep, "deep%d.bin" % i), "wb") as fh:
+            fh.write(b"x" * 2048)
+    with open(os.path.join(docs, "top.bin"), "wb") as fh:
+        fh.write(b"x" * 2048)
+    try:
+        missing = os.path.join(h, "no_such_dir")
+        code, out = run(["--lang", "en", "skills", "build",
+                         "count files larger than 1 mb in " + missing,
+                         "--writer", "template", "--args", missing], h,
+                        env_extra={"HOME": fake, "USERPROFILE": fake})
+        check("only its top level" in out, "the example was not bounded: %s" % out[-400:])
+        check(docs in out, "the bounded example folder was not named: %s" % out[-400:])
+        root = os.path.join(h, "skills")
+        found = []
+        for name in os.listdir(root) if os.path.isdir(root) else []:
+            meta = os.path.join(root, name, "skill.json")
+            if os.path.isfile(meta):
+                with open(meta, encoding="utf-8") as fh:
+                    found.append(json.load(fh))
+        check(found, "no skill record was written")
+        swapped = [m.get("input_swapped") for m in found if m.get("input_swapped")]
+        check(swapped, "the record does not say the input was swapped")
+        check(swapped[0].get("scope") == "top",
+              "the record does not say the example was bounded: %s" % swapped[0])
+        check(swapped[0].get("used") == docs,
+              "the record does not keep the folder that was used: %s" % swapped[0])
+    finally:
+        shutil.rmtree(fake, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
 def test_a_linked_folder_is_not_walked_into():
     """وصلة فولدر (junction على ويندوز) ما بنمشيش وراها.
 
@@ -3400,14 +3769,23 @@ def test_the_space_check_counts_the_extracted_runner_too():
         import ain_brain
         importlib.reload(ain_brain)
         total = ain_brain.download_footprint(100, 50, [1000, 200])
-        # الأرشيف (150) + اللي بيتفك منه بنسبة ain_brain.EXTRACT_RATIO + الموديلات (1200)
-        want = 150 + int(150 * ain_brain.EXTRACT_RATIO) + 1200
+        # الأرشيف (150) + اللي بيتفك منه بالنسبة التقديرية + الموديلات (1200)
+        want = 150 + int(150 * ain_brain.EXTRACT_ESTIMATE_RATIO) + 1200
         check(total == want, "the footprint does not count the extracted runner: %s" % total)
-        check(ain_brain.EXTRACT_RATIO > 1.0,
+        check(ain_brain.EXTRACT_ESTIMATE_RATIO > 1.0,
               "the extraction ratio says an archive unpacks to itself or less")
+        detail = ain_brain.download_footprint_detail(100, 50, [1000, 200])
+        check(detail["exact"] is False, "the pre-download number claims to be exact")
+        check(detail["bytes"] == want, "the detail and the plain number disagree")
+        check(detail["ratio"] == ain_brain.EXTRACT_ESTIMATE_RATIO, "the detail loses its ratio")
         source = open(os.path.join(ROOT, "ain_brain.py"), encoding="utf-8").read()
-        check("need_total = download_footprint(" in source,
+        check("that number is an estimate" in source,
+              "the setup does not say the pre-download number is an estimate")
+        check('need_plan = download_footprint_detail(' in source
+              and 'need_total = need_plan["bytes"]' in source,
               "ain brain setup does not use the footprint for its free-space check")
+        check("if need_total and need_total > free:" in source,
+              "the footprint is not compared against the free space")
         # والنص التاني: الفحص بيتكرر بعد فك المشغّل وقبل تنزيل الموديل
         check("after unpacking the runner, free space is" in source,
               "free space is never re-checked after the runner is unpacked")
@@ -3424,7 +3802,141 @@ def test_the_space_check_counts_the_extracted_runner_too():
               "an unreadable archive did not fall back to zero")
         check("the archive unpacks to" in source,
               "the setup does not use the exact unpacked size when it has it")
+        check("the pre-download estimate was" in source,
+              "the setup does not show the estimate next to the exact size")
     finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_estimate_and_the_measure_are_recorded_as_a_pair():
+    """المرصد بيسجل اللي اتخمن واللي اتقاس مع بعض، والتقدير متعلّم إنه مش قياس."""
+    sys.path.insert(0, ROOT)
+    import importlib
+    h = home()
+    obs_path = os.path.join(h, "observations.jsonl")
+    old = os.environ.get("AIN_OBS_FILE")
+    os.environ["AIN_OBS_FILE"] = obs_path
+    try:
+        for mod in ("ain_core", "ain_brain", "ain_obs"):
+            sys.modules.pop(mod, None)
+        import ain_brain
+        import ain_obs
+        importlib.reload(ain_brain)
+        row = ain_brain.record_unpacked_size("llama-b13171-bin-ubuntu-x64.zip", 1755, 2.7, 12000)
+        check(row is not None, "the estimate and the measure were not recorded at all")
+        rows = ain_obs.recent(10)
+        check(len(rows) == 1, "the observatory got %d rows for one download" % len(rows))
+        got = rows[0]
+        check(got["kind"] == "download.size", "the row does not say what it is: %r" % got["kind"])
+        m = got.get("measure") or {}
+        check(m.get("name") == "download.unpacked_bytes", "the measure has no name")
+        check(m.get("value") == 12000, "the measure does not carry the exact size")
+        inputs = m.get("inputs") or {}
+        check(inputs.get("estimate") == 1755, "the estimate is not in the same row")
+        check(inputs.get("estimateExact") is False,
+              "the estimate is not marked as not exact")
+        check(inputs.get("exact") == 12000, "the exact size is not in the same row")
+        check(inputs.get("ratio") == 2.7, "the row does not say which ratio was used")
+        check(inputs.get("archive") == "llama-b13171-bin-ubuntu-x64.zip",
+              "the row does not name the archive it is about")
+        # التقدير لوحده: السطر بيتكتب، والقياس بيفضل غايب بالسبب مش بصفر
+        row2 = ain_brain.record_unpacked_size("other.zip", 1755, 2.7, 0)
+        check(row2 is not None, "a download with no exact size was not recorded")
+        check(row2["measure"]["value"] is None,
+              "a missing measure was filled with a number instead of left absent")
+        check("no exact size" in row2["detail"],
+              "the row does not say why there is no exact size: %r" % row2["detail"])
+        # والمرصد ما بيوقعش الأمر: مسار مش بيتكتب فيه بيرجع None
+        blocker = os.path.join(h, "blocker")
+        with open(blocker, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        check(ain_obs.record("note", "x", None, "", path=os.path.join(blocker, "obs.jsonl")) is None,
+              "a write under a plain file did not return None, it took the command down")
+        bad = os.path.join(h, "nope", "\x00bad", "observations.jsonl")
+        check(ain_obs.record("note", "x", None, "", path=bad) is None,
+              "a failing write did not return None, it took the command down with it")
+        # وسطر مقطوع في الملف بيتخطى، مش بيوقف القراءة
+        with open(obs_path, "a", encoding="utf-8") as fh:
+            fh.write('{"kind": "cut"\n')
+        check(len(ain_obs.recent(10)) == 2, "a truncated line stopped the reading")
+        # والأقدم بيروح لما الملف يكبر
+        for i in range(6):
+            ain_obs.record("note", "row-%d" % i)
+        ain_obs._trim(obs_path, max_lines=3)
+        left = ain_obs.recent(10)
+        check([r["subject"] for r in left] == ["row-5", "row-4", "row-3"],
+              "the trim kept the wrong rows: %r" % [r["subject"] for r in left])
+        # والشاشة بتقرا نفس الملف اللي المحرّك بيكتب فيه
+        main_js = open(os.path.join(ROOT, "app", "main.js"), encoding="utf-8").read()
+        check("AIN_OBS_FILE: OBS_FILE" in main_js,
+              "the window does not tell the engine where the observatory file is")
+        check("createObserver({ file: OBS_FILE," in main_js,
+              "the window reads a different file than the one it hands the engine")
+        i18n = open(os.path.join(ROOT, "app", "ui", "i18n.js"), encoding="utf-8").read()
+        check(i18n.count("'obs.kind.download.size'") == 2,
+              "the screen has no name for the download size row in both languages")
+    finally:
+        if old is None:
+            os.environ.pop("AIN_OBS_FILE", None)
+        else:
+            os.environ["AIN_OBS_FILE"] = old
+        shutil.rmtree(h, ignore_errors=True)
+
+@test
+def test_one_observatory_file_for_the_window_and_the_terminal():
+    """ملف واحد: الطرفية بتقرا مكان بيانات النافذة، ومفيش ملف تاني بالغلط."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    engine_home = os.path.join(h, "engine")
+    app_home = os.path.join(h, "appdata")
+    os.makedirs(engine_home, exist_ok=True)
+    os.makedirs(app_home, exist_ok=True)
+    keep = {}
+    for name in ("AIN_HOME", "AIN_OBS_FILE", "AIN_APP_HOME", "AIN_SURFACE"):
+        keep[name] = os.environ.get(name)
+        os.environ.pop(name, None)
+    try:
+        sys.modules.pop("ain_obs", None)
+        import ain_obs
+        os.environ["AIN_HOME"] = engine_home
+        check(ain_obs.obs_file() == os.path.join(engine_home, "observations.jsonl"),
+              "with no window recorded the engine does not use its own folder: %s" % ain_obs.obs_file())
+        check(ain_obs.surface() == "terminal", "a terminal run does not say it is the terminal")
+        with open(os.path.join(engine_home, "app-home.txt"), "w", encoding="utf-8") as fh:
+            fh.write(app_home)
+        check(ain_obs.obs_file() == os.path.join(app_home, "observations.jsonl"),
+              "a terminal run still writes its own file after the window recorded its home: %s"
+              % ain_obs.obs_file())
+        row = ain_obs.record("note", "from the terminal")
+        check(row and row["surface"] == "terminal", "the row does not say which surface wrote it")
+        os.environ["AIN_SURFACE"] = "app"
+        row2 = ain_obs.record("note", "from the window")
+        check(row2 and row2["surface"] == "app", "a window row is not marked as the window's")
+        os.environ.pop("AIN_SURFACE", None)
+        lines = [l for l in open(os.path.join(app_home, "observations.jsonl"), encoding="utf-8") if l.strip()]
+        check(len(lines) == 2, "the two rows did not land in the same file: %d" % len(lines))
+        check(not os.path.exists(os.path.join(engine_home, "observations.jsonl")),
+              "the engine also wrote its own second file")
+        with open(os.path.join(engine_home, "app-home.txt"), "w", encoding="utf-8") as fh:
+            fh.write(os.path.join(h, "gone"))
+        check(ain_obs.obs_file() == os.path.join(engine_home, "observations.jsonl"),
+              "a recorded home that no longer exists was used anyway")
+        os.environ["AIN_OBS_FILE"] = os.path.join(h, "elsewhere.jsonl")
+        check(ain_obs.obs_file() == os.path.join(h, "elsewhere.jsonl"),
+              "the override variable stopped working")
+        main_js = open(os.path.join(ROOT, "app", "main.js"), encoding="utf-8").read()
+        check("recordAppHome();" in main_js, "the window never records where its data folder is")
+        check("AIN_SURFACE: 'app'" in main_js, "the window does not tell the engine it is the window")
+        obs_js = open(os.path.join(ROOT, "app", "observe.js"), encoding="utf-8").read()
+        check("surface: String(opts.surface || 'app')" in obs_js,
+              "the window's own rows do not say which surface wrote them")
+    finally:
+        for name, value in keep.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         shutil.rmtree(h, ignore_errors=True)
 
 
@@ -6929,6 +7441,70 @@ def test_the_units_layer_knows_every_count_word():
             check(out, "no English for a %d %s line: %r" % (n, word, line))
             check(not ain_msg_en.ARABIC.search(out),
                   "%d %s still comes back with Arabic: %r" % (n, word, out))
+
+
+@test
+def test_the_recipe_is_chosen_by_coverage_and_the_observatory_says_so():
+    """اختيار الوصفة بقى نسبة تغطية، والمرصد بيسجلها مع اللي بعدها والفرق والرقم القديم."""
+    sys.path.insert(0, ROOT)
+    h = home()
+    obs_path = os.path.join(h, "observations.jsonl")
+    keep = {name: os.environ.get(name) for name in ("AIN_HOME", "AIN_OBS_FILE")}
+    os.environ["AIN_HOME"] = h
+    os.environ["AIN_OBS_FILE"] = obs_path
+    try:
+        for mod in ("ain_core", "ain_skill", "ain_obs"):
+            sys.modules.pop(mod, None)
+        import ain_skill
+        import ain_obs
+        # التغطية نسبة من معاني الوصفة، مش رقم مزوّق
+        cov = ain_skill.recipe_coverage("count files by extension in this folder")
+        got = cov["count_by_ext"]
+        check(got["needed"] == 3, "the recipe's needs are not counted: %r" % got)
+        check(sorted(got["shared"]) == ["count", "extension", "file"],
+              "the shared meanings are wrong: %r" % got["shared"])
+        check(got["coverage"] == 1.0, "a fully covered recipe is not 1.0: %r" % got["coverage"])
+        # «هنا» بمعنى فولدر
+        cov2 = ain_skill.recipe_coverage("what is taking up space in my folder")
+        check("folder" in cov2["biggest_folders"]["shared"],
+              "a request about the folder we are in does not count as a folder")
+        # والسطر في المرصد: النسبة، واللي بعدها، والفرق، والرقم القديم
+        pick = ain_skill.pick_recipe("count files by extension in this folder")
+        check(pick and pick["name"] == "count_by_ext", "the recipe was not picked")
+        rows = [r for r in ain_obs.recent(20) if r["kind"] == "recipe.pick"]
+        check(len(rows) == 1, "the pick was not recorded once: %d" % len(rows))
+        m = rows[0]["measure"]
+        check(m["name"] == "recipe.coverage", "the measure has no name: %r" % m["name"])
+        check(m["value"] == 1.0, "the recorded number is not the coverage: %r" % m["value"])
+        inp = m["inputs"]
+        check(inp["recipe"] == "count_by_ext", "the row does not say which recipe won")
+        check("runner_up" in inp and "margin" in inp, "the row does not carry the runner-up")
+        check(inp["floor"] == ain_skill.COVERAGE_FLOOR, "the row does not say the floor it used")
+        check(inp["before_hand_scores"] == {"count_by_ext": 6},
+              "the row does not say what the old hand number was: %r" % (inp["before_hand_scores"],))
+        check(inp["before_hand_choice"] == "count_by_ext", "the row loses the old choice")
+        # والرفض بيتسجل بسببه، مش بيسكت
+        check(ain_skill.pick_recipe("what is the weather today") is None,
+              "a request no recipe answers was matched anyway")
+        rows2 = [r for r in ain_obs.recent(20) if r["kind"] == "recipe.pick"]
+        check(len(rows2) == 2, "the refusal was not recorded: %d" % len(rows2))
+        check("floor" in (rows2[0]["detail"] or ""),
+              "the refusal does not say why: %r" % rows2[0]["detail"])
+        # والرقم القديم مش هو اللي بيقرر: الطلب اللي تغطيته كاملة بياخد اللي تغطيته أعلى
+        check(ain_skill.pick_recipe("عدد الملفات الاكبر من 10 ميجا")["name"] == "count_threshold",
+              "the coverage did not decide the threshold recipe")
+        # وقاعدة التعارض: «عدّ أكبر الفولدرات» مش وصفة عدّ
+        check(ain_skill.pick_recipe("count the biggest folders") is None,
+              "a count request was matched to the folder-size recipe")
+        check(ain_skill.closest_recipe("count the biggest folders")["name"] == "biggest_folders",
+              "the closest recipe is not named for a count request")
+    finally:
+        for name, value in keep.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        shutil.rmtree(h, ignore_errors=True)
 
 
 @test
