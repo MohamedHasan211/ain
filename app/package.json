@@ -12,6 +12,6 @@
     "test": "node test/run.js"
   },
   "devDependencies": {
-    "electron": "^45.0.0"
+    "electron": "45.7.0"
   }
 }
