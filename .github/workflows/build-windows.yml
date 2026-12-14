@@ -55,7 +55,7 @@ jobs:
             Write-Host '#### failing tests' -ForegroundColor Yellow
             $bad | Select-Object -First 20 | ForEach-Object { Write-Host $_ }
           }
-          {
+          & {
             Write-Output '### app shell tests (node)'
             Write-Output ''
             Write-Output "exit $code"
@@ -90,7 +90,7 @@ jobs:
             Write-Host '#### failing tests' -ForegroundColor Yellow
             $bad | Select-Object -First 20 | ForEach-Object { Write-Host $_ }
           }
-          {
+          & {
             Write-Output '### engine tests (Python)'
             Write-Output ''
             Write-Output "exit $code"
