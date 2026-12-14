@@ -35,12 +35,15 @@ contextBridge.exposeInMainWorld('ain', {
     }
   },
 
+  observe: function (limit) { return ipcRenderer.invoke('observe:recent', limit); },
+
   engine: function () { return ipcRenderer.invoke('engine:status'); },
   update: {
     check: function () { return ipcRenderer.invoke('update:check'); },
     download: function () { return ipcRenderer.invoke('update:download'); },
     apply: function () { return ipcRenderer.invoke('update:apply'); },
     status: function () { return ipcRenderer.invoke('update:status'); },
+    last: function () { return ipcRenderer.invoke('update:last'); },
     onProgress: function (cb) {
       const fn = function (evt, data) { cb(data); };
       ipcRenderer.on('update:progress', fn);
