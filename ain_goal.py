@@ -435,14 +435,35 @@ def cmd_goal_run(args):
 
 
 # ------------------------------------------------------------------ commands
+def record_goal_priority(goal_id, priority, given):
+    """المرصد: أولوية الهدف. لو محمد قالها، مفيش measure (حكمه هو، مش قياس).
+
+    القرار اللي ملوش رقم بيتسجل من غير measure وبان إنه كده، بدل ما نخترع رقم.
+    """
+    try:
+        import ain_obs
+        if given:
+            return ain_obs.record("goal.priority", "#%d" % goal_id, None,
+                                  "his own judgement: he set priority %d" % priority)
+        return ain_obs.record("goal.priority", "#%d" % goal_id, None,
+                              "no priority given: placed last in the list, number %d is a "
+                              "list position, not a measurement" % priority)
+    except Exception:
+        return None
+
+
 def cmd_goal_add(args):
     text = " ".join(args.text) if isinstance(args.text, list) else args.text
     if not text.strip():
         say("اكتب الهدف: ain goal add \"اتعلم وطوّر نفسك\"")
         return 2
     data = load_all()
+    # الأولوية رقم محمد هو اللي بيحدده، مش رقم بنحسبه. من غير --priority
+    # الهدف بيروح آخر القايمة (قاعدة، مش رقم مخترع)، والرقم اللي بيتخزن
+    # بيتسجل في المرصد على إنه ترتيب محسوب مش حكم منه.
+    given = bool(args.priority)
     goal = {"id": data["next_id"], "text": text.strip(),
-            "priority": args.priority if args.priority else (len(data["goals"]) + 1),
+            "priority": args.priority if given else (len(data["goals"]) + 1),
             "status": "open", "created": time.time(), "created_at": dt(time.time()),
             "steps": 0}
     data["goals"].append(goal)
@@ -452,6 +473,10 @@ def cmd_goal_add(args):
     log({"kind": "goal_add", "goal": goal["id"], "text": goal["text"],
          "priority": goal["priority"]})
     say("الهدف اتضاف: #%d (أولوية %d) «%s»" % (goal["id"], goal["priority"], goal["text"]))
+    if not given:
+        say("  مفيش أولوية اتقالت، فحطيته آخر القايمة. الأولوية رقمك إنت،"
+            " مش حاجة عين حسبتها: ain goal add \"...\" --priority 1")
+    record_goal_priority(goal["id"], goal["priority"], given)
     say("  الترتيب دلوقت: %s" % " ← ".join("#%d" % g["id"] for g in sorted_goals(data)))
     say("  عين هيمشي عليه لوحده. شوفهم: ain goal list   |   وقّفه: ain goal stop")
     say(NOTE_GOAL)
