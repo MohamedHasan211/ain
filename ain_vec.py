@@ -210,6 +210,33 @@ def unpack(text):
     return arr
 
 
+MIN_COSINE = 0.25
+"""أقل تشابه يبقى دليل. تحت كده المقطع بيتشال من النتايج، وعدد اللي اتشال
+بيتقال — السكوت عن مقطع ضعيف بيخلي القايمة كلها تبدو أقوى من حقيقتها."""
+
+
+def rank(pairs, limit=None, floor=MIN_COSINE):
+    """ترتيب المقاطع: الرقم محسوب، والترتيب ثابت لنفس المدخلات.
+
+    - الترتيب بالتشابه، وبعد تقريبه لأربع خانات، ثم بالمصدر ثم برقم السطر.
+      نفس المدخلات = نفس الترتيب في كل مرة.
+    - اللي تحت الحد بيتمسح، وبيرجع عدد اللي اتمسح مع النتايج.
+    """
+    scored = []
+    dropped = 0
+    for score, row in pairs:
+        value = round(float(score), 4)
+        if value < floor:
+            dropped += 1
+            continue
+        scored.append((value, str(row.get("d", "")), int(row.get("l", 0) or 0), row))
+    scored.sort(key=lambda item: (-item[0], item[1], item[2]))
+    hits = [{"score": s, "doc": d, "line": l, "row": r} for (s, d, l, r) in scored]
+    if limit is not None:
+        hits = hits[: int(limit)]
+    return hits, dropped
+
+
 def cosine(a, b):
     num = 0.0
     na = 0.0
@@ -435,22 +462,24 @@ def cmd_vec_ask(args):
         say("")
         return word_search(shown, args.limit)
 
-    scored = []
+    pairs = []
     for row in rows:
         try:
             vec = unpack(row["v"])
         except Exception:
             continue
-        scored.append((cosine(query, vec), row))
-    scored.sort(key=lambda item: -item[0])
+        pairs.append((cosine(query, vec), row))
+    hits, dropped = rank(pairs, limit=args.limit)
 
     say("عين: بحث بالمعنى (%s)" % MODEL["name"])
     say("  بدوّر على: %s" % " + ".join(shown))
     say("  المقاطع: %d من %s" % (len(rows), docs_word(len({r["d"] for r in rows}))))
+    say("  الترتيب بالتشابه، والحد الأدنى %.2f؛ %d مقطع تحت الحد ما اتعرضش." % (MIN_COSINE, dropped))
     say("")
     docs = {ain_mem.doc_id(entry["source"]): entry for entry in ain_mem.load_index()}
     shown_count = 0
-    for score, row in scored[: args.limit]:
+    for hit in hits:
+        score, row = hit["score"], hit["row"]
         entry = docs.get(row["d"])
         if not entry:
             continue
