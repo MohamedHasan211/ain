@@ -190,7 +190,9 @@ jobs:
         env:
           AIN_VER: ${{ inputs.version }}
         run: |
-          node build/make-manifest.js --dir Ain/resources/app
+          # القايمة بتتكتب، وكل ملف بيتحط جانبها باسم أصله، عشان التحديث
+          # ينزّل اللي اتغير بس بدل ١٩٢ ميجا كل مرة.
+          node build/make-manifest.js --dir Ain/resources/app --assets-dir "$env:RUNNER_TEMP\ain-files"
           # نفس الفحص اللي التحديث الذاتي بيعمله: لو القايمة ما طابقتش الشجرة،
           # البيلد بيفشل هنا مش على جهاز محمد بعد شهر.
           node -e "const u=require('./app/updater.js'); const v=u.verifyTree('Ain/resources/app', process.env.AIN_VER.replace(/^v/,'')); if(!v.ok){ console.error(JSON.stringify(v)); process.exit(1);} console.log('tree verified: '+v.files+' files, '+v.hashed+' hashed');"
@@ -297,7 +299,10 @@ jobs:
             url = $url
             sha256 = $sha
             size = $size
-            notes = "النسخة اللي شغالة والنسخة اللي على الديسك، وأخطاء التحديث بالإنجليزي."
+            # قايمة الملفات نفسها أصل منشور، فالتحديث بيقدر يعرف اللي اتغير
+            # من غير ما ينزّل الـzip.
+            manifest = 'ui-manifest.json'
+            notes = "التحديث بقى ينزّل اللي اتغير بس، مش الملف الكامل كل مرة."
             at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
           }
           ($o | ConvertTo-Json) | Set-Content 'Ain-update.json' -Encoding UTF8
@@ -311,14 +316,18 @@ jobs:
                   $env:GITHUB_REPOSITORY + '/releases/latest/download/install.ps1 -OutFile $p; ' +
                   'powershell -NoProfile -ExecutionPolicy Bypass -File $p'
           $lines = @(
-            "نسخة عين $ver — التحديث بيقول الحقيقة: النسخة اللي شغالة، والنسخة اللي على الديسك، وأخطاؤه بالإنجليزي.",
+            "نسخة عين $ver — التحديث بقى ينزّل اللي اتغير بس، مش ١٩٢ ميجا كل مرة.",
             "",
             "## اللي اتغير",
             "",
-            "- شريط فوق بيقول صريح لما الملفات اللي على الديسك تكون غير اللي النافذة شغالة منه، وسطر النسخة بقى يقول الاتنين: «0.1.1 (files on disk: 0.1.4)».",
-            "- في الحالة دي الأزرار بتتقفل بدل ما تدوس وتفشل، وعنوانها بيقول السبب.",
-            "- كل كلام التحديث بقى إنجليزي: أسماء الأزرار من القايمة المترجمة، وأي خطأ بيطلع من محرك التحديث ليه جملة إنجليزي (error_en) أو كود معروف بيتترجم — حتى السجل القديم اللي كتبه إصدار عربي.",
-            "- الترجمة بتحمل error_en مع نتيجة الفحص، والسجل بيحفظه، فالفشل بيتقال بالإنجليزي بعد ما النافذة تقفل وتفتح.",
+            "- التحديث بقى ينزّل الملفات اللي اتغيرت بس: الإصدار بينشر قايمة ملفاته، وكل ملف ليه رابط لوحده، والبرنامج بيقارن القايمة بقايمته وينزّل اللي بصمته اتغيرت.",
+            "- كل ملف بيتحقق من حجمه وبصمته قبل ما يتحسب نازل. أي ملف مش مطابق بيتمسح، والخطة بتقف، ومفيش حاجة بتتكتب.",
+            "- لو الفرق مش ممكن (قايمة مش موجودة، ملف ناقص على الإصدار، مساحة مش كفاية)، البرنامج بيرجع للملف الكامل وبيقول كده بدل ما ينزّل نص حاجة.",
+            "- الملف الكامل (zip) فضل زي ما هو، وهو طريق التثبيت الأول.",
+            "",
+            "## مهم — التحديث الجاي ده لسه كامل",
+            "",
+            "الفرق بيتشغّل من 0.1.6 وطالع. لو النسخة اللي عندك أقدم من كده، التحديث له هينزّل الملف الكامل مرة واحدة زي المرة اللي فاتت، لأن النسخة القديمة مفيهاش كود الفرق. التحديث اللي بعده هو اللي هيبقى صغير.",
             "",
             "## التركيب (ويندوز ١٠ أو أحدث، PowerShell)",
             "",
@@ -335,10 +344,39 @@ jobs:
             "## الملفات",
             "- `Ain-App-$ver.zip` — البرنامج كامل، وبصمته في `.zip.sha256`.",
             "- `install.ps1` — نفس السطر اللي فوق بينزّله من هنا.",
-            "- `Ain-update.json` — خلاصة التحديث اللي النسخة المتسطّبة بتقراها."
+            "- `Ain-update.json` — خلاصة التحديث اللي النسخة المتسطّبة بتقراها.",
+            "- قايمة الملفات (ui-manifest.json) ومعاها كل ملف فيها كأصل منشور — دي اللي التحديث بيقارن بيها."
           )
           Set-Content -LiteralPath 'release-notes.md' -Value ($lines -join "`n") -Encoding UTF8
 
           # install.ps1 بيتنشر مع الملفات: السطر في الملاحظات بياخده من هنا،
           # فمفيش نسخة تانية منه في الريبو تختلف عن اللي الناس بتشغّله.
           gh release create "$env:INPUT_VERSION" "$name" "$name.sha256" "Ain-update.json" "install.ps1" --title "عين $ver" --notes-file release-notes.md
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { throw 'the release step never ran' }
+          if ($code -ne 0) { throw "creating the release failed (exit $code)" }
+          exit 0
+
+      # الفرق: كل ملف في القايمة بيتنشر لوحده، والقايمة نفسها معاهم. النسخة
+      # المتسطّبة بتقارن قايمتها بقايمة الإصدار، وبتنزّل الملفات اللي اتغيرت
+      # بس، وبتتحقق من بصمة كل واحد قبل ما تكتبه. الـzip بيفضل للتركيب الأول
+      # ولأي نسخة الفرق معاها مش منشور.
+      - name: Upload the per-file assets (the delta)
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'ain-files'
+          if (-not (Test-Path $dir)) { throw "no per-file assets in $dir" }
+          $files = @(Get-ChildItem -Path $dir -File)
+          if ($files.Count -eq 0) { throw "the per-file asset folder is empty" }
+          $man = 'Ain/resources/app/ui-manifest.json'
+          if (-not (Test-Path $man)) { throw "the file list is missing: $man" }
+          $all = @($files | ForEach-Object { $_.FullName })
+          $all += (Resolve-Path $man).Path
+          # الأمر الواحد بياخد القايمة كلها: gh بيعمل رفع متوازي، ومفيش خطوة
+          # نص-نص تسيب الإصدار بنص ملفات.
+          & gh release upload "$env:INPUT_VERSION" @all --clobber
+          if ($LASTEXITCODE -ne 0) { throw "uploading the per-file assets failed (exit $LASTEXITCODE)" }
+          Write-Host "per-file assets uploaded: $($all.Count) files"

@@ -3915,9 +3915,11 @@ def test_every_channel_the_window_calls_has_a_handler():
           "the update button has no download handler, so it can only check")
     # والشاشة فعلاً بتنزّل قبل ما تطبّق
     ui = open(os.path.join(ROOT, "app", "ui", "app.js"), encoding="utf-8").read()
-    check("ain.update.download()" in ui, "the update screen never asks for the download")
-    check(ui.index("ain.update.download()") < ui.index("ain.update.apply()"),
+    check("ain.update.download(" in ui, "the update screen never asks for the download")
+    check(ui.index("ain.update.download(") < ui.index("ain.update.apply("),
           "the update screen applies before it downloads")
+    # والفرق بيتسأل قبل التنزيل، والملف الكامل بيبقى موجود كطريق تاني
+    check("downloadUpdate('full')" in ui, "the full file is not offered as the fallback")
 
 
 @test
@@ -8540,6 +8542,31 @@ def main():
     if bad:
         _safe_say("failing test names: " + ", ".join(name for name, _ in bad))
     return 1 if failed else 0
+
+
+@test
+def test_the_delta_update_is_wired_in_the_workflow_and_the_manifest():
+    """التحديث بالفرق: القايمة اللي بتتكتب في البيلد لازم تبقى هي نفسها اللي
+    بيتنشر منها الملفات، وإلا النسخة المتسطّبة بتقارن بقايمة وبتنزّل من مكان
+    تاني. الاختبار ده بيقارن الملفين، لأن الاتنين بيدّعوا نفس الاسم.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    wf = open(os.path.join(root, ".github", "workflows", "build-windows.yml"), encoding="utf-8").read()
+    mk = open(os.path.join(root, "build", "make-manifest.js"), encoding="utf-8").read()
+
+    # القايمة لازم تكتب اسم أصل لكل ملف، من غير ما حد يكتبه بالإيد.
+    assert "asset: assetName(rel)" in mk, "make-manifest does not name a per-file asset"
+    assert "--assets-dir" in mk, "make-manifest has no --assets-dir"
+
+    # البيلد بيكتب الملفات الجانبية والقايمة في نفس المكان.
+    assert "make-manifest.js --dir Ain/resources/app --assets-dir" in wf, "the build does not stage the per-file assets"
+    assert "gh release upload" in wf, "the build never uploads the per-file assets"
+    assert "$all += (Resolve-Path $man).Path" in wf, "the uploaded set does not include the file list"
+    assert "manifest = 'ui-manifest.json'" in wf, "the update feed does not name the file list asset"
+
+    # الـzip بيفضل، والطريق التاني مذكور في الملاحظات.
+    assert "Ain-App-$ver.zip" in wf, "the full zip is gone"
+    assert "Ain-update.json" in wf, "the update feed is gone"
 
 
 if __name__ == "__main__":

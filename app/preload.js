@@ -44,7 +44,8 @@ contextBridge.exposeInMainWorld('ain', {
   },
   update: {
     check: function () { return ipcRenderer.invoke('update:check'); },
-    download: function () { return ipcRenderer.invoke('update:download'); },
+    plan: function () { return ipcRenderer.invoke('update:plan'); },
+    download: function (mode) { return ipcRenderer.invoke('update:download', mode); },
     apply: function () { return ipcRenderer.invoke('update:apply'); },
     status: function () { return ipcRenderer.invoke('update:status'); },
     last: function () { return ipcRenderer.invoke('update:last'); },
