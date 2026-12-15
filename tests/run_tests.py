@@ -3628,6 +3628,103 @@ def test_the_engine_imports_itself_from_where_it_lands():
 
 
 @test
+def test_a_sentence_becomes_a_plan_and_the_plan_is_what_runs():
+    """جملة عربي → خطة → تنفيذ بنفس الأمر → ترجيع. من غير موديل في الطريق."""
+    import json as _json
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_plan_")
+    try:
+        os.environ["AIN_HOME"] = h
+        for name in ("a.jpg", "b.txt", "c.mp3"):
+            with open(os.path.join(work, name), "w") as fh:
+                fh.write("x" * 10)
+        os.makedirs(os.path.join(work, "sub"))
+        with open(os.path.join(work, "sub", "keep.txt"), "w") as fh:
+            fh.write("keep")
+        code, out = run(["ask-plan", "نظّملي فولدر %s" % work, "--json"], h)
+        check(code == 0, "the sentence did not become a plan: %s" % out[-400:])
+        plan = _json.loads([l for l in out.split("\n") if l.strip().startswith("{")][-1])
+        check(plan["ok"] is True and plan["action"] == "organize", "the action was not understood")
+        check(plan["folder"] == os.path.abspath(work), "the folder in the sentence was not read: %r" % plan["folder"])
+        check(plan["plan"]["moves"] == 3, "the plan counts %r moves, expected 3" % plan["plan"]["moves"])
+        # الأمر اللي بيتنفّذ بيحمل نفس --by اللي الخطة اتحسبت بيه
+        check("--by" in plan["apply_argv"] and "--yes" in plan["apply_argv"],
+              "the command the screen would run is not the plan's own: %r" % (plan["apply_argv"],))
+        planned = {step["to"] for step in plan["plan"]["steps"]}
+        # التنفيذ بنفس الأمر بالظبط
+        code2, out2 = run(plan["apply_argv"], h)
+        check(code2 == 0, "the plan did not run: %s" % out2[-400:])
+        for target in planned:
+            check(os.path.isfile(target), "a planned move did not happen: %s" % target)
+        check(os.path.isfile(os.path.join(work, "sub", "keep.txt")),
+              "a folder inside the folder was touched")
+        # والترجيع: الأمر اللي المحرّك طبعه
+        import re as _re
+        m = _re.search(r'ain do undo "([^"]+)" --yes', out2)
+        check(bool(m), "the run did not print how to take it back: %s" % out2[-400:])
+        code3, out3 = run(["do", "undo", m.group(1), "--yes"], h)
+        check(code3 == 0, "undo failed: %s" % out3[-400:])
+        for name in ("a.jpg", "b.txt", "c.mp3"):
+            check(os.path.isfile(os.path.join(work, name)),
+                  "%s did not come back after undo" % name)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_a_sentence_it_cannot_act_on_says_which_part_it_did_not_get():
+    """مفيش فعل معروف = بيقول أي حاجة مفهمهاش، ومابيروحش لموديل ولا لإجابة عامة."""
+    import json as _json
+    h = home()
+    try:
+        os.environ["AIN_HOME"] = h
+        code, out = run(["ask-plan", "قولي حاجة حلوة", "--json"], h)
+        check(code == 2, "an unknown sentence exited %d, expected 2" % code)
+        plan = _json.loads([l for l in out.split("\n") if l.strip().startswith("{")][-1])
+        check(plan["ok"] is False, "an unknown sentence produced a plan")
+        check(plan.get("unclear") == "action", "the plan does not say what was unclear")
+        check(plan.get("can_do"), "it does not say what it can do instead")
+        check("فعل" in plan["message_ar"] or "action" in plan["message_en"].lower(),
+              "the message does not name the missing part: %r" % plan["message_ar"])
+        # وفعل معروف من غير فولدر: بيقول إنه فهم الفعل ومش فاهم فولدر إيه
+        code2, out2 = run(["ask-plan", "نظّملي", "--json"], h)
+        plan2 = _json.loads([l for l in out2.split("\n") if l.strip().startswith("{")][-1])
+        check(plan2.get("unclear") == "folder",
+              "a known action without a folder does not say the folder is missing: %r" % plan2)
+        # والمسح من جملة مرفوض، ومكتوب الأمر اللي يتعمل بيه
+        code3, out3 = run(["ask-plan", "امسح فولدر الداونلودز", "--json"], h)
+        plan3 = _json.loads([l for l in out3.split("\n") if l.strip().startswith("{")][-1])
+        check(plan3.get("refused") is True, "deleting from a sentence was not refused")
+        check("ain do delete" in plan3["message_ar"],
+              "the refusal does not say what to type instead: %r" % plan3["message_ar"])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+@test
+def test_the_window_confirms_before_it_acts():
+    """الشاشة بتسأل عن الخطة الأول، والتنفيذ جوه زرار — مش على طول."""
+    main = open(os.path.join(ROOT, "app", "main.js"), encoding="utf-8").read()
+    ui = open(os.path.join(ROOT, "app", "ui", "app.js"), encoding="utf-8").read()
+    check("plan:ask" in main and "plan:apply" in main, "the plan channels are not handled")
+    check("PLAN_ALLOWED" in main, "the window will run any command the renderer hands it")
+    for cmd in ("'organize'", "'report'", "'undo'"):
+        check(cmd in main, "the allowed commands do not include %s" % cmd)
+    at_ask = ui.index("ain.plan.ask(q)")
+    at_apply = ui.index("ain.plan.apply(plan.apply_argv)")
+    check(at_ask < at_apply, "the window applies before it asks for the plan")
+    # التنفيذ بيتنادى من مكان واحد بس: مستمع الزرار
+    check("go.addEventListener('click', function () { applyPlan(plan); });" in ui,
+          "the confirm button does not run the plan")
+    check(ui.count("applyPlan(") == 2,
+          "the plan is started from somewhere other than the confirm button: %d call sites"
+          % (ui.count("applyPlan(") - 1))
+    check("plan.undoNow" in ui, "there is no way to take it back from the same screen")
+    check("ain.plan.apply(['do', 'undo'" in ui, "the undo button does not run the undo command")
+
+
+@test
 def test_a_step_that_expects_a_failure_says_how_it_ends():
     """الخطوة اللي آخر أمر فيها بيفشل عن قصد لازم تقول إنها نجحت بـexit 0.
 

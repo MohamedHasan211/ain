@@ -38,6 +38,10 @@ contextBridge.exposeInMainWorld('ain', {
   observe: function (limit) { return ipcRenderer.invoke('observe:recent', limit); },
 
   engine: function () { return ipcRenderer.invoke('engine:status'); },
+  plan: {
+    ask: function (question) { return ipcRenderer.invoke('plan:ask', question); },
+    apply: function (argv) { return ipcRenderer.invoke('plan:apply', argv); }
+  },
   update: {
     check: function () { return ipcRenderer.invoke('update:check'); },
     download: function () { return ipcRenderer.invoke('update:download'); },

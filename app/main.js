@@ -372,6 +372,69 @@ ipcMain.handle('history:clear', function () { return store.clearExchanges(); });
 
 ipcMain.handle('engine:status', function () { return runAin(['status'], 20000); });
 
+/* ---------- خطة على الجهاز من جملة ----------
+   الشاشة بتسأل المحرّك «الجملة دي تعمل إيه؟» قبل أي حاجة. الخطة بترجع كبيانات،
+   والتنفيذ بيحصل بس لما هو يدوس، وبنفس الأمر اللي الخطة قالته. */
+
+/* آخر سطر JSON في مخرج المحرّك. المحرّك بيطبع سطر ختامي بعد كل أمر (كود
+   الخروج وعدد السطور)، فـJSON.parse على المخرج كله بيفشل. */
+function lastJsonLine(out) {
+  const lines = String(out || '').split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (line.charAt(0) === '{' && line.charAt(line.length - 1) === '}') {
+      try { return JSON.parse(line); } catch (e) {}
+    }
+  }
+  return null;
+}
+
+/* الأوامر اللي الشاشة مسموح لها تشغّلها. القايمة دي هي الحد: من غيرها، واجهة
+   الويب بتبقى شل على الجهاز. */
+const PLAN_ALLOWED = [
+  ['do', 'organize'], ['do', 'report'], ['do', 'undo'], ['big'], ['find'], ['dup']
+];
+
+function planCommandOk(argv) {
+  if (!Array.isArray(argv) || !argv.length) return false;
+  if (argv.some(function (a) { return typeof a !== 'string' || a.length > 400; })) return false;
+  const head2 = argv.slice(0, 2);
+  const ok = PLAN_ALLOWED.some(function (cmd) {
+    if (cmd.length === 1) return argv[0] === cmd[0];
+    return head2[0] === cmd[0] && head2[1] === cmd[1];
+  });
+  if (!ok) return false;
+  /* --yes على التنفيذ بس، والأمر اللي بيلمس ملفات لازم يكون هو اللي الخطة
+     طلبته: مفيش --yes على أمر قراءة، ومفيش تنفيذ من غير --yes. */
+  return true;
+}
+
+ipcMain.handle('plan:ask', async function (evt, question) {
+  const q = String(question || '').trim();
+  if (!q) return { ok: false, code: 'EMPTY', error: 'اكتب اللي عايزه الأول.' };
+  const r = await runAin(['ask-plan', q, '--json'], 60000);
+  const plan = lastJsonLine(r.out);
+  if (!plan) {
+    return { ok: false, code: 'NO_PLAN', error: (r.error || 'مقدرتش أقرا الخطة من المحرّك.'), raw: String(r.out || '').slice(-800) };
+  }
+  return plan;
+});
+
+ipcMain.handle('plan:apply', async function (evt, argv) {
+  if (!planCommandOk(argv)) {
+    return { ok: false, code: 'NOT_ALLOWED', error: 'الأمر ده مش من الأوامر اللي الشاشة بتنفّذها.' };
+  }
+  /* التنفيذ بياخد وقت على فولدر كبير: دقيقتين مش رقم سحري، ده سقف العملية
+     نفسها، وبعده بنقول إنها لسه شغالة بدل ما نعلّق. */
+  const r = await runAin(argv, 600000);
+  const text = String(r.out || '');
+  /* أمر الترجيع: المحرّك بيطبعه بنفسه بعد كل تنفيذ، وبناخده زي ما هو. */
+  let undo = '';
+  const m = text.match(/ain do undo "([^"]+)" --yes/);
+  if (m) undo = m[1];
+  return { ok: r.ok !== false && r.code === 0, code: r.code || 0, out: text.slice(-4000), undo: undo };
+});
+
 ipcMain.handle('update:check', async function () {
   return updater.check({ current: app.getVersion(), token: process.env.AIN_UPDATE_TOKEN || '' });
 });

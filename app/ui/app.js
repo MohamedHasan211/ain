@@ -259,6 +259,134 @@ function renderHistory() {
   });
 }
 
+/* الخطة على الجهاز: أول حاجة بنسألها. لو الجملة فيها فعل عين تعرفه، الشاشة
+   بتعرض الخطة وتستنى الزر — ومابتسألش موديل. الموديل بيفضل للكلام: السؤال
+   اللي مالوش فعل (اشرحلي، إيه الفرق بين...) بيروح للموديل زي الأول. */
+async function planFirst(q) {
+  let p = null;
+  try { p = await ain.plan.ask(q); } catch (e) { p = null; }
+  if (!p) return false;
+  if (!p.ok && p.unclear === 'action') return false;   // مفيش فعل: ده كلام، مش طلب
+  renderPlan(q, p);
+  return true;
+}
+
+function renderPlan(question, plan) {
+  const box = $('answer');
+  box.hidden = false;
+  $('answer-q').textContent = question;
+  $('answer-q').dir = 'auto';
+  const a = $('answer-a');
+  a.textContent = '';
+  a.dir = 'auto';
+
+  const head = document.createElement('div');
+  head.className = 'plan-head';
+  head.textContent = (S.lang === 'en' ? plan.message_en : plan.message_ar) || '';
+  a.appendChild(head);
+
+  const data = plan.plan || {};
+  if (plan.ok && data.moves) {
+    const list = document.createElement('div');
+    list.className = 'plan-list';
+    (data.steps || []).forEach(function (step) {
+      const row = document.createElement('div');
+      row.className = 'plan-row';
+      const n = document.createElement('span'); n.className = 'plan-name'; n.textContent = step.name;
+      const to = document.createElement('span'); to.className = 'plan-to'; to.textContent = step.relative;
+      row.appendChild(n); row.appendChild(to);
+      list.appendChild(row);
+    });
+    if (data.steps_cut) {
+      const more = document.createElement('div');
+      more.className = 'plan-row';
+      more.textContent = tr('plan.more', { n: num(data.steps_cut) });
+      list.appendChild(more);
+    }
+    a.appendChild(list);
+    if (data.new_dirs && data.new_dirs.length) {
+      const dirs = document.createElement('div');
+      dirs.className = 'plan-dirs';
+      dirs.textContent = tr('plan.newDirs', { n: num(data.new_dirs.length) }) + ' ' + data.new_dirs.join('، ');
+      a.appendChild(dirs);
+    }
+  }
+  if (plan.ok && !data.moves) {
+    const note = document.createElement('div');
+    note.className = 'plan-dirs';
+    note.textContent = tr('plan.readOnly');
+    a.appendChild(note);
+  }
+
+  /* الترجيع بيتعرض قبل التأكيد، مش بعده: لازم يشوف إزاي يرجع قبل ما يعمل. */
+  const undo = document.createElement('div');
+  undo.className = 'plan-undo';
+  undo.textContent = tr('plan.undo') + ' ' + ((plan.undo && (S.lang === 'en' ? plan.undo.hint_en : plan.undo.hint_ar)) || tr('plan.undoAfter'));
+  a.appendChild(undo);
+
+  const actions = document.createElement('div');
+  actions.className = 'plan-actions';
+  if (plan.ok) {
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'btn btn-primary';
+    go.textContent = tr('plan.confirm');
+    go.addEventListener('click', function () { applyPlan(plan); });
+    actions.appendChild(go);
+  }
+  const no = document.createElement('button');
+  no.type = 'button';
+  no.className = 'btn btn-ghost';
+  no.textContent = tr('plan.cancel');
+  no.addEventListener('click', function () { $('answer').hidden = true; });
+  actions.appendChild(no);
+  a.appendChild(actions);
+
+  $('basis').hidden = true;
+  $('answer-foot').textContent = '';
+}
+
+async function applyPlan(plan) {
+  const a = $('answer-a');
+  const actions = a.querySelector('.plan-actions');
+  if (actions) actions.remove();
+  const run = document.createElement('div');
+  run.className = 'plan-head';
+  run.textContent = tr('plan.running');
+  a.appendChild(run);
+  let r = null;
+  try { r = await ain.plan.apply(plan.apply_argv); } catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+  run.remove();
+  const done = document.createElement('div');
+  done.className = 'plan-head';
+  done.textContent = r && r.ok ? tr('plan.done') : tr('plan.failed', { v: (r && (r.error || r.code)) || '?' });
+  a.appendChild(done);
+  if (r && r.out) {
+    const out = document.createElement('pre');
+    out.className = 'plan-out';
+    out.dir = 'auto';
+    out.textContent = r.out;
+    a.appendChild(out);
+  }
+  /* الترجيع بعد التنفيذ: أمر المحرّك نفسه، وزرار بينفّذه. */
+  if (r && r.ok && r.undo) {
+    const box = document.createElement('div');
+    box.className = 'plan-actions';
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'btn';
+    back.textContent = tr('plan.undoNow');
+    back.addEventListener('click', async function () {
+      back.disabled = true;
+      const u = await ain.plan.apply(['do', 'undo', r.undo, '--yes']);
+      toast(u && u.ok ? tr('plan.undone') : tr('plan.failed', { v: (u && (u.error || u.code)) || '?' }));
+      back.remove();
+    });
+    box.appendChild(back);
+    a.appendChild(box);
+  }
+}
+
 async function ask() {
   if (S.busy) return;
   const q = $('q').value.trim();
@@ -268,6 +396,7 @@ async function ask() {
   $('btn-ask').textContent = tr('ask.working');
   const slow = setTimeout(function () { toast(tr('ask.loading')); }, 2500);
   try {
+    if (await planFirst(q)) return;
     const r = await ain.ask(q);
     if (!r || !r.ok) { toast(tr('toast.askFail', { v: (r && r.error) || '?' })); return; }
     renderAnswer(r.exchange);

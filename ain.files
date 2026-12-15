@@ -19,6 +19,7 @@ ain_mem.py
 ain_msg_en.py
 ain_obs.py
 ain_pack.py
+ain_plan.py
 ain_resolve.py
 ain_skill.py
 ain_ui.py

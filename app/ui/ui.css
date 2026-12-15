@@ -139,3 +139,14 @@ html[dir="ltr"] .working-steps{padding:0}
 
 .conf-val { font-weight: 700; color: #0b3d2c; font-variant-numeric: tabular-nums; }
 .conf-unit { opacity: 0.75; }
+
+/* ---------- الخطة ---------- */
+.plan-head{font-weight:600;margin-bottom:8px}
+.plan-list{margin:6px 0 10px;max-height:260px;overflow:auto}
+.plan-row{display:flex;gap:10px;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--line-2);font-size:13px}
+.plan-name{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plan-to{color:var(--ink-2);font-size:12px}
+.plan-dirs{font-size:12px;color:var(--ink-2);margin:6px 0}
+.plan-undo{font-size:12px;color:var(--ink-2);background:var(--line-2);border-radius:8px;padding:8px 10px;margin:10px 0}
+.plan-actions{display:flex;gap:10px;margin-top:10px}
+.plan-out{max-height:220px;overflow:auto;font-size:12px;background:var(--line-2);border-radius:8px;padding:10px;white-space:pre-wrap;margin:8px 0}

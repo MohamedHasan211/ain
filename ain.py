@@ -1021,6 +1021,32 @@ def cmd_bench(args):
 
 
 # ---------------------------------------------------------------- cli
+
+def cmd_ask_plan(args):
+    """جملة عربي → خطة على الجهاز. مفيش موديل، ومفيش تنفيذ: الخطة بس.
+
+    اللي بيرجع: الفعل اللي اتفهم، والفولدر، والخطة كبيانات، والأمر اللي
+    بيتنفّذ (apply_argv)، وأمر الترجيع. ولو حاجة مش مفهومة، بيقول أي حاجة،
+    بدل ما يرد إجابة عامة.
+    """
+    import ain_plan
+    text = args.sentence if isinstance(args.sentence, str) else " ".join(args.sentence or [])
+    result = ain_plan.plan(text)
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result.get("ok") else 2
+    lang = "ar"
+    try:
+        from ain_io import decide_lang
+        lang = decide_lang(os.environ.get("AIN_LANG") or "auto")
+    except Exception:
+        pass
+    for line in ain_plan.describe(result, lang=lang):
+        say(line)
+    if not result.get("ok"):
+        return 2
+    return 0
+
 def cmd_doctor(args):
     """يفحص النسخة المتسطّبة: كل وحدة بتتحمّل؟ والبارسر بيتبني؟ لو لأ، بيقول أنهي وحدة."""
     here = os.path.dirname(os.path.abspath(__file__))
@@ -1181,6 +1207,11 @@ def build_parser():
     ain_skill.add_subcommands(sub)
     import ain_win
     ain_win.add_subcommands(sub)
+    pp = sub.add_parser("ask-plan", help="جملة عربي تتحوّل لخطة على الجهاز، من غير موديل")
+    pp.add_argument("sentence", nargs="+")
+    pp.add_argument("--json", action="store_true", help="الخطة كبيانات، للشاشة")
+    pp.set_defaults(func=cmd_ask_plan)
+
     pc = sub.add_parser("config", help="أماكن البيانات: list / set")
     pc.add_argument("action", nargs="?", default="list", choices=["list", "set"])
     pc.add_argument("key", nargs="?", default=None)

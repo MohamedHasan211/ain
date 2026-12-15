@@ -276,6 +276,43 @@ def read_log(path):
 
 
 # ------------------------------------------------------------------ organize
+def organize_plan(folder, by="type"):
+    """خطة الترتيب كبيانات، من غير أي طباعة ومن غير أي حركة.
+
+    الأمر (`ain do organize`) وشاشة السؤال (`ain ask-plan`) بياخدوا نفس الخطة
+    من هنا، عشان اللي بيتعرض على الشاشة هو اللي بيتنفّذ بالظبط.
+    """
+    scanned_at, index = index_info()
+    found, skipped = loose_files(folder)
+    items = []
+    for path, name, st in found:
+        info = index.get(path)
+        mtime = st.st_mtime
+        size = st.st_size
+        from_index = False
+        if info and abs(info.get("m", 0) - st.st_mtime) < 1 and info.get("s") == st.st_size:
+            mtime = info["m"]
+            size = info["s"]
+            from_index = True
+        parts = [ORGANIZED]
+        if by in ("type", "type-year"):
+            parts.append(type_of(name))
+        if by in ("year", "type-year"):
+            parts.append(year_of(mtime))
+        target_dir = os.path.join(folder, *parts)
+        items.append({"src": path, "name": name, "dir": target_dir,
+                      "s": size, "m": mtime, "index": from_index})
+    return {
+        "folder": folder,
+        "by": by,
+        "scanned_at": scanned_at,
+        "items": items,
+        "skipped": skipped,
+        "total": sum(item["s"] for item in items),
+        "new_dirs": sorted({item["dir"] for item in items if not os.path.isdir(item["dir"])}),
+    }
+
+
 def cmd_organize(args):
     folder = os.path.abspath(os.path.expanduser(args.folder))
     if not os.path.isdir(folder):
@@ -289,8 +326,9 @@ def cmd_organize(args):
         return 2
 
     by = args.by
-    scanned_at, index = index_info()
-    found, skipped = loose_files(folder)
+    built = organize_plan(folder, by)
+    scanned_at, skipped = built["scanned_at"], built["skipped"]
+    found = built["items"]
 
     say("عين: ترتيب فولدر")
     say("  الفولدر: %s" % folder)
@@ -307,29 +345,9 @@ def cmd_organize(args):
         say(READONLY_NOTE)
         return 0
 
-    plan = []
-    for path, name, st in found:
-        info = index.get(path)
-        mtime = st.st_mtime
-        size = st.st_size
-        from_index = False
-        if info and abs(info.get("m", 0) - st.st_mtime) < 1 and info.get("s") == st.st_size:
-            mtime = info["m"]
-            size = info["s"]
-            from_index = True
-        parts = [ORGANIZED]
-        if by in ("type", "type-year"):
-            parts.append(type_of(name))
-        if by in ("year", "type-year"):
-            parts.append(year_of(mtime))
-        target_dir = os.path.join(folder, *parts)
-        plan.append({
-            "src": path, "name": name, "dir": target_dir,
-            "s": size, "m": mtime, "index": from_index,
-        })
-
-    total = sum(p["s"] for p in plan)
-    new_dirs = sorted({p["dir"] for p in plan if not os.path.isdir(p["dir"])})
+    plan = found
+    total = built["total"]
+    new_dirs = built["new_dirs"]
 
     say("الخطة: %s هتتحرك، إجمالي %s." % (files_word(len(plan)), human(total)))
     # المسارات اللي تحت دي فيها أسماء فولدرات عربي، وده مش سطر لسه مااتترجمش:
