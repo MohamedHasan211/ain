@@ -3645,6 +3645,15 @@ def test_a_sentence_becomes_a_plan_and_the_plan_is_what_runs():
         check(code == 0, "the sentence did not become a plan: %s" % out[-400:])
         plan = _json.loads([l for l in out.split("\n") if l.strip().startswith("{")][-1])
         check(plan["ok"] is True and plan["action"] == "organize", "the action was not understood")
+        # سطر الترجيع اللي الشاشة بتعرضه: المحرّك بيرجّعه كامل بعلامته، فالواجهة
+        # بتحطه زي ما هو. لو المحرّك رجّع سطر من غير العلامة، الكارت هيبقى ناقص.
+        undo = plan["undo"]
+        check(undo["hint_en"].startswith("To take it back:"),
+              "the English undo line does not open with its label: %r" % undo["hint_en"])
+        check(undo["hint_ar"].startswith("الترجيع:"),
+              "the Arabic undo line does not open with its label: %r" % undo["hint_ar"])
+        check(undo["hint_en"].count("To take it back:") == 1,
+              "the English undo line says its label twice: %r" % undo["hint_en"])
         check(plan["folder"] == os.path.abspath(work), "the folder in the sentence was not read: %r" % plan["folder"])
         check(plan["plan"]["moves"] == 3, "the plan counts %r moves, expected 3" % plan["plan"]["moves"])
         # الأمر اللي بيتنفّذ بيحمل نفس --by اللي الخطة اتحسبت بيه

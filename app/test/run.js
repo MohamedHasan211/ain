@@ -284,6 +284,43 @@ test('كل نص على الشاشة موجود بالعربي والإنجليز
   assert.deepStrictEqual(i18n.missingKeys(), []);
 });
 
+/* ---------- كارت الخطة: سطر الترجيع ---------- */
+/* الكارت كان بيقول "To take it back: To take it back: ..." لأن المحرّك بيرجّع
+   السطر كامل بعلامته، والواجهة كانت بتحط العلامة تاني. الاختبار بيحمّل
+   app.js في سياق وهمي ويسأل الدالة اللي بتبني السطر، بالسطر الحقيقي اللي
+   المحرّك بيرجّعه. */
+function loadUi() {
+  const vm = require('vm');
+  const src = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
+  const ctx = {
+    document: { addEventListener: function () {}, getElementById: function () { return null; },
+      createElement: function () { return { appendChild: function () {}, classList: { toggle: function () {} } }; } },
+    t: i18n.t,
+    window: {},
+    console: console
+  };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  return ctx;
+}
+
+test('سطر الترجيع على الكارت بيقول العلامة مرة واحدة', function () {
+  const ui = loadUi();
+  const hintEn = 'To take it back: ain do undo "<log file>" --yes - the log path is printed when it finishes.';
+  const hintAr = 'الترجيع: ain do undo "<ملف اللوج>" --yes — ورقم اللوج بيطلع آخر التنفيذ.';
+  const en = ui.undoLine({ undo: { hint_en: hintEn, hint_ar: hintAr } }, 'en');
+  assert.strictEqual(en, hintEn, 'الواجهة غيّرت السطر اللي المحرّك رجّعه');
+  assert.strictEqual((en.match(/To take it back:/g) || []).length, 1,
+    'العلامة مكررة في السطر الإنجليزي: ' + en);
+  const ar = ui.undoLine({ undo: { hint_en: hintEn, hint_ar: hintAr } }, 'ar');
+  assert.strictEqual((ar.match(/الترجيع:/g) || []).length, 1,
+    'العلامة مكررة في السطر العربي: ' + ar);
+  const bare = ui.undoLine({ undo: null }, 'en');
+  assert.ok(/^To take it back: /.test(bare), 'السطر البديل مش بيبدأ بالعلامة: ' + bare);
+  assert.strictEqual((bare.match(/To take it back:/g) || []).length, 1,
+    'السطر البديل فيه العلامة مرتين: ' + bare);
+});
+
 test('مفيش نص عربي في نسخة الإنجليزي', function () {
   const ar = i18n.STRINGS.ar;
   Object.keys(ar).forEach(function (k) {

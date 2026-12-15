@@ -273,6 +273,17 @@ async function planFirst(q) {
   return true;
 }
 
+/* سطر الترجيع اللي بيتعرض على الكارت، قبل التنفيذ وبعده.
+   المحرّك بيرجّع السطر كامل جاهز وبيبدأ بعلامته ("الترجيع:" / "To take it back:"),
+   فمش بنحط العلامة تاني من عندنا: قبل كده كانت بتطلع مرتين، والكارت كان بيقول
+   "To take it back: To take it back: ...". لو مفيش سطر من المحرّك، بنبنيه من
+   القاعدتين. */
+function undoLine(plan, lang) {
+  const hint = plan && plan.undo && (lang === 'en' ? plan.undo.hint_en : plan.undo.hint_ar);
+  if (hint) return hint;
+  return t(lang, 'plan.undo') + ' ' + t(lang, 'plan.undoAfter');
+}
+
 function renderPlan(question, plan) {
   const box = $('answer');
   box.hidden = false;
@@ -309,7 +320,8 @@ function renderPlan(question, plan) {
     if (data.new_dirs && data.new_dirs.length) {
       const dirs = document.createElement('div');
       dirs.className = 'plan-dirs';
-      dirs.textContent = tr('plan.newDirs', { n: num(data.new_dirs.length) }) + ' ' + data.new_dirs.join('، ');
+      dirs.textContent = tr('plan.newDirs', { n: num(data.new_dirs.length) }) + ' ' +
+        data.new_dirs.join(S.lang === 'en' ? ', ' : '، ');
       a.appendChild(dirs);
     }
   }
@@ -323,7 +335,7 @@ function renderPlan(question, plan) {
   /* الترجيع بيتعرض قبل التأكيد، مش بعده: لازم يشوف إزاي يرجع قبل ما يعمل. */
   const undo = document.createElement('div');
   undo.className = 'plan-undo';
-  undo.textContent = tr('plan.undo') + ' ' + ((plan.undo && (S.lang === 'en' ? plan.undo.hint_en : plan.undo.hint_ar)) || tr('plan.undoAfter'));
+  undo.textContent = undoLine(plan, S.lang);
   a.appendChild(undo);
 
   const actions = document.createElement('div');
