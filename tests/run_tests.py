@@ -1607,7 +1607,7 @@ def test_installer_hardening_stays_in_place():
     check(src.index("Get-FileHash") < src.index("Expand-Archive"),
           "the archive is unpacked before its hash is checked")
     # الملف لازم يكون جواه اللي لازم يكون جواه
-    for rel in ("Ain.exe", "ui-manifest.json", "python.exe"):
+    for rel in ("Ain.exe", "ui-manifest.json", "python.exe", "ain_core.py"):
         check(rel in src, "the installer does not check for %s inside the archive" % rel)
     # PATH عضوية بالقطع، مش مطابقة نمط
     check("-split ';'" in src, "PATH membership is still a wildcard match")
@@ -3596,6 +3596,35 @@ def test_the_installer_swaps_one_folder_and_never_touches_his_data():
               "the installer does not check that the archive contains %s" % need)
     check("engine" in text and "ain.py" in text,
           "the installer does not check that the archive contains the engine")
+
+
+@test
+def test_the_engine_imports_itself_from_where_it_lands():
+    """المحرّك لازم يشتغل على بايثون النسخة، مش على بايثون عادي بس.
+
+    بايثون المضمّن (embeddable) بيقرا python312._pth، وده بيلغي إضافة فولدر
+    السكربت لـsys.path. الاختبار بيشغّل ain.py بالظبط في الحالة دي (-I، من
+    غير فولدر السكربت في sys.path)، وده اللي وقع في أول تثبيت حقيقي:
+    ModuleNotFoundError: No module named 'ain_core'، والملفات كلها موجودة.
+    """
+    script = os.path.join(ROOT, "ain.py")
+    code = ("import sys, runpy;"
+            "sys.argv = ['ain.py', '--version'];"
+            "runpy.run_path(r'%s', run_name='__main__')" % script)
+    proc = subprocess.run([sys.executable, "-I", "-c", code],
+                          cwd=tempfile.gettempdir(), capture_output=True, timeout=120)
+    out = (proc.stdout or b"").decode("utf-8", "replace") + (proc.stderr or b"").decode("utf-8", "replace")
+    check(proc.returncode == 0,
+          "the engine does not run without its folder on sys.path (exit %d): %s"
+          % (proc.returncode, out[-400:]))
+    check("ModuleNotFoundError" not in out, "the engine cannot import its own modules: %s" % out[-300:])
+    check("ain " in out, "the engine ran but did not print its version: %s" % out[-200:])
+    # والترتيب في الملف: الفولدر بيتضاف قبل أول import من المحرّك
+    src = open(script, encoding="utf-8").read()
+    at_path = src.index("sys.path.insert(0, _HERE)")
+    at_import = src.index("from ain_core import")
+    check(at_path < at_import,
+          "the engine imports ain_core before it puts its own folder on sys.path")
 
 
 @test
