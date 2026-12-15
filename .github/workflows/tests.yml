@@ -149,49 +149,49 @@ jobs:
           case "$out" in
             *Traceback*) echo "ain live status printed a traceback"; exit 1 ;;
           esac
-      - name: the documented install line, exactly as documented
+      - name: the installer refuses what it cannot verify
         if: runner.os == 'Windows'
-        shell: powershell
+        shell: pwsh
+        env:
+          AIN_LANG: ar
         run: |
-          # السطر اللي في README وفي هيدر install.ps1 بيتنفّذ هنا زي ما هو، على ويندوز
-          # حقيقي، في LOCALAPPDATA مؤقت عشان مايتلخبطش مع أي خطوة تانية.
-          # ده الاختبار اللي كان ناقص: install.yml بينده install.ps1 بـ -File، فمسار
-          # irm | iex نفسه ماكانش متغطّي، وهو اللي وقع على جهاز المستخدم.
-          $ErrorActionPreference = 'Continue'
-          Write-Host "powershell $($PSVersionTable.PSVersion)"
-          $url = 'https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1'
-          $scratch = Join-Path $env:RUNNER_TEMP 'ain-doc-line'
-          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
-          # تشخيص: إيه اللي irm بيرجّعه فعلًا، وأول سطر لوحده بيتنفّذ ولا لأ.
-          $probe = irm $url
-          $isArray = $probe -is [array]
-          if ($isArray) { $first = [string]$probe[0] } else { $first = ("$probe" -split "`r?`n")[0] }
-          $codes = (($first.ToCharArray() | Select-Object -First 3 | ForEach-Object { [int]$_ }) -join ',')
-          $line1 = 'runs clean'
-          try { Invoke-Expression $first } catch { $line1 = "fails: $($_.Exception.Message)" }
-          Write-Host "irm: $($probe.GetType().Name) is-array=$isArray count=$(@($probe).Count) first code points $codes"
-          Write-Host "line 1 on its own: $line1"
-          $env:LOCALAPPDATA = $scratch
-          # ---------- السطر المنشور، من غير أي تغيير ----------
-          $p = Join-Path $env:TEMP 'ain-install.ps1'; irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
-          # ----------------------------------------------------
-          $exe = Join-Path $scratch 'ain\ain.cmd'
-          $landed = Test-Path $exe
-          $v = ''
-          if ($landed) { $v = (& $exe --version 2>&1 | Out-String).Trim() }
-          Write-Host "installed file present: $landed"
-          Write-Host "installed copy says: $v"
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @(
-            '### the documented install line (Windows)',
-            '',
-            "powershell: $($PSVersionTable.PSVersion)",
-            "irm returns: $($probe.GetType().Name), is-array=$isArray, count=$(@($probe).Count), first line code points: $codes",
-            "line 1 on its own: $line1",
-            "installed file present: $landed",
-            "installed copy says: $v"
-          )
-          if (-not $landed) { Write-Host "the documented line installed nothing"; exit 1 }
-          if ($v -notmatch 'ain ') { Write-Host "the installed copy does not answer --version"; exit 1 }
+          # الإنستولر بقى بياخد ملف الإصدار. الفحص الكامل (تثبيت حقيقي، تحديث
+          # فوقه، نسخة احتياطية، والبيانات مااتلمستش) في build-windows.yml على
+          # الملف اللي بيتنشر فعلاً. هنا الجزء اللي لازم يفشل: ملف مش مطابق
+          # لبصمته، وملف مطابق لكن اللي جواه مش برنامج شغال.
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'ain-refuse-test'
+          $install = Join-Path $root 'install'
+          $src = Join-Path $root 'src'
+          New-Item -ItemType Directory -Force -Path $install, $src | Out-Null
+
+          # ملف بالشكل اللي الإنستولر بيتأكد منه، ومحتواه مش برنامج.
+          New-Item -ItemType Directory -Force -Path (Join-Path $src 'Ain/resources/app/engine') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $src 'Ain/resources/app/python') | Out-Null
+          Set-Content -LiteralPath (Join-Path $src 'Ain/Ain.exe') -Value 'not a program' -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $src 'Ain/resources/app/ui-manifest.json') -Value '{}' -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $src 'Ain/resources/app/package.json') -Value '{"version":"0.0.1"}' -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $src 'Ain/resources/app/engine/ain.py') -Value 'print(1)' -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $src 'Ain/resources/app/python/python.exe') -Value 'not python' -Encoding ascii
+          $zip = Join-Path $root 'fake.zip'
+          Compress-Archive -Path (Join-Path $src 'Ain') -DestinationPath $zip -Force
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$sha  fake.zip" | Set-Content "$zip.sha256" -Encoding ASCII
+
+          Write-Host '--- a hash that does not match must be refused'
+          "0000000000000000000000000000000000000000000000000000000000000000  fake.zip" |
+            Set-Content "$zip.sha256" -Encoding ASCII
+          & pwsh -NoProfile -File ./install.ps1 -ZipPath $zip -InstallDir $install -NoStart
+          if ($LASTEXITCODE -eq 0) { throw 'the installer accepted a file whose hash does not match' }
+          if (Test-Path (Join-Path $install 'Ain.exe')) { throw 'a refused install put files in place anyway' }
+          if (Test-Path $install) { $n = @(Get-ChildItem $install -Force).Count; if ($n -gt 0) { throw "a refused install left $n entries behind" } }
+
+          Write-Host '--- the right hash but nothing that runs must be refused too'
+          "$sha  fake.zip" | Set-Content "$zip.sha256" -Encoding ASCII
+          & pwsh -NoProfile -File ./install.ps1 -ZipPath $zip -InstallDir $install -NoStart
+          if ($LASTEXITCODE -eq 0) { throw 'the installer called an install complete although the engine does not run' }
+          if (Test-Path (Join-Path $install 'Ain.exe')) { throw 'a failed fresh install left a half install behind' }
+          Write-Host 'the installer refused both, and left nothing behind'
 
       - name: ain doctor on a real Windows runner
         if: runner.os == 'Windows'

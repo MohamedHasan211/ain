@@ -10,6 +10,11 @@ on:
         description: 'Version to publish, like v0.1.0'
         required: true
         type: string
+      publish:
+        description: 'اكتب true لو عايز ينشر الإصدار فعلاً. سايبه فاضي = بيلد واختبار بس، مفيش نشر.'
+        required: false
+        default: 'false'
+        type: string
 
 permissions:
   contents: write
@@ -195,10 +200,9 @@ jobs:
           # البيلد بيفشل هنا مش على جهاز محمد بعد شهر.
           node -e "const u=require('./app/updater.js'); const v=u.verifyTree('Ain/resources/app', process.env.AIN_VER.replace(/^v/,'')); if(!v.ok){ console.error(JSON.stringify(v)); process.exit(1);} console.log('tree verified: '+v.files+' files, '+v.hashed+' hashed');"
 
-      - name: Zip and publish
+      - name: Zip
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           $ver = "$env:INPUT_VERSION".Trim().TrimStart('v')
@@ -206,6 +210,81 @@ jobs:
           Compress-Archive -Path Ain -DestinationPath $name -CompressionLevel Optimal
           $sha = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
           "$sha  $name" | Set-Content "$name.sha256" -Encoding ASCII
+          Write-Host "zip: $name ($([math]::Round((Get-Item $name).Length / 1MB, 1)) MB)"
+
+      # الاختبار اللي بيعدّي على نفس السكربت اللي هيستخدمه محمد، على الملف اللي
+      # بيتنشر فعلاً: نفس التحقق من البصمة، نفس النسخة الاحتياطية، نفس التبديل.
+      # التثبيت الوهمي في RUNNER_TEMP، وملف في مجلد البيانات بيتحط قبل وبيتأكد
+      # إنه زي ما هو بعد: التثبيت مابيلمسش بياناته.
+      - name: Install from the built zip, the way a person would
+        shell: pwsh
+        env:
+          AIN_LANG: ar
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "$env:INPUT_VERSION".Trim().TrimStart('v')
+          $zip = Join-Path (Get-Location) "Ain-App-$ver.zip"
+          if (-not (Test-Path $zip)) { throw "the zip is not here: $zip" }
+          $root = Join-Path $env:RUNNER_TEMP 'ain-install-test'
+          $install = Join-Path $root 'install'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+
+          # علامة في مجلد البيانات: لازم تفضل زي ما هي بعد أي تثبيت.
+          $data = Join-Path $env:USERPROFILE '.ain'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $marker = Join-Path $data 'installer-must-not-touch-me.txt'
+          Set-Content -LiteralPath $marker -Value 'his data' -Encoding UTF8
+          $markerHash = (Get-FileHash $marker -Algorithm SHA256).Hash
+
+          Write-Host '--- first install (nothing there yet)'
+          & pwsh -NoProfile -File ./install.ps1 -ZipPath $zip -InstallDir $install -NoStart
+          if ($LASTEXITCODE -ne 0) { throw "the installer failed on a fresh install (exit $LASTEXITCODE)" }
+          foreach ($rel in @('Ain.exe', 'resources\app\ui-manifest.json', 'resources\app\engine\ain.py',
+                             'resources\app\python\python.exe', 'ain.cmd')) {
+            if (-not (Test-Path (Join-Path $install $rel))) { throw "after install, $rel is missing" }
+          }
+          $installedVer = (Get-Content (Join-Path $install 'resources\app\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if ("$installedVer" -ne $ver) { throw "installed version is $installedVer, expected $ver" }
+
+          Write-Host '--- second install over the top (this is an update)'
+          & pwsh -NoProfile -File ./install.ps1 -ZipPath $zip -InstallDir $install -NoStart
+          if ($LASTEXITCODE -ne 0) { throw "the installer failed on an update (exit $LASTEXITCODE)" }
+          $backups = @(Get-ChildItem -Path $root -Filter 'install-backup-*' -Directory)
+          if ($backups.Count -lt 1) { throw 'the update left no backup of the previous install' }
+          Write-Host "backups kept: $($backups.Count)"
+
+          Write-Host '--- a file whose hash does not match must not be installed'
+          $bad = Join-Path $root 'tampered.zip'
+          Copy-Item $zip $bad -Force
+          $bytes = [IO.File]::ReadAllBytes($bad)
+          $bytes[100] = [byte]($bytes[100] -bxor 0xFF)
+          [IO.File]::WriteAllBytes($bad, $bytes)
+          Copy-Item "$zip.sha256" "$bad.sha256" -Force
+          $before = (Get-FileHash (Join-Path $install 'Ain.exe') -Algorithm SHA256).Hash
+          & pwsh -NoProfile -File ./install.ps1 -ZipPath $bad -InstallDir $install -NoStart
+          $code = $LASTEXITCODE
+          if ($code -eq 0) { throw 'the installer accepted a file that does not match its hash' }
+          $after = (Get-FileHash (Join-Path $install 'Ain.exe') -Algorithm SHA256).Hash
+          if ($before -ne $after) { throw 'a refused install changed the installed copy anyway' }
+
+          # البيانات: مااتلمستش في التلاتة
+          if (-not (Test-Path $marker)) { throw 'the installer removed the data folder' }
+          if ((Get-FileHash $marker -Algorithm SHA256).Hash -ne $markerHash) { throw 'the installer changed his data' }
+
+          Write-Host ''
+          Write-Host 'the installer worked: fresh install, update with a backup, tampered file refused, data untouched'
+
+      - name: Publish
+        if: ${{ github.event.inputs.publish == 'true' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ver = "$env:INPUT_VERSION".Trim().TrimStart('v')
+          $name = "Ain-App-$ver.zip"
+          $sha = (Get-Content "$name.sha256" -Raw).Split(' ')[0]
           # خلاصة التحديث اللي التطبيق بيقراها. الرابط ثابت في كل إصدار:
           # releases/latest/download/Ain-update.json — ومن غير أي توكن.
           $size = (Get-Item $name).Length
@@ -219,4 +298,37 @@ jobs:
             at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
           }
           ($o | ConvertTo-Json) | Set-Content 'Ain-update.json' -Encoding UTF8
-          gh release create "$env:INPUT_VERSION" "$name" "$name.sha256" "Ain-update.json" --title "عين $ver" --notes "نسخة النافذة: الشاشة الأولى (اسأل)."
+
+          # ملاحظات الإصدار: قسم تركيب قصير بسطر واحد يتنسخ زي ما هو، زي
+          # اللي في راكزا. السطر بياخد الإنستولر من ملفات الإصدار نفسه
+          # (latest/download)، فمفيش نسخة تانية من السكربت في مكان تاني.
+          # سطور array مش here-string: الـYAML بيتطلب إن كل سطر في البلوك
+          # مزوّح بنفس المقدار، والـhere-string كان بيبدأ من أول العمود.
+          $line = '$p = Join-Path $env:TEMP ''ain-install.ps1''; irm https://github.com/' +
+                  $env:GITHUB_REPOSITORY + '/releases/latest/download/install.ps1 -OutFile $p; ' +
+                  'powershell -NoProfile -ExecutionPolicy Bypass -File $p'
+          $lines = @(
+            "نسخة عين $ver — النافذة (شاشة اسأل).",
+            "",
+            "## التركيب (ويندوز ١٠ أو أحدث، PowerShell)",
+            "",
+            '```powershell',
+            $line,
+            '```',
+            "",
+            "اللي بيعمله: بينزّل الملف ده وبصمته (.sha256)، بيتأكد من البصمة قبل أي حاجة،",
+            "بيقفل عين لو شغال، بيعمل نسخة احتياطية من التثبيت القديم، بيبدّل، بيتأكد إن",
+            "النسخة الجديدة بتشتغل، وبيرجع يفتح عين. لو أي خطوة فشلت، القديم بيرجع وبيقولك.",
+            "",
+            "بياناتك في %USERPROFILE%\.ain (الفهرس، الذاكرة، اللوجات، الأهداف) ما بتتلمسش.",
+            "",
+            "## الملفات",
+            "- `Ain-App-$ver.zip` — البرنامج كامل، وبصمته في `.zip.sha256`.",
+            "- `install.ps1` — نفس السطر اللي فوق بينزّله من هنا.",
+            "- `Ain-update.json` — خلاصة التحديث اللي النسخة المتسطّبة بتقراها."
+          )
+          Set-Content -LiteralPath 'release-notes.md' -Value ($lines -join "`n") -Encoding UTF8
+
+          # install.ps1 بيتنشر مع الملفات: السطر في الملاحظات بياخده من هنا،
+          # فمفيش نسخة تانية منه في الريبو تختلف عن اللي الناس بتشغّله.
+          gh release create "$env:INPUT_VERSION" "$name" "$name.sha256" "Ain-update.json" "install.ps1" --title "عين $ver" --notes-file release-notes.md
