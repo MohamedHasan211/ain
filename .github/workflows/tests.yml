@@ -28,6 +28,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      # حارس كود الخروج في وركفلو التسطيب: ملف صغير لوحده، مش جوه run_tests.py
+      # (الملف الكبير مش بيتنشر من محرّر جيت هاب، فالحارس كان بيضيع).
+      - name: Workflow exit-code guard
+        shell: bash
+        run: python tests/test_workflow_exit_codes.py
       - name: which python actually ran
         shell: bash
         run: |
