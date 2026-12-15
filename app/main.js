@@ -392,6 +392,29 @@ ipcMain.handle('update:apply', async function () {
   return { ok: true, version: c.update.version };
 });
 
+/* التنزيل والتحضير: الملف بيتنزّل ويتحقق من بصمته، وبيتفك جوه .ain-update في
+   مكان التثبيت، والشجرة كلها بتتحقق قبل أي كلام عن تبديل. التطبيق اللي شغال
+   مابيتلمسش هنا خالص: التبديل في update:apply، وهو اللي بيقفل ويرجع يفتح. */
+ipcMain.handle('update:download', async function () {
+  const cur = app.getVersion();
+  const c = await updater.check({ current: cur });
+  if (!c.ok) return c;
+  if (!c.update) return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').' };
+  if (!app.isPackaged) {
+    return { ok: false, code: 'NOT_INSTALLED',
+      error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.' };
+  }
+  const installDir = path.dirname(process.resourcesPath);
+  const dl = await updater.download(c.update, {
+    dir: path.join(installDir, '.ain-update', 'download'),
+    onProgress: function (p) { send('update:progress', p); }
+  });
+  if (!dl.ok) return dl;
+  const st = await updater.stage(c.update, { installDir: installDir, zipFile: dl.file });
+  if (!st.ok) return st;
+  return { ok: true, version: c.update.version, dir: st.dir, files: st.files, hashed: st.hashed };
+});
+
 ipcMain.handle('update:last', function () { return updater.readLast(updaterDir()); });
 
 ipcMain.handle('update:status', function () {

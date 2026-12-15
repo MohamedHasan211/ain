@@ -3509,6 +3509,34 @@ def test_every_version_is_pinned_in_one_place_and_the_files_agree():
 
 
 @test
+def test_every_channel_the_window_calls_has_a_handler():
+    """كل قناة في preload ليها مستمع في main — وإلا الزرار بيفضل يضغط على الفاضي.
+
+    اللي حصل: شاشة التحديث بتنادي update.download، وpreload بيعمل invoke
+    لـ'update:download'، ومفيش ipcMain.handle ليه في main. فالزرار بيوعد
+    بالتنزيل وبيرمي، والتحديث مابينزّلش حاجة أصلاً.
+    """
+    import re as _re
+    preload = open(os.path.join(ROOT, "app", "preload.js"), encoding="utf-8").read()
+    main = open(os.path.join(ROOT, "app", "main.js"), encoding="utf-8").read()
+    called = set(_re.findall(r"ipcRenderer\.invoke\('([^']+)'", preload))
+    called |= set(_re.findall(r'ipcRenderer\.invoke\("([^"]+)"', preload))
+    handled = set(_re.findall(r"ipcMain\.handle\('([^']+)'", main))
+    handled |= set(_re.findall(r'ipcMain\.handle\("([^"]+)"', main))
+    check(len(called) >= 8, "only %d channels found in preload" % len(called))
+    missing = sorted(called - handled)
+    check(not missing, "the window calls channels nothing handles: %s" % ", ".join(missing))
+    # والتحديث على وجه الخصوص: تنزيل وتحضير، مش فحص بس
+    check("update:download" in handled,
+          "the update button has no download handler, so it can only check")
+    # والشاشة فعلاً بتنزّل قبل ما تطبّق
+    ui = open(os.path.join(ROOT, "app", "ui", "app.js"), encoding="utf-8").read()
+    check("ain.update.download()" in ui, "the update screen never asks for the download")
+    check(ui.index("ain.update.download()") < ui.index("ain.update.apply()"),
+          "the update screen applies before it downloads")
+
+
+@test
 def test_every_reader_of_the_version_file_states_its_encoding():
     """versions.json فيه عربي، فأي قارئ ليه لازم يقول الترميز.
 
