@@ -28,6 +28,9 @@ function createStore(opts) {
   const dir = opts.dir;
   const settingsFile = path.join(dir, 'settings.json');
   const historyFile = path.join(dir, 'exchanges.json');
+  /* إشارات بتتقال مرة واحدة بس: "النافذة راحت للتراي"، "الخطة اللي كانت
+     مستنية اتفرضت". في ملف لوحده، عشان ضبط الإعدادات ما يمسحهاش. */
+  const flagsFile = path.join(dir, 'flags.json');
 
   function settings() {
     const s = readJson(settingsFile, {}) || {};
@@ -70,6 +73,29 @@ function createStore(opts) {
     return row;
   }
 
+  function flags() {
+    const f = readJson(flagsFile, {});
+    return f && typeof f === 'object' ? f : {};
+  }
+
+  function flag(name) {
+    return Boolean(flags()[String(name)]);
+  }
+
+  /* بترجع true أول مرة بس. اللي بيتقال مرة واحدة بيسأل الدالة دي. */
+  function setFlag(name, value) {
+    const f = flags();
+    f[String(name)] = value === undefined ? true : Boolean(value);
+    writeJsonAtomic(flagsFile, f);
+    return f[String(name)];
+  }
+
+  function sayOnce(name) {
+    if (flag(name)) return false;
+    setFlag(name, true);
+    return true;
+  }
+
   function clearExchanges() {
     writeJsonAtomic(historyFile, { items: [] });
     return { ok: true };
@@ -77,7 +103,9 @@ function createStore(opts) {
 
   return { settings: settings, setSettings: setSettings, exchanges: exchanges,
     addExchange: addExchange, clearExchanges: clearExchanges,
-    files: { settings: settingsFile, history: historyFile }, MAX_EXCHANGES: MAX_EXCHANGES };
+    flags: flags, flag: flag, setFlag: setFlag, sayOnce: sayOnce,
+    files: { settings: settingsFile, history: historyFile, flags: flagsFile },
+    MAX_EXCHANGES: MAX_EXCHANGES };
 }
 
 module.exports = { createStore: createStore, readJson: readJson, writeJsonAtomic: writeJsonAtomic, MAX_EXCHANGES: MAX_EXCHANGES };

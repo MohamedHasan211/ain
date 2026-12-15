@@ -914,6 +914,151 @@ test('السيرفر اللي بيرفض الاستكمال (٢٠٠) بيعيد 
   for (let i = 0; i < payload.length; i++) if (got[i] !== payload[i]) assert.fail('بايت مختلف عند ' + i);
 });
 
+/* ---------- العميل الخلفي ---------- */
+/* العملية اللي بتفضل شغالة بعد ما النافذة تتقفل. الحاجات اللي بتتحمي هنا هي
+   اللي لو اتكسرت تبقى خطيرة: الباب (توكن وهوست)، إن العملية واحدة مش اتنين،
+   وإن خطة اترفضت ما تضعش لما العملية تقع. */
+const agentMod = require(path.join(ROOT, 'agent.js'));
+
+function agentReq(port, method, route, token, body, hostHeader) {
+  const http = require('http');
+  return new Promise(function (resolve) {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8');
+    const headers = { host: hostHeader || ('127.0.0.1:' + port) };
+    if (token) headers['x-ain-token'] = token;
+    if (payload) { headers['content-type'] = 'application/json'; headers['content-length'] = payload.length; }
+    const req = http.request({ host: '127.0.0.1', port: port, path: route, method: method, headers: headers, timeout: 3000 },
+      function (res) {
+        const chunks = [];
+        res.on('data', function (c) { chunks.push(c); });
+        res.on('end', function () {
+          let json = null;
+          try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) {}
+          resolve({ status: res.statusCode, json: json });
+        });
+      });
+    req.on('error', function (e) { resolve({ status: 0, error: e.message }); });
+    req.on('timeout', function () { try { req.destroy(); } catch (e) {} resolve({ status: 0, error: 'timeout' }); });
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function startAgent(dir) {
+  const a = agentMod.createAgent({ home: dir, version: '0.1.4' });
+  return new Promise(function (resolve) { a.start(function (r) { resolve({ agent: a, res: r }); }); });
+}
+
+function stopAgent(a) { return new Promise(function (resolve) { a.stop(function () { resolve(); }); }); }
+
+test('العميل الخلفي: من غير توكن مفيش رد، وبالتوكن الغلط كمان', async function () {
+  const dir = tmp('ain-agent-');
+  const s = await startAgent(dir);
+  try {
+    assert.strictEqual(s.res.ok, true, JSON.stringify(s.res));
+    const none = await agentReq(s.res.port, 'GET', '/state', null);
+    assert.strictEqual(none.status, 401, 'طلب من غير توكن عدّ');
+    const wrong = await agentReq(s.res.port, 'GET', '/state', 'deadbeef');
+    assert.strictEqual(wrong.status, 401, 'توكن غلط عدّ');
+    const good = await agentReq(s.res.port, 'GET', '/state', s.res.token);
+    assert.strictEqual(good.status, 200);
+    assert.strictEqual(good.json.ok, true);
+    assert.strictEqual(good.json.pid, process.pid);
+  } finally { await stopAgent(s.agent); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('العميل الخلفي: هوست غريب بيترفض (DNS rebinding)', async function () {
+  const dir = tmp('ain-agent-');
+  const s = await startAgent(dir);
+  try {
+    const evil = await agentReq(s.res.port, 'GET', '/state', s.res.token, undefined, 'evil.example:' + s.res.port);
+    assert.strictEqual(evil.status, 403, 'هوست من بره عدّ');
+    const okHost = await agentReq(s.res.port, 'GET', '/state', s.res.token, undefined, 'localhost:' + s.res.port);
+    assert.strictEqual(okHost.status, 200, 'localhost اترفض');
+  } finally { await stopAgent(s.agent); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('العميل الخلفي: ملف الاتصال مقفول على المستخدم وبيتشال لما العملية تقف', async function () {
+  const dir = tmp('ain-agent-');
+  const s = await startAgent(dir);
+  const file = path.join(dir, agentMod.AGENT_FILE);
+  try {
+    assert.ok(fs.existsSync(file), 'مفيش ملف اتصال');
+    if (process.platform !== 'win32') {
+      const mode = fs.statSync(file).mode & 0o777;
+      assert.strictEqual(mode, 0o600, 'الملف مفتوح لغيره: ' + mode.toString(8));
+    }
+    const written = agentMod.readAgentFile(dir);
+    assert.strictEqual(written.port, s.res.port);
+    assert.strictEqual(written.pid, process.pid);
+  } finally {
+    await stopAgent(s.agent);
+    assert.ok(!fs.existsSync(file), 'ملف الاتصال فضل بعد ما العملية قفلت');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('العميل الخلفي: عملية واحدة بس - التانية بتلاقي الأولى', async function () {
+  const dir = tmp('ain-agent-');
+  const first = await startAgent(dir);
+  try {
+    const second = await startAgent(dir);
+    try {
+      assert.strictEqual(second.res.ok, false, 'عملية تانية فتحت بورت تاني');
+      assert.strictEqual(second.res.code, 'ALREADY_RUNNING');
+      assert.strictEqual(second.res.port, first.res.port);
+    } finally { await stopAgent(second.agent); }
+  } finally { await stopAgent(first.agent); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('الخطة اللي اترفضت بتفضل بعد ما العملية تقع، وبتتعرض تاني', async function () {
+  const dir = tmp('ain-agent-');
+  const plan = { question: 'organise my Downloads folder', ok: true, action: 'organize',
+    apply_argv: ['do', 'organize', 'C:\\Users\\m\\Downloads', '--yes'],
+    why: 'report.pdf changed while the plan was waiting' };
+  const first = await startAgent(dir);
+  try {
+    const put = await agentReq(first.res.port, 'POST', '/queue', first.res.token, plan);
+    assert.strictEqual(put.status, 200);
+    assert.strictEqual(put.json.queued.plan.why, plan.why);
+  } finally { await stopAgent(first.agent); }
+  /* العملية قفلت. العملية الجديدة (أو النافذة اللي بعدها) لازم تلاقي الخطة. */
+  const second = await startAgent(dir);
+  try {
+    const got = await agentReq(second.res.port, 'GET', '/queue', second.res.token);
+    assert.strictEqual(got.status, 200);
+    assert.ok(got.json.queued, 'الخطة ضاعت لما العملية قفلت');
+    assert.strictEqual(got.json.queued.plan.question, plan.question);
+    assert.strictEqual(got.json.queued.why, plan.why);
+    const cleared = await agentReq(second.res.port, 'POST', '/queue/clear', second.res.token, {});
+    assert.strictEqual(cleared.status, 200);
+    const after = await agentReq(second.res.port, 'GET', '/queue', second.res.token);
+    assert.strictEqual(after.json.queued, null, 'الخطة فضلت بعد ما اتعرضت');
+  } finally { await stopAgent(second.agent); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('النافذة ما بتصدّقش ملف عميل من عملية ميتة', async function () {
+  const dir = tmp('ain-agent-');
+  try {
+    agentMod.saveQueuedPlan(dir, { question: 'q' });
+    const dead = { pid: 999999, port: 1, token: 'x', startedAt: '', version: '' };
+    fs.writeFileSync(path.join(dir, agentMod.AGENT_FILE), JSON.stringify(dead), 'utf8');
+    const found = await new Promise(function (resolve) { agentMod.liveAgent(dir, resolve); });
+    assert.strictEqual(found, null, 'النافذة صدّقت عملية ميتة');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('اللي بيتقال مرة واحدة بيتقال مرة واحدة فعلاً', function () {
+  const dir = tmp('ain-flags-');
+  try {
+    const st = storeMod.createStore({ dir: dir });
+    assert.strictEqual(st.sayOnce('tray.firstHide'), true, 'أول مرة مااتقالتش');
+    assert.strictEqual(st.sayOnce('tray.firstHide'), false, 'اتقالت تاني');
+    const again = storeMod.createStore({ dir: dir });
+    assert.strictEqual(again.sayOnce('tray.firstHide'), false, 'الإشارة ضاعت بعد إعادة التحميل');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 /* ---------- المشغّل ---------- */
 async function run() {
   let pass = 0, fail = 0;
