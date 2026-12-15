@@ -3813,6 +3813,53 @@ def test_the_window_confirms_before_it_acts():
     check("ain.plan.apply(['do', 'undo'" in ui, "the undo button does not run the undo command")
 
 
+def yaml_run_blocks(text):
+    """بلوكات run: | من نص وركفلو، من غير مكتبة YAML.
+
+    اللي محتاجينه هو نص الخطوة زي ما هو، وده اللي بيدخل PowerShell. البلوك
+    بيبدأ بعد سطر run: | وبيقف عند أول سطر مسافته أقل من مسافة run:.
+    """
+    lines = text.splitlines()
+    blocks = []
+    i = 0
+    while i < len(lines):
+        m = re.match(r"^(\s*)run:\s*\|\s*$", lines[i])
+        if not m:
+            i += 1
+            continue
+        base = len(m.group(1))
+        body = []
+        j = i + 1
+        while j < len(lines):
+            line = lines[j]
+            if line.strip() and (len(line) - len(line.lstrip())) <= base:
+                break
+            body.append(line)
+            j += 1
+        blocks.append("\n".join(body))
+        i = j
+    return blocks
+
+
+@test
+def test_the_engine_suite_needs_nothing_but_the_standard_library():
+    """السويتة بتشتغل على الرانر بمكتبة بايثون القياسية بس."""
+    src = open(os.path.join(ROOT, "tests", "run_tests.py"), encoding="utf-8").read()
+    allowed = set(getattr(sys, "stdlib_module_names", ()))
+    check(bool(allowed), "this python does not expose stdlib_module_names")
+    outside = set()
+    for m in re.finditer(r"^\s*(?:import|from)\s+([A-Za-z_][\w.]*)", src, re.M):
+        name = m.group(1).split(".")[0]
+        if name in allowed:
+            continue
+        if name in ("ain", "test_ain_cli", "tests") or name.startswith("ain_"):
+            continue
+        outside.add(name)
+    check(not outside,
+          "the engine suite imports things that are not in the standard library: %s"
+          % ", ".join(sorted(outside)))
+
+
 @test
 def test_a_step_that_expects_a_failure_says_how_it_ends():
     """الخطوة اللي آخر أمر فيها بيفشل عن قصد لازم تقول إنها نجحت بـexit 0.
@@ -3822,22 +3869,24 @@ def test_a_step_that_expects_a_failure_says_how_it_ends():
     حمرا لأن $LASTEXITCODE كان لسه 1 من الأمر اللي فشل عن قصد. الشغل كان صح
     والخطوة قالت إنه غلط.
     """
-    import yaml
+    # من غير PyYAML: السويتة دي بتشتغل على الرانر بمكتبة بايثون القياسية بس،
+    # وimport yaml كان بيوقع الاختبار نفسه على ويندوز بـModuleNotFoundError
+    # قبل ما يفحص أي حاجة. بنقرا بلوكات run: | من النص على طول.
     for name in ("build-windows.yml", "tests.yml"):
         path = os.path.join(ROOT, ".github", "workflows", name)
-        doc = yaml.safe_load(open(path, encoding="utf-8"))
-        for job in doc["jobs"].values():
-            for step in job.get("steps") or []:
-                run = step.get("run") or ""
-                if "install.ps1" not in run or "LASTEXITCODE" not in run:
-                    continue
-                lines = [ln.strip() for ln in run.split("\n") if ln.strip()]
-                check(lines and lines[-1] == "exit 0",
-                      "%s: the step %r runs an install it expects to fail and does not end with exit 0"
-                      % (name, step.get("name")))
-                check("$null -eq $code" in run,
-                      "%s: the step %r reads $LASTEXITCODE without checking it exists"
-                      % (name, step.get("name")))
+        text = open(path, encoding="utf-8").read()
+        found = 0
+        for block in yaml_run_blocks(text):
+            if "install.ps1" not in block or "LASTEXITCODE" not in block:
+                continue
+            found += 1
+            lines = [ln.strip() for ln in block.split("\n") if ln.strip()]
+            check(lines and lines[-1] == "exit 0",
+                  "%s: a step runs an install it expects to fail and does not end with exit 0: %r"
+                  % (name, lines[-3:]))
+            check("$null -eq $code" in block,
+                  "%s: a step reads $LASTEXITCODE without checking it exists" % name)
+        check(found > 0, "%s: no install step found at all, so nothing was checked" % name)
 
 
 @test
