@@ -259,7 +259,11 @@ jobs:
           $before = (Get-FileHash (Join-Path $install 'Ain.exe') -Algorithm SHA256).Hash
           & pwsh -NoProfile -File ./install.ps1 -ZipPath $bad -InstallDir $install -NoStart
           $code = $LASTEXITCODE
-          if ($code -eq 0) { throw 'the installer accepted a file that does not match its hash' }
+          # $null -eq $code كمان: لو الأمر ماتشغّلش أصلاً، $LASTEXITCODE بيبقى
+          # فاضي، و«فاضي -eq 0» غلط، فالفحص كان بيعدّي من غير ما يجرّب حاجة.
+          if ($null -eq $code -or $code -eq 0) {
+            throw "the installer accepted a file that does not match its hash (exit $code)"
+          }
           $after = (Get-FileHash (Join-Path $install 'Ain.exe') -Algorithm SHA256).Hash
           if ($before -ne $after) { throw 'a refused install changed the installed copy anyway' }
 
@@ -269,6 +273,11 @@ jobs:
 
           Write-Host ''
           Write-Host 'the installer worked: fresh install, update with a backup, tampered file refused, data untouched'
+          # آخر أمر اتشغّل عن قصد فشل، فـ$LASTEXITCODE لسه 1، والخطوة كانت
+          # بتطلع حمرا وهي شغالة صح. الـexit 0 هنا مقصود ومش بيمسح فشل: كل
+          # فحص فوق بيفشل بـthrow (وكوده غير صفر)، فلو أي حاجة غلط الخطوة
+          # مابتوصلش للسطر ده أصلاً.
+          exit 0
 
       - name: Publish
         shell: pwsh

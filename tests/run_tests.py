@@ -3628,6 +3628,33 @@ def test_the_engine_imports_itself_from_where_it_lands():
 
 
 @test
+def test_a_step_that_expects_a_failure_says_how_it_ends():
+    """الخطوة اللي آخر أمر فيها بيفشل عن قصد لازم تقول إنها نجحت بـexit 0.
+
+    اللي حصل: خطوة «Install from the built zip» على الرانر عملت التلاتة
+    (تثبيت، ترقية، رفض ملف متلاعب فيه) وطبعت إن كل حاجة شغالة، وبعدها طلعت
+    حمرا لأن $LASTEXITCODE كان لسه 1 من الأمر اللي فشل عن قصد. الشغل كان صح
+    والخطوة قالت إنه غلط.
+    """
+    import yaml
+    for name in ("build-windows.yml", "tests.yml"):
+        path = os.path.join(ROOT, ".github", "workflows", name)
+        doc = yaml.safe_load(open(path, encoding="utf-8"))
+        for job in doc["jobs"].values():
+            for step in job.get("steps") or []:
+                run = step.get("run") or ""
+                if "install.ps1" not in run or "LASTEXITCODE" not in run:
+                    continue
+                lines = [ln.strip() for ln in run.split("\n") if ln.strip()]
+                check(lines and lines[-1] == "exit 0",
+                      "%s: the step %r runs an install it expects to fail and does not end with exit 0"
+                      % (name, step.get("name")))
+                check("$null -eq $code" in run,
+                      "%s: the step %r reads $LASTEXITCODE without checking it exists"
+                      % (name, step.get("name")))
+
+
+@test
 def test_every_channel_the_window_calls_has_a_handler():
     """كل قناة في preload ليها مستمع في main — وإلا الزرار بيفضل يضغط على الفاضي.
 
