@@ -9,6 +9,16 @@ from datetime import datetime
 MAX_DEPTH = 64
 DUP_MAX_MB = 2048
 
+# بايثون المضمّن في النسخة (embeddable) بيقرا python312._pth، وده بيلغي إضافة
+# فولدر السكربت لـsys.path. يعني ain.py بيتشغّل، وكل ملفات المحرّك جنبه،
+# وبرضه مابيلاقيش ain_core: "No module named 'ain_core'". ده اللي وقع في أول
+# تثبيت حقيقي: الملفات كانت كلها موجودة، والمحرّك مابقاش يعرف يستورد نفسه.
+# الفولدر بيتضاف هنا، قبل أي import من المحرّك، فالشغل بيشتغل من أي مكان
+# (المثبّت اللي بيشغّل المحرّك مباشرة، والنافذة اللي بتشغّله من فولدره).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
 from ain_core import (
     VERSION,
     say2,
