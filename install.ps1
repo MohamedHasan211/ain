@@ -1,291 +1,299 @@
-﻿# عين (ain) - تثبيت بسطر واحد.
+﻿# عين (ain) — تثبيت وتحديث من ملف الإصدار، بسطر واحد.
 # لازم يتحفظ UTF-8 بعلامة BOM: PowerShell 5.1 بيقرا الملف من غير BOM كـANSI،
 # وبايتات العربي بتتحوّل لعلامات تنصيص، فالسكربت كله بيفشل في القراءة.
-# السطر اللي بيتقال للناس، ونفسه في README:
-#   $p = Join-Path $env:TEMP 'ain-install.ps1'; irm https://raw.githubusercontent.com/MohamedHasan211/ain/main/install.ps1 -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
-# ليه مش irm | iex: ده اللي وقع على أول جهاز ويندوز حقيقي. المحتوى بيرجع
-# وعلامة BOM في أوله، و iex بيقراها جزء من أول سطر، فأول سطر (وهو تعليق)
-# بيتنفّذ كأمر، و param ما بتبقاش أول حاجة في البلوك فبتتقرا كأنها أمر.
-# الطريقة اللي فوق بتنزّل الملف زي ما هو وبتشغّله بـ -File: الملف بيتقرا
-# بالـ BOM بتاعه زي أي سكربت، و param بتتبني صح. و -ExecutionPolicy Bypass
-# على العملية اللي بتتشغّل دي بس، عشان جهاز فيه Restricted مايقفش.
-param([string]$Commit = '', [switch]$Register)
+#
+#   $p = Join-Path $env:TEMP 'ain-install.ps1'; irm https://github.com/MohamedHasan211/ain/releases/latest/download/install.ps1 -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
+#
+# اللي بيعمله، بالترتيب: بينزّل ملف الإصدار (Ain-App-X.Y.Z.zip) وبصمته (.sha256)،
+# بيتأكد من البصمة قبل أي حاجة، بيقفل عين لو شغال، بيعمل نسخة احتياطية من
+# التثبيت القديم، بيبدّل، بيتأكد إن الجديد بيشتغل فعلًا، وبيرجع يفتح عين.
+# لو أي خطوة فشلت، القديم بيرجع زي ما كان، والسكربت بيقول كده.
+#
+# اللي مابيلمسوش أبدًا: بيانات عين في %USERPROFILE%\.ain (الفهرس، الذاكرة،
+# اللوجات، الأهداف، الموديلات). التبديل في فولدر البرنامج بس.
+#
+# بيشتغل من أي فولدر: كل المسارات بتتحسب من المتغيرات، مفيش أي اعتماد على
+# المكان اللي إنت واقف فيه، ومفيش أدوات برّه PowerShell.
+
+# المعاملات كلها اختيارية، والتفسير مكتوب فوق كل واحد في سطر لوحده: العربي
+# جوه تعليق في آخر السطر كان بيتقرا كأنه كلام بيطبع في وضع إنجليزي.
+#
+#   -Version     رقم زي v0.1.2. من غيره: آخر إصدار منشور.
+#   -ZipPath     ملف على الجهاز بدل التنزيل (الاختبارات، أو تثبيت من غير نت).
+#   -InstallDir  مكان التثبيت. من غيره: %LOCALAPPDATA%\Ain
+#   -NoStart     ماتفتحش عين بعد التثبيت.
+param(
+    [string]$Version = '',
+    [string]$ZipPath = '',
+    [string]$InstallDir = '',
+    [switch]$NoStart
+)
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
-# ------------------------------------------------------------------ language
-# الإنستولر بيتكلم إنجليزي زي باقي الأداة. عربي بس لو AIN_LANG=ar.
-$AIN_UI_LANG = $env:AIN_LANG
+# ------------------------------------------------------------------ اللغة
+# عين بيتكلم عربي زي صاحبه. إنجليزي بس لو AIN_LANG=en.
+$AIN_UI_LANG = 'ar'
+if ($env:AIN_LANG -eq 'en') { $AIN_UI_LANG = 'en' }
 function Say-Pair {
-    param([string]$En, [string]$Ar, [string]$Color = '')
-    $text = $En
-    if ($AIN_UI_LANG -eq 'ar') { $text = $Ar }
+    param([string]$Ar, [string]$En, [string]$Color = '')
+    $text = if ($AIN_UI_LANG -eq 'en') { $En } else { $Ar }
     if ($Color) { Write-Host $text -ForegroundColor $Color } else { Write-Host $text }
 }
 
-# ------------------------------------------------------------------ cache
-# raw.githubusercontent.com بيخزّن النسخة ٥ دقايق (max-age=300). من غير كده،
-# إعادة التثبيت بعد تعديل بترجّع النسخة القديمة وهي بتقول إنها نجحت.
-# فبنسأل عن رقم آخر كوميت، وبنحطه في كل رابط — فاللي بيتنزّل هو آخر حاجة اتدفعت.
-# الطريقة اللي بتشتغل: بنجيب رقم آخر كوميت، وبننزّل من مسار الكوميت نفسه
-# (raw.githubusercontent.com/<المستخدم>/<الريبو>/<الكوميت>/<الملف>).
-# المسار ده مختلف عن مسار main، فالـ CDN مش بيخدّم نسخة قديمة منه — وده اللي
-# بيخلّي إعادة التثبيت تجيب آخر حاجة اتدفعت، مش نسخة مخزّنة من ٥ دقايق.
-$stamp = ''
-if ($Commit) {
-    # مثبّت على كوميت بعينه (الاختبارات بتستخدم ده). بنتأكد إنه شكل كوميت قبل ما نستخدمه،
-    # وإلا الرابط بيبقى أي نص وبننزّل 404 من غير ما نعرف ليه.
-    if ($Commit -notmatch '^[0-9a-fA-F]{7,40}$') {
-        Say-Pair "The commit to install is not a commit id: $Commit" "الكوميت اللي عايز تسطّبه مش رقم كوميت: $Commit" Red
-        exit 2
-    }
-    $stamp = $Commit
-}
-try {
-    if ($Commit) { throw 'pinned' }
-    $head = Invoke-RestMethod -Uri 'https://api.github.com/repos/MohamedHasan211/ain/commits/main' `
-                              -Headers @{ 'User-Agent' = 'ain-installer' } -UseBasicParsing -TimeoutSec 30
-    if ($head.sha) { $stamp = $head.sha }
-} catch { }
+$Repo = 'MohamedHasan211/ain'
+if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA 'Ain' }
+$InstallDir = [IO.Path]::GetFullPath($InstallDir)
+$DataDir = Join-Path $env:USERPROFILE '.ain'
+$Stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
 
-if ($stamp) {
-    $refName = $stamp
-    $base = "https://raw.githubusercontent.com/MohamedHasan211/ain/$stamp"
-    $stampLabel = if ($stamp.Length -ge 12) { $stamp.Substring(0, 12) } else { $stamp }
-} else {
-    $refName = 'main'
-    $base = 'https://raw.githubusercontent.com/MohamedHasan211/ain/main'
-    $stampLabel = 'main (could not read the latest commit)'
-}
-$dir  = Join-Path $env:LOCALAPPDATA 'ain'
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
+# ------------------------------------------------------------------ الحالة اللي بدأنا بيها
+$hadInstall = Test-Path (Join-Path $InstallDir 'Ain.exe')
+$backupDir = $null
+$swapped = $false
+$stageDir = Join-Path $env:TEMP ("ain-install-" + $Stamp)
 
-# ------------------------------------------------------------------ قايمة الملفات
-# القايمة بتيجي من ain.files في الريبو نفسه: مصدر واحد للحقيقة، ومحتاجة الـAPI.
-# لو مش راجعة، بنسأل الـAPI كخطة تانية.
-$files = @()
-try {
-    $manifest = Invoke-WebRequest -Uri "$base/ain.files" -UseBasicParsing -TimeoutSec 30
-    $files = @(($manifest.Content -split "`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-} catch {
-    $files = @()
-}
-if (-not $files -or $files.Count -lt 8) {
-    try {
-        $listing = Invoke-RestMethod -Uri "https://api.github.com/repos/MohamedHasan211/ain/contents?ref=$refName" `
-                                     -Headers @{ 'User-Agent' = 'ain-installer' } -UseBasicParsing -TimeoutSec 30
-        $files = @($listing | Where-Object {
-            $_.type -eq 'file' -and ($_.name -like '*.py' -or $_.name -eq 'ain.cmd')
-        } | ForEach-Object { $_.name })
-        # الخطة التانية (الـAPI) مابترجّعش غير ملفات .py و ain.cmd، فملفات
-        # البصمة والقايمة نفسها كانت بتغيب: النسخة المتسطّبة تبقى من غير
-        # ain.hashes، وفحص الووكر مايلاقيش بصمة يتأكد منها. بنضيفهم هنا
-        # عشان الطريقتين يوصلوا لنفس الملفات.
-        if ($files) {
-            foreach ($need in @('ain.files', 'ain.hashes')) {
-                if ($files -notcontains $need) { $files += $need }
-            }
-        }
-    } catch {
-        $files = @()
-    }
-}
-if (-not $files -or $files.Count -lt 8) {
-    Say-Pair "Could not read the file list from GitHub, so nothing was installed. Check the connection and run the line again." "مقدرتش أقرا قايمة الملفات من GitHub، فمفيش حاجة اتسطبت. اتأكد من الاتصال وشغّل السطر تاني." Red
-    exit 1
-}
-
-Say-Pair "ain: downloading files into $dir (commit $stampLabel)" "عين: بنزّل الملفات في $dir (كوميت $stampLabel)"
-foreach ($f in $files) {
-    try {
-        # F29: بننزّل على .tmp وبعدين بننقل: انقطاع في النص مايسيبش ملف .py ناقص.
-        $tmpFile = (Join-Path $dir $f) + '.tmp'
-        Invoke-WebRequest -Uri "$base/$f" -OutFile $tmpFile -UseBasicParsing -TimeoutSec 60
-        Move-Item -Force -Path $tmpFile -Destination (Join-Path $dir $f)
-        Say-Pair "  got: $f" "  نزل: $f"
-    } catch {
-        Say-Pair "  download failed: $f - $($_.Exception.Message)" "  فشل تنزيل: $f — $($_.Exception.Message)" Red
-        Write-Host ""
-        Say-Pair "Install stopped: a missing file would leave a broken tool. Run the line again." "التثبيت وقف: مفيش ملف ناقص بيسيب أداة شغالة. جرّب السطر تاني." Red
-        exit 1
-    }
-}
-
-# الووكر بالرست (اختياري). لو مش موجود، ain بيمشي بمسار البايثون عادي.
-try {
-    $walker = Join-Path $dir 'ain_walk.exe'
-    Invoke-WebRequest -Uri 'https://github.com/MohamedHasan211/ain/releases/download/walker-latest/ain_walk.exe' -OutFile $walker -UseBasicParsing -TimeoutSec 60
-    # الملف ده مش من الكوميت، فمش بنشغّله غير لو بصمته مطابقة لبصمة منشورة في الريبو.
-    $want = ''
-    $hashes = Join-Path $dir 'ain.hashes'
-    if (Test-Path $hashes) {
-        foreach ($line in Get-Content $hashes) {
-            $parts = $line -split '\s+'
-            if ($parts.Count -ge 2 -and $parts[1] -eq 'ain_walk.exe') { $want = $parts[0] }
-        }
-    }
-    $got = (Get-FileHash -Algorithm SHA256 -Path $walker).Hash.ToLower()
-    if (-not $want) {
-        # مفيش ain.hashes يعني مفيش بصمة منشورة أتأكد منها: الملف بيتشال.
-        Remove-Item -Force $walker -ErrorAction SilentlyContinue
-        Say-Pair "  No published hash for ain_walk.exe was found (ain.hashes is missing), so it was removed and will not be used." "  مفيش بصمة منشورة لـ ain_walk.exe (ملف ain.hashes مش موجود)، فاتشال ومش هيتستخدم." Yellow
-    } elseif ($want -ne $got) {
-        Remove-Item -Force $walker -ErrorAction SilentlyContinue
-        Say-Pair "  ain_walk.exe did not match its published hash, so it was removed and will not be used." "  ain_walk.exe مش مطابق للبصمة المنشورة، فاتشال ومش هيتستخدم." Yellow
-    } else {
-        Say-Pair "  got: ain_walk.exe (hash verified; optional - ain index --walker)" "  نزل: ain_walk.exe (البصمة اتأكدت؛ اختياري — ain index --walker)"
-    }
-} catch {
-    Say-Pair "  ain_walk.exe is not available right now. Not a problem: ain uses the Python walker." "  ain_walk.exe مش متاح دلوقت. مش مشكلة: ain بيمشي بمسار البايثون." Yellow
-}
-
-# ------------------------------------------------------------------ بايثون
-$py = $null
-foreach ($cand in @('py', 'python', 'python3')) {
-    $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-    if ($cmd) { $py = $cmd.Source; break }
-}
-if (-not $py) {
-    Say-Pair "No Python on this machine. Install it from python.org, tick Add python to PATH, then run this line again." "مفيش بايثون على الجهاز. نزّله من python.org وعَلّم على Add python to PATH، وبعدها شغّل السطر تاني." Yellow
-    exit 1
-}
-$version = & $py -c "import sys; print('%d.%d' % sys.version_info[:2])"
-Say-Pair "  python: $version ($py)" "  بايثون: $version ($py)"
-
-# ------------------------------------------------------------------ PATH
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-if (-not $userPath) { $userPath = '' }
-$segments = @($userPath -split ';' | Where-Object { $_ })
-if (-not ($segments | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') })) {
-    $newPath = ($userPath.TrimEnd(';') + ';' + $dir).TrimStart(';')
-    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-    Say-Pair "  added to PATH: $dir" "  اتضاف للـ PATH: $dir"
-} else {
-    Say-Pair "  already on PATH: $dir" "  موجود في الـ PATH أصلاً: $dir"
-}
-$env:Path = $env:Path + ';' + $dir
-
-# ------------------------------------------------------------------ تحقق حقيقي
-# كل فحص بيتشغّل على النسخة المتسطّبة نفسها، من الفولدر اللي فيه الملفات.
-# لو أي واحد فيهم فشل، التثبيت بيتقال إنه فشل — مفيش «اتثبت» وهو مش بيفتح.
-if ($stamp) {
-    try { Set-Content -Path (Join-Path $dir 'ain.commit') -Value $stamp -Encoding ascii -NoNewline } catch {}
-}
-$entry = Join-Path $dir 'ain.py'
-$failed = @()
-
-function Check-Ain {
-    param([string]$Label, [string[]]$Args)
-    # F25: تحت ErrorActionPreference='Stop' أي سطر على stderr من العملية الابنة
-    # بيتحوّل لخطأ قاتل، فالتثبيت كان بيفشل على تحذير. هنا بنخفّضها حوالين النداء.
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $out = & $py $entry @Args 2>&1
-        $code = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $old
-    }
-    if ($code -ne 0) {
-        $script:failed += "$Label (exit $code)"
-        Say-Pair "  FAILED: $Label" "  فشل: $Label" Red
-        foreach ($line in @($out | Select-Object -Last 6)) { Write-Host "    $line" -ForegroundColor DarkGray }
+function Stop-Ain {
+    $procs = @(Get-Process -Name 'Ain' -ErrorAction SilentlyContinue)
+    if (-not $procs) { return $true }
+    Say-Pair "بقفل عين اللي شغال (عملية واحدة أو أكتر)..." "Stopping the running Ain..."
+    foreach ($p in $procs) { try { $p.CloseMainWindow() | Out-Null } catch {} }
+    Start-Sleep -Seconds 2
+    $left = @(Get-Process -Name 'Ain' -ErrorAction SilentlyContinue)
+    foreach ($p in $left) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch {} }
+    Start-Sleep -Seconds 2
+    $still = @(Get-Process -Name 'Ain' -ErrorAction SilentlyContinue)
+    if ($still) {
+        Say-Pair "عين لسه شغال ومش عايز يقفل. مامسحتش ومابدلتش حاجة." "Ain is still running and will not close. Nothing was swapped." Red
         return $false
     }
-    Say-Pair "  ok: $Label" "  تمام: $Label"
     return $true
 }
 
-Write-Host ""
-Say-Pair "Checking that the installed copy actually runs:" "بنتأكد إن النسخة المتسطّبة بتشتغل فعلًا:"
-Check-Ain 'ain doctor (all modules)' @('doctor') | Out-Null
-Check-Ain 'ain --version' @('--version') | Out-Null
-$installed = (& $py $entry --version 2>&1) -join ' '
-Say-Pair "  installed: $installed   (repo commit $stampLabel)" "  اللي اتسطّب: $installed   (كوميت $stampLabel)"
-if ($stamp) {
-    Say-Pair "  every file came from commit $stamp" "  كل ملف جه من الكوميت $stamp"
-}
-Check-Ain 'ain health' @('health') | Out-Null
-Check-Ain 'ain goal list' @('goal', 'list') | Out-Null
-Check-Ain 'ain skills list' @('skills', 'list') | Out-Null
-# الاتنين دول بالـ --help: ui windows بيرجع بكود غير صفر لو مفيش نوافذ،
-# وlive stop بيقفل العملية الشغالة — مش شغل التثبيت.
-Check-Ain 'ain ui windows --help' @('ui', 'windows', '--help') | Out-Null
-Check-Ain 'ain live stop --help' @('live', 'stop', '--help') | Out-Null
-
-if ($failed.Count -gt 0) {
-    Write-Host ""
-    Say-Pair "Install is NOT complete. These do not run on the installed copy:" "التثبيت مش مكتمل. الحاجات دي مش بتشتغل على النسخة المتسطّبة:" Red
-    foreach ($f in $failed) { Write-Host "  - $f" -ForegroundColor Red }
-    Say-Pair "Nothing was registered to run on its own. Run the line again; if it repeats, send the lines above." "مفيش حاجة اتسجلت تشتغل لوحدها. شغّل السطر تاني، ولو كرر ابعت السطور اللي فوق." Red
-    exit 1
-}
-
-# ------------------------------------------------------------------ تشغيل من نسخة cmd جديدة
-Write-Host ""
-Say-Pair "Checking that the ain command works from a fresh shell:" "بنتأكد إن أمر ain نفسه شغال من جلسة جديدة:"
-& cmd /c "ain --version"
-if ($LASTEXITCODE -ne 0) {
-    Say-Pair "The command does not run in this session. Close the window, open a new one, then type: ain status" "الأمر مش شغال في الجلسة دي. اقفل النافذة وافتح واحدة جديدة، وبعدها اكتب: ain status" Yellow
-    exit 1
-}
-
-# الجولة التلقائية والعملية اللي بتفضل شغالة: دول بيسجّلوا حاجات بتشتغل لوحدها
-# على الجهاز — مهمة مجدولة، ومفتاح في Run — فمش بنعملهم من غير ما تقول.
-# F30: قبل كده كانوا بيتسجلوا على طول. دلوقتي بيقولك الأمرين، والتنفيذ بـ-Register.
-Write-Host ""
-if ($Register) {
-    Say-Pair "Registering the automatic round (runs on its own three times a day):" "بنسجّل الجولة التلقائية (بتشتغل لوحدها ٣ مرات في اليوم):"
-    & cmd /c "ain auto setup"
-    if ($LASTEXITCODE -ne 0) {
-        Say-Pair "  Not registered. You can do it later with: ain auto setup" "  التسجيل مش مكتمل. تقدر تجربه بعدين بـ: ain auto setup" Yellow
+function Restore-Old {
+    # الاسترجاع بيعتمد على وجود النسخة الاحتياطية، مش على إن التبديل "نجح":
+    # التبديل ممكن يقع في نصه (القديم اتشال والجديد ماتنقلش)، وساعتها القديم
+    # لازم يرجع برضه.
+    if (-not $backupDir) { return }
+    Say-Pair "برجع النسخة القديمة..." "Putting the previous version back..." Yellow
+    try {
+        if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
+        Move-Item -Path $backupDir -Destination $InstallDir -Force
+        $backupDir = $null
+        Say-Pair "  رجعت. عين اللي كان شغال هو اللي موجود دلوقت." "  Restored. The previous Ain is in place." Green
+    } catch {
+        Say-Pair "  مقدرتش أرجّعها أوتوماتيك. النسخة القديمة في: $backupDir" "  Could not restore automatically. The previous version is in: $backupDir" Red
     }
-    Write-Host ""
-    Say-Pair "Registering ain to start with Windows and stay on while the machine is on:" "بنسجّل عين إنه يقوم مع الويندوز ويشتغل طول ما الجهاز مفتوح:"
-    & cmd /c "ain live install"
-    if ($LASTEXITCODE -ne 0) {
-        Say-Pair "  Not done. You can do it later with: ain live install" "  مش مكتمل. تقدر تجربه بعدين بـ: ain live install" Yellow
-    }
-} else {
-    Say-Pair "Nothing was registered to run on its own: no scheduled task, and nothing added to your Run key." "مفيش حاجة اتسجلت تشتغل لوحدها: مفيش مهمة مجدولة، ومفيش حاجة اتضافت لـ Run."
-    Say-Pair "  If you want the automatic round, type: ain auto setup" "  لو عايز الجولة التلقائية اكتب: ain auto setup"
-    Say-Pair "  Without it: nothing is learned or watched on its own." "  من غيره: مفيش تعلّم ولا مراقبة بتحصل لوحدها."
-    Say-Pair "  If you want the live log, type: ain live install" "  لو عايز اللوج الحيّ اكتب: ain live install"
-    Say-Pair "  Without it: nothing is recorded while you work." "  من غيره: مفيش حاجة بتتسجل وإنت شغال."
 }
 
-# ------------------------------------------------------------------ shortcut
-# اختصار على الديسكتوب بيفتح النافذة. لو فشل، التثبيت مش بيفشل عشانه.
 try {
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    $lnk = Join-Path $desktop 'ain.lnk'
-    $shell = New-Object -ComObject WScript.Shell
-    $sc = $shell.CreateShortcut($lnk)
-    $sc.TargetPath = Join-Path $dir 'ain.cmd'
-    $sc.Arguments = 'win'
-    $sc.WorkingDirectory = $dir
-    $sc.WindowStyle = 1
-    $sc.Description = 'ain - type what you want'
-    $sc.Save()
-    Say-Pair "  desktop shortcut: $lnk  (opens the ain window)" "  اختصار على الديسكتوب: $lnk  (بيفتح نافذة ain)"
-} catch {
-    Say-Pair "  Shortcut not created. You can open the window with: ain win" "  الاختصار مش اتعمل. تقدر تفتح النافذة بـ: ain win" Yellow
-}
+    # -------------------------------------------------------------- ١) الملف والبصمة
+    $tmp = Join-Path $env:TEMP ("ain-dl-" + $Stamp)
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    $zip = $ZipPath
+    $shaFile = ''
 
-Write-Host ""
-Say-Pair "ain is installed, and the installed copy was checked and runs. Open a NEW window, and a normal one (not Administrator), so PATH is re-read, then type:" "عين اتثبت، والنسخة المتسطّبة اتفحصت وبتشتغل. افتح نافذة جديدة عادية (مش Administrator) عشان الـ PATH يتقرا من جديد، وبعدها اكتب:"
-Write-Host "  ain index" -ForegroundColor Cyan
-if ($AIN_UI_LANG -eq 'ar') {
-    Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (الفولدر اللي عايزه يراقبه)' -ForegroundColor Cyan
-} else {
-    Write-Host '  ain auto watch "$env:USERPROFILE\Downloads"   (the folder to watch)' -ForegroundColor Cyan
+    if ($zip) {
+        if (-not (Test-Path -LiteralPath $zip)) {
+            Say-Pair "الملف اللي قلت عليه مش موجود: $zip. مفيش حاجة اتغيرت." "The file you named does not exist: $zip. Nothing was changed." Red
+            exit 2
+        }
+        $shaFile = "$zip.sha256"
+        Say-Pair "بستخدم الملف اللي على الجهاز: $zip" "Using the file on this machine: $zip"
+    } else {
+        $tag = $Version.Trim()
+        if ($tag -and $tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            Say-Pair "رقم الإصدار لازم يكون زي v0.1.2 - اللي وصلني: '$tag'. مفيش حاجة اتغيرت." "The version must look like v0.1.2 - got '$tag'. Nothing was changed." Red
+            exit 2
+        }
+        $baseUrl = if ($tag) { "https://github.com/$Repo/releases/download/$tag" } else { "https://github.com/$Repo/releases/latest/download" }
+        $head = ''
+        try {
+            $head = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'ain-installer' } -TimeoutSec 30
+        } catch { }
+        if (-not $tag) {
+            if (-not $head -or -not $head.tag_name) {
+                Say-Pair "مقدرتش أعرف آخر إصدار من GitHub. مفيش حاجة اتغيرت. جرّب تاني، أو قول الرقم: -Version v0.1.2" "Could not read the latest release from GitHub. Nothing was changed." Red
+                exit 1
+            }
+            $tag = [string]$head.tag_name
+        }
+        $ver = $tag.TrimStart('v')
+        $zipName = "Ain-App-$ver.zip"
+        $zip = Join-Path $tmp $zipName
+        $shaUrl = "$baseUrl/$zipName.sha256"
+        Say-Pair "بنزّل عين $tag ..." "Downloading Ain $tag ..."
+        try {
+            Invoke-WebRequest -Uri "$baseUrl/$zipName" -OutFile $zip -UseBasicParsing -TimeoutSec 900
+            $shaFile = Join-Path $tmp "$zipName.sha256"
+            Invoke-WebRequest -Uri $shaUrl -OutFile $shaFile -UseBasicParsing -TimeoutSec 120
+        } catch {
+            Say-Pair "التنزيل فشل: $($_.Exception.Message). مفيش حاجة اتغيرت." "The download failed: $($_.Exception.Message). Nothing was changed." Red
+            exit 1
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $shaFile)) {
+        Say-Pair "مفيش بصمة منشورة جنب الملف ($shaFile). مش هسطّب حاجة مش متأكد منها. مفيش حاجة اتغيرت." "There is no published hash next to the file ($shaFile). I will not install something I cannot verify. Nothing was changed." Red
+        exit 1
+    }
+    # صيغة sha256sum: "<البصمة>  <الاسم>". بناخد أول كلمة، ولو مش ٦٤ حرف نرفض.
+    $want = ((Get-Content -LiteralPath $shaFile -TotalCount 1) -split '\s+')[0].Trim().ToLower()
+    if ($want -notmatch '^[0-9a-f]{64}$') {
+        Say-Pair "ملف البصمة مش فيه بصمة sha256 مفهومة. مفيش حاجة اتغيرت." "The hash file does not contain a sha256 I can read. Nothing was changed." Red
+        exit 1
+    }
+    $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $want) {
+        Say-Pair "البصمة مش مطابقة. المنشور: $want — اللي نزل: $got" "The hash does not match. Published: $want - downloaded: $got" Red
+        Say-Pair "مش هفك ملف مش مطابق. مفيش حاجة اتغيرت." "I will not unpack a file that does not match. Nothing was changed." Red
+        exit 1
+    }
+    Say-Pair "  البصمة اتأكدت: $($got.Substring(0,12))..." "  hash verified: $($got.Substring(0,12))..." Green
+
+    # -------------------------------------------------------------- ٢) الفك والتحقق قبل أي تبديل
+    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+    Say-Pair "بفك الملف في مكان مؤقت، ومش بلمس التثبيت القديم لسه." "Unpacking into a temporary folder; the old install is untouched so far."
+    try {
+        Expand-Archive -LiteralPath $zip -DestinationPath $stageDir -Force
+    } catch {
+        Say-Pair "فك الضغط فشل: $($_.Exception.Message). مفيش حاجة اتغيرت." "Unpacking failed: $($_.Exception.Message). Nothing was changed." Red
+        exit 1
+    }
+    $newDir = Join-Path $stageDir 'Ain'
+    $need = @('Ain.exe', 'resources\app\ui-manifest.json', 'resources\app\engine\ain.py',
+              'resources\app\python\python.exe', 'resources\app\package.json')
+    $missing = @()
+    foreach ($rel in $need) {
+        if (-not (Test-Path (Join-Path $newDir $rel))) { $missing += $rel }
+    }
+    if ($missing.Count -gt 0) {
+        Say-Pair "الملف مفيهوش اللي لازم يكون فيه: $($missing -join '، '). مفيش حاجة اتغيرت." "The archive is missing what it must contain: $($missing -join ', '). Nothing was changed." Red
+        exit 1
+    }
+    $newPkg = Get-Content (Join-Path $newDir 'resources\app\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $newVer = [string]$newPkg.version
+    Say-Pair "  اللي في الملف: الإصدار $newVer، وفيه المحرّك وبايثون اللي بيشغّله." "  the archive holds version $newVer, with the engine and its own Python." Green
+
+    # -------------------------------------------------------------- ٣) قفل عين
+    if (-not (Stop-Ain)) { exit 1 }
+
+    # -------------------------------------------------------------- ٤) نسخة احتياطية
+    if ($hadInstall) {
+        $backupDir = "$InstallDir-backup-$Stamp"
+        Say-Pair "بعمل نسخة احتياطية من التثبيت القديم: $backupDir" "Backing up the previous install: $backupDir"
+        try {
+            Copy-Item -Path $InstallDir -Destination $backupDir -Recurse -Force
+        } catch {
+            Say-Pair "النسخة الاحتياطية فشلت: $($_.Exception.Message). مش هبدّل من غير نسخة. مفيش حاجة اتغيرت." "The backup failed: $($_.Exception.Message). I will not swap without one. Nothing was changed." Red
+            exit 1
+        }
+    }
+
+    # -------------------------------------------------------------- ٥) التبديل
+    Say-Pair "ببدّل الملفات..." "Swapping the files..."
+    try {
+        if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
+        Move-Item -Path $newDir -Destination $InstallDir -Force
+        $swapped = $true
+    } catch {
+        Say-Pair "التبديل فشل: $($_.Exception.Message)" "The swap failed: $($_.Exception.Message)" Red
+        Restore-Old
+        exit 1
+    }
+
+    # -------------------------------------------------------------- ٦) التحقق من اللي اتحط
+    $py = Join-Path $InstallDir 'resources\app\python\python.exe'
+    $engine = Join-Path $InstallDir 'resources\app\engine\ain.py'
+    $exe = Join-Path $InstallDir 'Ain.exe'
+    $ok = $true
+    foreach ($f in @($exe, $py, $engine, (Join-Path $InstallDir 'resources\app\ui-manifest.json'))) {
+        if (-not (Test-Path $f)) { $ok = $false; Say-Pair "  ناقص بعد التبديل: $f" "  missing after the swap: $f" Red }
+    }
+    $engineSays = ''
+    if ($ok) {
+        # التحقق الحقيقي: المحرّك اللي اتسطّب بيشتغل على بايثون اللي جوه النسخة.
+        $old = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $code = 1
+        try { $engineSays = ((& $py $engine --version 2>&1) -join ' ').Trim(); $code = $LASTEXITCODE }
+        finally { $ErrorActionPreference = $old }
+        if ($code -ne 0 -or -not $engineSays) {
+            $ok = $false
+            Say-Pair "  المحرّك اللي اتسطّب مش بيشتغل (كود $code): $engineSays" "  the installed engine does not run (exit $code): $engineSays" Red
+        } else {
+            Say-Pair "  المحرّك شغال: $engineSays" "  the engine runs: $engineSays" Green
+        }
+    }
+    if (-not $ok) {
+        Say-Pair "التثبيت مش سليم. برجع النسخة القديمة." "The install is not sound. Restoring the previous version." Red
+        Restore-Old
+        if (-not $backupDir -and (Test-Path $InstallDir)) {
+            # مفيش نسخة قديمة ترجع: اللي اتحط بيتشال، عشان مافضلش تثبيت نصّه بايظ.
+            try { Remove-Item -Recurse -Force $InstallDir } catch {}
+            Say-Pair "  ومفيش نسخة قديمة، فشلت اللي اتحط: مفيش حاجة متسطّبة." "  there was no previous version, so what was placed is gone: nothing is installed." Yellow
+        }
+        exit 1
+    }
+
+    # -------------------------------------------------------------- ٧) أمر ain في الطرفية
+    # النسخة دي فيها المحرّك وبايثون بتاعها، فأمر ain بيشتغل من جواها: نفس
+    # التثبيت، ومفيش نسخة تانية من الملفات على الجهاز.
+    $cmdPath = Join-Path $InstallDir 'ain.cmd'
+    # المسار جوه الملف هو %~dp0 (فولدر الملف نفسه) مش مسار مكتوب: مسار فيه
+    # عربي بيتلخبط لما يتكتب بترميز، و%~dp0 بيشتغل من أي مكان.
+    $cmdBody = "@echo off`r`n`"%~dp0resources\app\python\python.exe`" `"%~dp0resources\app\engine\ain.py`" %*`r`n"
+    try {
+        [IO.File]::WriteAllText($cmdPath, $cmdBody, (New-Object Text.ASCIIEncoding))
+        Say-Pair "  أمر ain: $cmdPath" "  the ain command: $cmdPath"
+    } catch {
+        Say-Pair "  مفيش أمر ain (مش مشكلة للنافذة): $($_.Exception.Message)" "  no ain command (the window is not affected): $($_.Exception.Message)" Yellow
+    }
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not $userPath) { $userPath = '' }
+    $segs = @($userPath -split ';' | Where-Object { $_ })
+    if (-not ($segs | Where-Object { $_.TrimEnd('\') -ieq $InstallDir.TrimEnd('\') })) {
+        [Environment]::SetEnvironmentVariable('Path', (($userPath.TrimEnd(';') + ';' + $InstallDir).TrimStart(';')), 'User')
+        Say-Pair "  اتضاف للـ PATH: $InstallDir (نافذة جديدة تشوفه)" "  added to PATH: $InstallDir (a new window sees it)" 
+    }
+    $env:Path = $env:Path + ';' + $InstallDir
+
+    # -------------------------------------------------------------- ٨) النسخ الاحتياطية القديمة
+    try {
+        $oldBackups = @(Get-ChildItem -Path (Split-Path $InstallDir -Parent) -Filter ((Split-Path $InstallDir -Leaf) + '-backup-*') -Directory -ErrorAction SilentlyContinue |
+                 Sort-Object Name -Descending)
+        if ($oldBackups.Count -gt 2) {
+            foreach ($b in $oldBackups[2..($oldBackups.Count - 1)]) {
+                Remove-Item -Recurse -Force $b.FullName
+                Say-Pair "  شلت نسخة احتياطية قديمة: $($b.Name)" "  removed an older backup: $($b.Name)"
+            }
+        }
+    } catch { }
+
+    # -------------------------------------------------------------- ٩) الفتح من جديد
+    if (-not $NoStart) {
+        try {
+            Start-Process -FilePath $exe | Out-Null
+            Say-Pair "  عين اتفتح." "  Ain is running." Green
+        } catch {
+            Say-Pair "  مش قادر أفتح عين أوتوماتيك: $($_.Exception.Message). افتحه من: $exe" "  could not start Ain: $($_.Exception.Message). Open it from: $exe" Yellow
+        }
+    }
+
+    # -------------------------------------------------------------- ١٠) الخلاصة
+    Write-Host ''
+    Say-Pair "عين اتثبت: الإصدار $newVer في $InstallDir" "Ain is installed: version $newVer in $InstallDir" Green
+    if ($backupDir) { Say-Pair "  النسخة اللي قبله محفوظة في: $backupDir (لو حبيت ترجعها، اقفل عين وانقلها مكانه)" "  the previous one is kept in: $backupDir" }
+    Say-Pair "  بياناتك مااتلمستش: $DataDir زي ما هي (الفهرس والذاكرة واللوجات والأهداف)" "  your data was not touched: $DataDir is as it was"
+    Say-Pair "  اللي اتغير: فولدر البرنامج بس، والنسخة القديمة محفوظة جنبه." "  what changed: the program folder only, with the old one kept next to it"
+    Say-Pair "  الأمر في الطرفية: ain status (في نافذة جديدة)" "  the command: ain status (in a new window)"
+    Say-Pair "  ومفيش حاجة اتسجلت تشتغل لوحدها: مفيش مهمة مجدولة، ومفيش حاجة في Run. لو عايزها: ain auto setup" "  nothing was registered to run on its own: no scheduled task, nothing in Run. If you want it: ain auto setup"
+    exit 0
+} catch {
+    Say-Pair "حصل خطأ مش متوقع: $($_.Exception.Message)" "Unexpected error: $($_.Exception.Message)" Red
+    Restore-Old
+    exit 1
+} finally {
+    if (Test-Path $stageDir) { try { Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue } catch {} }
 }
-Say-Pair "  ain auto today     (what it did on its own today)" "  ain auto today     (اللي عمله النهاردة لوحده)" Cyan
-Say-Pair "  ain live setup     (downloads whisper so it can hear speech)" "  ain live setup     (ينزّل whisper عشان يسمع الكلام)" Cyan
-Say-Pair "  ain live day 16:00 (what it was doing at 4pm)" "  ain live day 16:00 (كنت بعمل ايه الساعة ٤)" Cyan
-Say-Pair "  ain live stop      (stop it - one command)" "  ain live stop      (يقفله — أمر واحد)"
-Say-Pair "  ain auto remove    (if you want to stop the automatic round)" "  ain auto remove    (لو عايز توقف الجولة التلقائية)"
-Write-Host ""
-Say-Pair "All its data is in: $env:USERPROFILE\.ain  (delete that folder and it is gone)" "بياناته كلها في: $env:USERPROFILE\.ain  (امسح الفولدر ده وبس، وخلاص)"
-Say-Pair "It does not delete any file and does not change any file's content. Organize stops before moving anything unless you add --yes, and every move has a log that undoes it." "وهو مابيمسحش أي ملف، ومابيعدلش محتوى أي ملف. الترتيب (ain do organize) بيوقف قبل ما يحرّك أي حاجة إلا لو زوّدت --yes، وكل حركة ليها لوج بترجّعها."
