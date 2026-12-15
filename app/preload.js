@@ -37,6 +37,17 @@ contextBridge.exposeInMainWorld('ain', {
 
   observe: function (limit) { return ipcRenderer.invoke('observe:recent', limit); },
 
+  /* الخلفية: النافذة بتسأل هي متوصّلة بعملية شغالة ولا بادئة من الأول. */
+  agent: {
+    state: function () { return ipcRenderer.invoke('agent:state'); },
+    restart: function () { return ipcRenderer.invoke('agent:restart'); },
+    onState: function (cb) {
+      const fn = function (evt, data) { cb(data); };
+      ipcRenderer.on('agent:state', fn);
+      return function () { ipcRenderer.removeListener('agent:state', fn); };
+    }
+  },
+
   engine: function () { return ipcRenderer.invoke('engine:status'); },
   plan: {
     ask: function (question) { return ipcRenderer.invoke('plan:ask', question); },

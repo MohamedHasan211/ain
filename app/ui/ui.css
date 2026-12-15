@@ -9,6 +9,12 @@ body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:14.
 .mark{width:34px;height:34px;border-radius:10px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700}
 .bn{font-weight:700;font-size:16px;line-height:1.2}
 .bs{color:var(--ink-3);font-size:12px;line-height:1.3}
+/* حالة الخلفية: متوصّل بعملية شغالة غير إنك بادئ من الأول. الشكلين مختلفين
+   عشان ما تحتاجش تقرا الكلام عشان تعرف انت في أنهي واحد. */
+.agent-badge{display:inline-block;margin-top:3px;font-size:11px;line-height:1.4;padding:1px 7px;border-radius:999px;border:1px solid #d8dee9;color:var(--ink-3);background:#fff}
+.agent-badge.is-attached{border-color:#9ed3bf;color:#0f6e56;background:#eaf6f1;font-weight:600}
+.agent-badge.is-fresh{border-style:dashed}
+.agent-queued{max-width:1180px;margin:0 auto;padding:8px 18px;font-size:12.5px;color:#7a4b00;background:#fff6e5;border-bottom:1px solid #f0d9a8}
 .steps{display:flex;gap:6px;flex:1}
 .tbtn{border:0;background:transparent;color:var(--ink-2);padding:8px 14px;border-radius:9px;font:inherit;cursor:pointer}
 .tbtn:hover{background:var(--line-2)}

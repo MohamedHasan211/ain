@@ -7,7 +7,7 @@
    الوحيدة اللي النافذة بتحسبها بنفسها هي الحساب (app/math.js) لأن الرقم اللي
    بيتعرض على الشاشة لازم يتعرض مع خطواته. */
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -21,6 +21,7 @@ const engineMod = require('./engine');
 const modelmsg = require('./modelmsg');
 const observeMod = require('./observe');
 const confidenceMod = require('./confidence');
+const agentMod = require('./agent');
 
 app.setName('Ain');
 app.disableHardwareAcceleration();
@@ -37,6 +38,17 @@ const PY = process.env.AIN_PYTHON || (process.platform === 'win32' ? 'python' : 
 
 let win = null;
 let uiProblems = [];
+/* الخلفية: النافذة تقفل، العملية تفضل. الحالة دي بتتحفظ هنا عشان الشاشة
+   تقدر تقول إنها متوصّلة بعملية شغالة، مش بادئة من الأول. */
+let tray = null;
+let quitting = false;
+let agentChild = null;
+/* origin: 'spawned' يعني النافذة دي هي اللي شغّلت العميل (بداية جديدة)،
+   و'existing' يعني كان فيه عميل شغال قبلها وهي اتوصّلت بيه. الشكلين لازم
+   يبانوا مختلفين على الشاشة، مش نفس الكلام. */
+let agentInfo = { attached: false, origin: '', state: null, queued: null, error: '' };
+/* أيقونة التراي: 32×32، مش ملف على الديسك عشان ما يضيعش في النسخة. */
+const TRAY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABB0lEQVR4nNVXQRKCMAxMHe76Ov2FvkV+Ia+TF+DBgYlAk902oOYGpLvbZtsGkS9HYgccr+fB+t63HYUJJ3vEpULcJJaYFXLYkhzByAqIIEewVgVEknuYi/qg5M/7Y/HudLu44+ae+HhAyNeIWSFaROOiEcTzXGRFJg9Ys2fIkXGay9yGe0QSKZ+9XmI0T0ffdgn2gAc4vmPLZZagtPYMDu0Bz9mI86sERMf/CfB8EWpCtp4lOI3Iez8yN+DaUcvOfLwPpkthi6NYxD6ERFQJ2GayJjQXZMJSLyDj6Iakth8wGxJURE4I04iYAlARTOQ8lvVApCktLNOEESI8jN//NWOF7HmehMQL0pqHMwXajQwAAAAASUVORK5CYII=';
 
 function log(m) {
   try {
@@ -270,6 +282,128 @@ function showFailurePage(title, detail) {
   if (win && !win.isDestroyed()) win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
 }
 
+/* ---------- الخلفية ---------- */
+/* محمد طلب إن عين تكمّل والنافذة مقفولة. العملية اللي بتكمّل هي agent.js،
+   والنافذة عميل عليها. مفيش watchdogs: لو العملية وقعت، عين ما بتحاولش تصلّح
+   نفسها لوحدها - التراي بيعرض «رجّع العميل»، وهو اللي بيقرر. ده مكتوب في
+   الإعدادات كمان، مش سايبينه للتخمين. */
+
+function label(ar, en) { return settings().lang === 'en' ? en : ar; }
+
+function refreshAgentInfo(cb) {
+  agentMod.liveAgent(USER_DIR, function (found) {
+    if (!found) {
+      agentInfo = { attached: false, origin: agentInfo.origin, state: null,
+        queued: agentMod.readQueuedPlan(USER_DIR), error: agentInfo.error };
+      if (cb) cb(agentInfo);
+      return;
+    }
+    agentInfo = { attached: true, origin: agentInfo.origin || 'existing', state: found.state || null,
+      queued: (found.state && found.state.queued) || agentMod.readQueuedPlan(USER_DIR), error: '' };
+    if (cb) cb(agentInfo);
+  });
+}
+
+function spawnAgent() {
+  if (agentChild && agentChild.pid && agentMod.pidAlive(agentChild.pid)) return agentChild;
+  const script = path.join(__dirname, 'agentd.js');
+  if (!fs.existsSync(script)) { agentInfo.error = 'agentd.js is missing'; log('agent: ' + agentInfo.error); return null; }
+  try {
+    agentChild = spawn(process.execPath, [script, '--home', USER_DIR, '--version', app.getVersion()], {
+      detached: true,
+      stdio: 'ignore',
+      env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' })
+    });
+    agentChild.unref();
+    log('agent: spawned pid=' + agentChild.pid);
+    return agentChild;
+  } catch (e) {
+    agentInfo.error = (e && e.message) || String(e);
+    log('agent: spawn failed: ' + agentInfo.error);
+    return null;
+  }
+}
+
+/* بتبدأ الخلفية: لو فيه عميل شغال بنتوصّل بيه، ولو مفيش بنشغّل واحد. */
+function startBackground(cb) {
+  refreshAgentInfo(function (info) {
+    if (info.attached) { agentInfo.origin = 'existing'; log('agent: attached to a running one'); return cb && cb(info); }
+    agentInfo.origin = 'spawned';
+    spawnAgent();
+    let tries = 0;
+    const t = setInterval(function () {
+      tries++;
+      refreshAgentInfo(function (now) {
+        if (now.attached || tries >= 20) {
+          clearInterval(t);
+          if (!now.attached) log('agent: did not come up');
+          if (cb) cb(now);
+        }
+      });
+    }, 250);
+    if (t.unref) t.unref();
+  });
+}
+
+function stopAgent(cb) {
+  if (!agentChild || !agentChild.pid) return cb && cb();
+  try { process.kill(agentChild.pid, 'SIGTERM'); } catch (e) { log('agent: stop failed: ' + (e && e.message || e)); }
+  agentChild = null;
+  if (cb) cb();
+}
+
+function restartAgent() {
+  stopAgent(function () {
+    setTimeout(function () {
+      startBackground(function (info) {
+        if (win && !win.isDestroyed()) win.webContents.send('agent:state', info);
+      });
+    }, 400);
+  });
+}
+
+function ensureTray() {
+  if (tray) return tray;
+  try {
+    const img = nativeImage.createFromDataURL('data:image/png;base64,' + TRAY_PNG);
+    tray = new Tray(img);
+    tray.setToolTip(label('عين — شغالة في الخلفية', 'Ain - running in the background'));
+    const menu = Menu.buildFromTemplate([
+      { label: label('افتح عين', 'Open Ain'), click: function () { showWindow(); } },
+      { label: label('رجّع العميل', 'Restart the agent'), click: function () { restartAgent(); } },
+      { type: 'separator' },
+      { label: label('اقفل عين', 'Quit Ain'), click: function () { quitting = true; stopAgent(function () { app.quit(); }); } }
+    ]);
+    tray.setContextMenu(menu);
+    tray.on('click', function () { showWindow(); });
+  } catch (e) {
+    log('tray: could not be created: ' + (e && e.message || e));
+    tray = null;
+  }
+  return tray;
+}
+
+function showWindow() {
+  if (!win || win.isDestroyed()) { createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+/* أول مرة النافذة تروح للتراي بنقولها مرة واحدة، وبعدها مفيش كلام. */
+function sayFirstHide() {
+  if (!store.sayOnce('tray.firstHide')) return false;
+  const title = label('عين لسه شغالة', 'Ain is still running');
+  const body = label('النافذة اتقفلت بس الشغل مكمّل. الأيقونة جنب الساعة بترجّعها.',
+    'The window closed but the work goes on. The icon by the clock brings it back.');
+  try {
+    if (tray && typeof tray.displayBalloon === 'function') tray.displayBalloon({ title: title, content: body });
+    else if (Notification.isSupported()) new Notification({ title: title, body: body }).show();
+  } catch (e) { log('first-hide notice failed: ' + (e && e.message || e)); }
+  try { observer.record('app.state', 'first-hide', { name: 'tray.firstHide', value: 1 }, ''); } catch (e) {}
+  return true;
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1180,
@@ -301,12 +435,36 @@ function createWindow() {
   });
   win.webContents.on('preload-error', function (evt, p, err) { log('preload-error ' + p + ' ' + (err && err.message || err)); });
   win.webContents.on('console-message', function (evt, level, message, line, source) { log('renderer[' + level + '] ' + source + ':' + line + ' ' + message); });
+  /* الإقفال = التراي، مش خروج. الشغل مكمّل في العملية الخلفية، والنافذة
+     بترجع من الأيقونة. الخروج الحقيقي من التراي بس (أو quitting). */
+  win.on('close', function (e) {
+    if (quitting) return;
+    e.preventDefault();
+    sayFirstHide();
+    win.hide();
+  });
   win.on('closed', function () { win = null; });
 }
 
 /* ---------- IPC ---------- */
 ipcMain.handle('app:version', function () { return app.getVersion(); });
 ipcMain.handle('app:open-data', function () { shell.openPath(USER_DIR); return USER_DIR; });
+/* الشاشة بتسأل: متوصّلة بعملية شغالة ولا بادئة من الأول؟ الحالتين لازم
+   يبانوا مختلفين، مش نفس الشكل. */
+ipcMain.handle('agent:state', function () {
+  return new Promise(function (resolve) {
+    refreshAgentInfo(function (info) { resolve(info); });
+  });
+});
+ipcMain.handle('agent:restart', function () {
+  return new Promise(function (resolve) {
+    stopAgent(function () {
+      setTimeout(function () {
+        startBackground(function (info) { resolve(info); });
+      }, 400);
+    });
+  });
+});
 ipcMain.handle('app:info', function () {
   const eng = engine();
   const interp = engineMod.resolveInterpreter(__dirname);
@@ -499,11 +657,22 @@ app.whenReady().then(function () {
   launchUpdateCheck();
   log('ready version=' + app.getVersion() + ' userDir=' + USER_DIR);
   createWindow();
+  ensureTray();
+  startBackground(function (info) {
+    log('agent: ' + (info.attached ? 'attached' : 'not running') + (info.error ? ' (' + info.error + ')' : ''));
+    if (win && !win.isDestroyed()) win.webContents.send('agent:state', info);
+  });
   app.on('activate', function () { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
 app.on('window-all-closed', function () {
   try { llm().stop(); } catch (e) {}
-  if (process.platform !== 'darwin') app.quit();
+  /* النافذة بتتقفل والشغل مكمّل. بنخرج بس لو مفيش تراي (يعني مفيش طريقة
+     ترجّع النافذة) أو لو هو طلب الخروج. */
+  if (quitting || !tray) { if (process.platform !== 'darwin') app.quit(); }
 });
-app.on('will-quit', function () { try { llm().stop(); } catch (e) {} });
+app.on('will-quit', function () {
+  try { llm().stop(); } catch (e) {}
+  stopAgent();
+  if (tray) { try { tray.destroy(); } catch (e) {} tray = null; }
+});

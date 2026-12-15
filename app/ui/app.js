@@ -5,7 +5,7 @@
    ليها شاشتها وقواعدها بعد كده، ومش مدموجة في دي. */
 
 const S = { lang: 'ar', screen: 'ask', settings: null, status: null, models: null,
-  history: [], busy: false, info: null };
+  history: [], busy: false, info: null, agent: null };
 
 function $(id) { return document.getElementById(id); }
 function tr(key, vars) { return t(S.lang, key, vars); }
@@ -70,9 +70,14 @@ function applyLang() {
   $('empty-sub').textContent = tr('empty.sub');
   $('rail-title').textContent = tr('rail.title');
   $('obs-h').textContent = tr('obs.title');
+  if (S.agent) renderAgent(S.agent);
   $('btn-clear').textContent = tr('rail.clear');
   $('basis-head').textContent = tr('basis.head');
   $('set-lang-h').textContent = tr('set.lang');
+  $('set-bg-h').textContent = tr('set.bg');
+  $('k-bg').textContent = tr('set.bgState');
+  $('set-bg-note').textContent = tr('set.bgNote');
+  $('btn-agent-restart').textContent = tr('agent.restart');
   $('set-model-h').textContent = tr('set.model');
   $('set-engine-h').textContent = tr('set.engine');
   $('set-update-h').textContent = tr('set.update');
@@ -99,6 +104,35 @@ function applyLang() {
   renderHistory();
   renderChip();
   if (S.status) renderSettings();
+}
+
+/* حالة الخلفية على الشاشة. الشكلين مختلفين عن قصد: متوصّل = شارة مليانة
+   بكلام "متوصّل بعين شغالة في الخلفية"، وبادئ من الأول = شارة مخططّة. ولو فيه
+   خطة كانت مستنية، بتظهر فوق بنفس سببها - مش بتضيع. */
+function renderAgent(a) {
+  const b = $('agent-badge');
+  if (!b) return;
+  a = a || {};
+  /* حالة العميل الحقيقية، وبعدها الشكل: متوصّل بعملية كانت شغالة قبل النافذة
+     دي غير واحدة النافذة دي شغّلتها. الحالة لازم تقول الحقيقة في الحالتين. */
+  const live = Boolean(a.attached);
+  const attached = live && a.origin === 'existing';
+  b.hidden = false;
+  b.className = 'agent-badge ' + (attached ? 'is-attached' : 'is-fresh');
+  b.textContent = attached ? tr('agent.attached') : (live ? tr('agent.fresh') : tr('agent.down'));
+  b.title = attached && a.state && a.state.startedAt ? ('since ' + a.state.startedAt) : '';
+  const vbg = $('v-bg');
+  if (vbg) {
+    vbg.textContent = live ? tr('set.bgRunning') : tr('set.bgStopped');
+    vbg.className = live ? 'is-ok' : '';
+  }
+  const q = a.queued;
+  const box = $('agent-queued');
+  if (!box) return;
+  if (!q) { box.hidden = true; box.textContent = ''; return; }
+  const why = q.why || (q.plan && q.plan.why) || '';
+  box.hidden = false;
+  box.textContent = tr('agent.queued') + ' ' + String(q.question || '') + (why ? ' - ' + why : '');
 }
 
 function renderSamples() {
@@ -737,6 +771,13 @@ function bind() {
   });
   $('btn-download').addEventListener('click', download);
   $('btn-pick-dir').addEventListener('click', async function () { await ain.model.pickDir(); await refreshSettings(); });
+  $('btn-agent-restart').addEventListener('click', async function () {
+    const b = $('btn-agent-restart');
+    b.disabled = true;
+    try { S.agent = await ain.agent.restart(); renderAgent(S.agent); }
+    catch (e) { toast(tr('plan.failed', { v: String(e && e.message || e) })); }
+    b.disabled = false;
+  });
   $('btn-stop').addEventListener('click', async function () { await ain.model.stop(); await refreshModel(); });
   $('btn-engine').addEventListener('click', readEngine);
   $('btn-update').addEventListener('click', checkUpdate);
@@ -771,6 +812,13 @@ async function boot() {
     setBdi($('v-ver'), S.info.version);
     setBdi($('v-data'), S.info.userDir);
   }
+  /* الخلفية: متوصّل بعملية شغالة ولا بادئ من الأول - الشارة بتقول قبل أي حاجة
+     تانية، عشان ما تحتاجش تسأل. */
+  try { S.agent = await ain.agent.state(); } catch (e) { S.agent = null; }
+  renderAgent(S.agent);
+  try {
+    ain.agent.onState(function (info) { S.agent = info; renderAgent(info); });
+  } catch (e) {}
   go('ask');
   $('q').focus();
 }
