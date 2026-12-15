@@ -7591,9 +7591,12 @@ def test_setup_refuses_a_bad_asset_name_before_it_downloads_anything():
                       % (bad_name, code2))
                 # الملف الشرعي (ok.zip) بينزل قبل فحص حزمة الـruntime، وده مقصود.
                 # المهم إن مفيش مسار خرج من فولدر التنزيل.
+                want_dir = os.path.normcase(os.path.normpath(os.path.join(h, "brain", "downloads")))
                 for path in downloaded:
-                    check(os.path.dirname(path) == os.path.join(h, "brain", "downloads"),
-                          "cmd_setup wrote outside the downloads folder: %r" % (path,))
+                    got_dir = os.path.normcase(os.path.normpath(os.path.dirname(path)))
+                    check(got_dir == want_dir,
+                          "cmd_setup wrote outside the downloads folder: %r (expected under %r)"
+                          % (path, want_dir))
                 check(all(os.path.basename(path) == "ok.zip" for path in downloaded),
                       "cmd_setup downloaded an asset under a name that is a path: %r"
                       % (downloaded,))
@@ -8455,6 +8458,9 @@ def test_the_windows_scheduler_lines_speak_english_without_a_windows_runner():
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
+    # الفشل بيتقال تاني في الآخر: اللوج في الرانر بيتقطع من الآخر، فالاسم اللي
+    # في نص ٢٥٠ سطر «ok» كان بيضيع - وده حصل فعلًا على الرانر.
+    bad = []
     for fn in RESULTS:
         if wanted and wanted not in fn.__name__.lower():
             continue
@@ -8465,11 +8471,22 @@ def main():
             passed += 1
         except AssertionError as exc:
             _safe_say("FAIL  %s: %s" % (name, exc))
+            bad.append((name, str(exc)))
             failed += 1
         except Exception:
             print("ERROR %s\n%s" % (name, traceback.format_exc()))
+            bad.append((name, "raised " + traceback.format_exc().strip().splitlines()[-1]))
             failed += 1
+    if bad:
+        print("")
+        print("=" * 70)
+        _safe_say("FAILED TESTS (%d) - repeated here so the end of the log names them:" % len(bad))
+        for name, why in bad:
+            _safe_say("  %s: %s" % (name, why))
+        print("=" * 70)
     print("\n%d passed, %d failed" % (passed, failed))
+    if bad:
+        _safe_say("failing test names: " + ", ".join(name for name, _ in bad))
     return 1 if failed else 0
 
 
