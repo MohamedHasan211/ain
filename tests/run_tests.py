@@ -1710,14 +1710,20 @@ def test_model_written_code_is_not_presented_as_safe():
 
 
 @test
-def test_installer_workflow_verifies_bytes_and_commit():
-    """التحقق: كل ملف متسطّب لازم يطابق الكوميت المثبّت، والنسخة بتقول رقمها."""
+def test_installer_workflow_verifies_the_installed_copy():
+    """التحقق: كل ملف متسطّب لازم يطابق القايمة اللي جوه التثبيت، والنسخة ترد برقمها.
+
+    الاختبار ده كان بيقفل على "الكوميت المثبّت". الإنستولر بقى بينزّل ملف
+    آخر إصدار منشور، فمفيش كوميت يتثبت عليه، واللي بيسوى هو اللي التحديث
+    الذاتي بيعتمد عليه: القايمة اللي جوه التثبيت نفسه (حجم وبصمة كل ملف).
+    """
     src = open(os.path.join(ROOT, ".github", "workflows", "install.yml"), encoding="utf-8").read()
-    check("-Commit $env:GITHUB_SHA" in src, "the installer is not pinned to the workflow sha")
-    check("Get-FileHash" in src, "the installed bytes are not compared")
-    check("do not match the pinned commit" in src, "a byte mismatch does not fail the job")
-    check("does not report the pinned commit" in src, "the installed revision is not asserted")
-    check("paths:" not in src, "some commits to main skip the install verification")
+    code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
+    check("Get-FileHash" in code, "the installed bytes are not compared")
+    check("ui-manifest.json" in code, "the installed copy is not checked against its own manifest")
+    check("does not match its own manifest" in code, "a byte mismatch does not fail the job")
+    check("did not answer with a version" in code, "the installed copy is not asked for its version")
+    check("paths:" not in code, "some commits to main skip the install verification")
 
 
 @test
@@ -1778,6 +1784,51 @@ def test_the_installer_takes_its_files_from_the_release_alone():
     manifest = open(os.path.join(ROOT, "ain.files"), encoding="utf-8").read().split()
     check("ain.files" in manifest, "the manifest does not list itself")
     check("ain.hashes" in manifest, "the manifest does not list the hash file")
+
+
+@test
+def test_the_install_workflow_calls_the_installer_the_way_it_exists():
+    """الوركفلو بينده الإنستولر بمعاملات موجودة، ويفحص المسارات اللي بيتسطّب فيها.
+
+    اللي حصل: الإنستولر بقى بياخد -Version/-ZipPath/-InstallDir/-NoStart،
+    والوركفلو فضل يبعت -Commit. PowerShell مرّر المعامل الزيادي من غير ما
+    يقول، والتثبيت جرى، وبعدين خطوة الفحص دوّرت على ain.py في
+    %LOCALAPPDATA%\ain بدل resources\app\engine\ain.py، فطلع أحمر على
+    main مش عشان التثبيت، عشان الفحص بيحكي عن مسار مش موجود.
+    الاختبار ده بيقفل على الاتنين: المعاملات، والمسارات.
+    """
+    import re as _re
+    ps = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
+    yml = open(os.path.join(ROOT, ".github", "workflows", "install.yml"), encoding="utf-8").read()
+
+    # ١) المعاملات اللي السكربت بيعرّفها فعلاً
+    block = ps[ps.index("param("):]
+    block = block[:block.index(")")]
+    declared = set(_re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", block))
+    check("NoStart" in declared, "the installer no longer declares -NoStart: %r" % sorted(declared))
+
+    # ٢) كل معامل بينده بيه الوركفلو لازم يكون واحد منهم
+    passed = set()
+    # المعاملات اللي بعد اسم السكربت على طول بس: "2>&1 | Out-String" مش معامل.
+    for m in _re.finditer(r"install\.ps1((?:\s+-\w+)*)", yml):
+        passed.update(_re.findall(r"-(\w+)", m.group(1)))
+    unknown = sorted(passed - declared)
+    check(not unknown,
+          "the workflow passes parameters the installer does not take: %r (it declares %r)"
+          % (unknown, sorted(declared)))
+
+    # ٣) الفحص بيدوّر في المكان اللي الإنستولر بيحط فيه فعلاً
+    check("resources\\app\\engine\\ain.py" in ps, "the installer stopped using the engine path the test knows")
+    check("resources\\app\\python\\python.exe" in ps, "the installer stopped using the bundled python path")
+    check("resources\\app\\engine\\ain.py" in yml,
+          "the workflow does not check the engine where the installer puts it")
+    check("resources\\app\\python\\python.exe" in yml,
+          "the workflow does not use the bundled python the installer ships")
+    check(_re.search(r"Join-Path \$env:LOCALAPPDATA 'ain'\s*\r?\n\s*\$py = \(Get-Command python\)", yml) is None,
+          "the workflow still looks for a bare ain.py in %LOCALAPPDATA%\\ain")
+    # الكومنتات بتحكي عن التاريخ، مش بتنفّذ حاجة: بنقرا سطور التشغيل بس.
+    code = "\n".join(l for l in yml.splitlines() if not l.lstrip().startswith("#"))
+    check("-Commit" not in code, "the workflow still passes -Commit, which the installer does not take")
 
 
 @test

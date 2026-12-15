@@ -18,55 +18,70 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12.8"
-      - name: run the installer pinned to this exact commit
+      - name: run the installer from this commit
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
-          # مثبّت على الكوميت بتاع الـworkflow نفسه: مفيش «main بيتحرك» في النص.
-          $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Commit $env:GITHUB_SHA 2>&1 | Out-String
+          # السكربت اللي بيتجرّب هو اللي في الكوميت ده. الإنستولر بينزّل ملف
+          # آخر إصدار منشور، فمفيش «كوميت مثبّت» هنا: اللي بنثبته هو اللي
+          # محمد هيثبته من نفس السطر.
+          # -Commit كان هنا وبقى مش موجود في الإنستولر، وPowerShell مرّره
+          # كمعامل زيادة من غير ما يقول. الفحص اللي كان بيقفل عليه بقى في
+          # مكانه الصح: القايمة اللي جوه التثبيت.
+          $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -NoStart 2>&1 | Out-String
           $code = $LASTEXITCODE
           $out | Out-File -FilePath install.log -Encoding utf8
-          Write-Host "installer exit: $code (pinned to $env:GITHUB_SHA)"
+          Write-Host "installer exit: $code"
           Write-Host $out
           if ($code -ne 0) { throw "installer exited $code" }
-      - name: the installed copy answers and is the commit we pinned
+      - name: the installed copy answers from where it is actually installed
         shell: powershell
         run: |
-          $dir = Join-Path $env:LOCALAPPDATA 'ain'
-          $py = (Get-Command python).Source
-          $version = (& $py (Join-Path $dir 'ain.py') --version) -join ' '
-          Write-Host "installed: $version"
-          & $py (Join-Path $dir 'ain.py') doctor
-          & $py (Join-Path $dir 'ain.py') status
-          # الإثبات: النسخة المتسطّبة بتقول الكوميت الصح، مش أي حاجة من main.
-          $short = $env:GITHUB_SHA.Substring(0, 12)
-          if ($version -notmatch [regex]::Escape($short)) {
-            throw "installed copy does not report the pinned commit $short (it said: $version)"
+          # المسارات دي هي اللي الإنستولر بيحطها: البرنامج في %LOCALAPPDATA%\Ain،
+          # والمحرّك جوه النسخة نفسها ببايثونها، مش ملفات عريانة في فولدر.
+          $dir = Join-Path $env:LOCALAPPDATA 'Ain'
+          $py = Join-Path $dir 'resources\app\python\python.exe'
+          $engine = Join-Path $dir 'resources\app\engine\ain.py'
+          foreach ($f in @($py, $engine, (Join-Path $dir 'Ain.exe'), (Join-Path $dir 'resources\app\ui-manifest.json'))) {
+            if (-not (Test-Path $f)) { throw "the installer said it worked but this is missing: $f" }
           }
-      - name: installed bytes match the pinned commit
+          $version = ((& $py $engine --version 2>&1) -join ' ').Trim()
+          Write-Host "installed engine: $version"
+          if ($version -notmatch '^ain [0-9]+\.[0-9]+\.[0-9]+') {
+            throw "the installed engine did not answer with a version (it said: $version)"
+          }
+          & $py $engine doctor
+          if ($LASTEXITCODE -ne 0) { throw "the installed engine's doctor exited $LASTEXITCODE" }
+          & $py $engine status
+          if ($LASTEXITCODE -ne 0) { throw "the installed engine's status exited $LASTEXITCODE" }
+      - name: every installed file matches the manifest that came with it
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = Join-Path $env:LOCALAPPDATA 'ain'
-          $sha = $env:GITHUB_SHA
-          # القايمة من الشيك أوت بتاع نفس الكوميت، مش من الفولدر المتسطّب:
-          # ain.files مش من الملفات اللي المثبّت بينزّلها لما الـAPI شغال.
-          $names = @(Get-Content .\ain.files | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-          if ($names.Count -lt 8) { throw "the installed manifest looks wrong ($($names.Count) files)" }
+          # الإثبات اللي بيسوى: كل ملف في التثبيت مطابق للقايمة اللي جوه
+          # التثبيت نفسه (الحجم والبصمة). لو حاجة ناقصة أو متغيّرة، التثبيت
+          # مش سليم - وده نفس اللي التحديث الذاتي بيعتمد عليه.
+          $dir = Join-Path $env:LOCALAPPDATA 'Ain'
+          $app = Join-Path $dir 'resources\app'
+          $manifestPath = Join-Path $app 'ui-manifest.json'
+          if (-not (Test-Path $manifestPath)) { throw "no ui-manifest.json in the installed copy: $manifestPath" }
+          $m = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          $props = @($m.files.PSObject.Properties)
+          if ($props.Count -lt 8) { throw "the installed manifest looks wrong ($($props.Count) files)" }
           $bad = @()
-          foreach ($name in $names) {
-            $local = Join-Path $dir $name
+          foreach ($prop in $props) {
+            $name = $prop.Name
+            $want = $prop.Value
+            $local = Join-Path $app $name
             if (-not (Test-Path $local)) { $bad += "$name (missing)"; continue }
-            $url = "https://raw.githubusercontent.com/MohamedHasan211/ain/$sha/$name"
-            $tmp = Join-Path $env:TEMP ("cmp_" + $name)
-            try { Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 60 } catch { $bad += "$name (download failed)"; continue }
-            $a = (Get-FileHash -Algorithm SHA256 -Path $local).Hash
-            $b = (Get-FileHash -Algorithm SHA256 -Path $tmp).Hash
-            if ($a -ne $b) { $bad += "$name (bytes differ)" }
+            $have = (Get-Item $local).Length
+            if ($null -ne $want.size -and [int64]$want.size -ne [int64]$have) { $bad += "$name (size $have, expected $($want.size))"; continue }
+            $got = (Get-FileHash -Algorithm SHA256 -Path $local).Hash.ToLower()
+            if ($want.sha256 -and $want.sha256.ToLower() -ne $got) { $bad += "$name (sha256 differs)" }
           }
-          Write-Host "compared $($names.Count) installed files against commit $sha"
-          if ($bad.Count -gt 0) { throw "installed files do not match the pinned commit: $($bad -join ', ')" }
-          Write-Host "every installed file is byte-identical to the pinned commit"
+          Write-Host "checked $($props.Count) installed files against the manifest that came with them"
+          if ($bad.Count -gt 0) { throw "the installed copy does not match its own manifest: $($bad -join ', ')" }
+          Write-Host "every installed file matches the manifest: the install is whole"
 
       - name: show the installer log
         if: always()
