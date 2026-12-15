@@ -83,15 +83,15 @@ function manifestUrl(opts) { return String((opts && opts.manifestUrl) || DEFAULT
    التحقق كلام. */
 function readManifestText(txt) {
   let j;
-  try { j = JSON.parse(stripBom(txt)); } catch (e) { return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مش JSON مقروء.' }; }
+  try { j = JSON.parse(stripBom(txt)); } catch (e) { return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مش JSON مقروء.', error_en: 'The update feed is not readable JSON.' }; }
   const version = String(j.version || j.tag || '').replace(/^v/i, '');
-  if (!/^\d+\.\d+\.\d+$/.test(version)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش رقم إصدار سليم.' };
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش رقم إصدار سليم.', error_en: 'The update feed has no valid version number.' };
   const url = String(j.url || j.zip || '');
-  if (!/^https?:\/\//.test(url)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش رابط للملف.' };
+  if (!/^https?:\/\//.test(url)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش رابط للملف.', error_en: 'The update feed has no file link.' };
   const sha256 = String(j.sha256 || '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(sha256)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش بصمة sha256، ومش هننزّل من غيرها.' };
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش بصمة sha256، ومش هننزّل من غيرها.', error_en: 'The update feed has no sha256, and nothing is downloaded without one.' };
   const size = Number(j.size || j.bytes || 0);
-  if (!(size > 0)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش حجم الملف.' };
+  if (!(size > 0)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش حجم الملف.', error_en: 'The update feed has no file size.' };
   return { ok: true, manifest: { version: version, url: url, sha256: sha256, size: size, notes: String(j.notes || ''), at: String(j.at || j.publishedAt || '') } };
 }
 
@@ -106,14 +106,17 @@ async function check(opts) {
   if (!got) {
     let res = null;
     try { res = await request(manifestUrl(opts), {}); }
-    catch (e) { got = { ok: false, code: 'NETWORK', error: 'مش قادر أوصل لخلاصة التحديث: ' + (e.message || 'خطأ شبكة') }; }
+    catch (e) { got = { ok: false, code: 'NETWORK', error: 'مش قادر أوصل لخلاصة التحديث: ' + (e.message || 'خطأ شبكة'),
+        error_en: 'Could not reach the update feed: ' + (e.message || 'network error') }; }
     if (!got) {
       if (res.status === 200) got = readManifestText(res.body);
-      else if (res.status === 404) got = { ok: false, code: 'NO_FEED', error: 'مفيش خلاصة تحديث منشورة لسه، فالفحص مالوش حاجة يقارن بيها.' };
-      else got = { ok: false, code: 'HTTP', error: 'سيرفر التحديث رجّع ' + res.status };
+      else if (res.status === 404) got = { ok: false, code: 'NO_FEED', error: 'مفيش خلاصة تحديث منشورة لسه، فالفحص مالوش حاجة يقارن بيها.',
+        error_en: 'No update feed is published yet, so there is nothing to compare against.' };
+      else got = { ok: false, code: 'HTTP', error: 'سيرفر التحديث رجّع ' + res.status,
+        error_en: 'The update server answered ' + res.status };
     }
   }
-  if (!got.ok) return { ok: false, code: got.code, error: got.error, current: current, checkedAt: checkedAt };
+  if (!got.ok) return { ok: false, code: got.code, error: got.error, error_en: got.error_en || '', current: current, checkedAt: checkedAt };
   const m = got.manifest;
   const state = cmpVer(m.version, current) > 0 ? 'newer' : 'current';
   return { ok: true, current: current, checkedAt: checkedAt, state: state,
@@ -185,7 +188,7 @@ async function download(info, opts) {
   if (info.size && have > Number(info.size)) { try { fs.unlinkSync(part); } catch (e) {} have = 0; }
   let r;
   try { r = await fetchRange(info.url, part, have, opts.onProgress); }
-  catch (e) { return { ok: false, code: 'NETWORK', error: 'التنزيل وقف: ' + (e.message || 'خطأ'), bytes: have }; }
+  catch (e) { return { ok: false, code: 'NETWORK', error: 'التنزيل وقف: ' + (e.message || 'خطأ'), error_en: 'The download stopped: ' + (e.message || 'network error'), bytes: have }; }
   if (info.size && r.bytes !== Number(info.size)) {
     return { ok: false, code: 'SIZE', error: 'نزل ' + r.bytes + ' بايت والخلاصة بتقول ' + info.size + '.', bytes: r.bytes };
   }
@@ -335,7 +338,7 @@ function readLast(resourcesDir) {
 function writeLast(resourcesDir, rec) {
   const o = { at: new Date().toISOString(), state: String((rec && rec.state) || ''),
     latest: String((rec && rec.latest) || ''), error: String((rec && rec.error) || ''),
-    code: String((rec && rec.code) || '') };
+    error_en: String((rec && rec.error_en) || ''), code: String((rec && rec.code) || '') };
   try { fs.writeFileSync(lastFile(resourcesDir), JSON.stringify(o), 'utf8'); } catch (e) { return null; }
   return o;
 }
