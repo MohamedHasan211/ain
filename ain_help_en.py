@@ -37,6 +37,8 @@ HELP_EN = {
     "المهارات اللي عين كتبتها بنفسها لما احتاجت حاجة ناقصة": "skills ain wrote itself when it needed something missing",
     "افتح نافذة: اكتب الطلب وشوف الشغل بيحصل": "open a window: type a request and watch the work happen",
     "أماكن البيانات: list / set": "data locations: list / set",
+    "جملة عادية تتحوّل لخطة على الجهاز، من غير موديل":
+        "turn a sentence into a plan on this machine, with no model",
     # --- common flags
     "لغة الإخراج: ar عربي، en سطور إنجليزي بالأرقام، auto زي الافتراضي (إنجليزي)":
         "output language: en (default), ar for Arabic, auto (the same as the default)",

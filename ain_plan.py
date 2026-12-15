@@ -201,7 +201,7 @@ def plan(need, home=None, cwd=None):
                      "command_after": "ain do undo \"<the log path printed at the end>\" --yes"},
             "message_ar": "الخطة: %d ملف هيتحرك في %s، وفولدرات جديدة: %d. مفيش حاجة اتحركت لسه."
                           % (len(steps), folder, len(built["new_dirs"])),
-            "message_en": "The plan: %d files would move in %s, %d new folders. Nothing has moved yet."
+            "message_en": "The plan: %d files would move inside %s, %d new folders. Nothing has moved yet."
                           % (len(steps), folder, len(built["new_dirs"])),
         }
     if action == "dup":

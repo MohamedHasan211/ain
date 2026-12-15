@@ -61,6 +61,7 @@ function applyLang() {
   $('brand-name').textContent = tr('brand.name');
   $('brand-sub').textContent = tr('brand.sub');
   $('nav-ask').textContent = tr('nav.ask');
+  $('nav-observe').textContent = tr('nav.observe');
   $('nav-settings').textContent = tr('nav.settings');
   $('q').placeholder = tr('ask.placeholder');
   $('ask-hint').textContent = tr('ask.hint');
@@ -68,6 +69,7 @@ function applyLang() {
   $('empty-title').textContent = tr('empty.title');
   $('empty-sub').textContent = tr('empty.sub');
   $('rail-title').textContent = tr('rail.title');
+  $('obs-h').textContent = tr('obs.title');
   $('btn-clear').textContent = tr('rail.clear');
   $('basis-head').textContent = tr('basis.head');
   $('set-lang-h').textContent = tr('set.lang');

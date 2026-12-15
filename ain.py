@@ -1207,7 +1207,7 @@ def build_parser():
     ain_skill.add_subcommands(sub)
     import ain_win
     ain_win.add_subcommands(sub)
-    pp = sub.add_parser("ask-plan", help="جملة عربي تتحوّل لخطة على الجهاز، من غير موديل")
+    pp = sub.add_parser("ask-plan", help="جملة عادية تتحوّل لخطة على الجهاز، من غير موديل")
     pp.add_argument("sentence", nargs="+")
     pp.add_argument("--json", action="store_true", help="الخطة كبيانات، للشاشة")
     pp.set_defaults(func=cmd_ask_plan)

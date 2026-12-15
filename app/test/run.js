@@ -161,14 +161,17 @@ test('كل موديل في القايمة له بصمة وحجم وترخيص و
 });
 
 /* ---------- الإعدادات واللي اتسأل ---------- */
-test('الإعدادات: العربي هو الأصل، واللي بيتكتب بيرجع زي ما هو', function () {
+test('الإعدادات: الإنجليزي هو الأصل، واللي بيتكتب بيرجع زي ما هو', function () {
   const dir = tmp();
   const st = storeMod.createStore({ dir: dir });
-  assert.strictEqual(st.settings().lang, 'ar');
-  st.setSettings({ lang: 'en', modelDir: 'D:\\models' });
+  /* عين إنجليزي: الافتراضي إنجليزي، والعربي اختيار لو هو عايزه. */
+  assert.strictEqual(st.settings().lang, 'en');
+  st.setSettings({ lang: 'ar', modelDir: 'D:\\models' });
   const again = storeMod.createStore({ dir: dir }).settings();
-  assert.strictEqual(again.lang, 'en');
+  assert.strictEqual(again.lang, 'ar');
   assert.strictEqual(again.modelDir, 'D:\\models');
+  st.setSettings({ lang: 'en' });
+  assert.strictEqual(storeMod.createStore({ dir: dir }).settings().lang, 'en');
   assert.ok(!fs.existsSync(path.join(dir, 'settings.json.tmp')), 'ملف مؤقت فضل مكانه');
 });
 

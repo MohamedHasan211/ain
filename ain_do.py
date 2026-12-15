@@ -84,10 +84,22 @@ TYPE_AR = {
 }
 TYPE_OTHER = "ملفات تانية"
 
-# الاسم اللي بيتعرض في تقرير الفولدر. ده مش اسم الفولدر على الديسك: الفولدر
-# بيفضل عربي (ترجمته بتعمل فولدر مش موجود)، والاسم اللي بيتعرض بيتترجم.
-# قبل كده كان الاتنين نص واحد، فسطر التقسيمة كان بيطلع "أكواد: 8 files, 224 B"
-# نص-نص في وضع الإنجليزي.
+# اسم الفولدر اللي بيتعمل على الديسك. عين إنجليزي، فالفولدرات اللي بيعملها
+# إنجليزي كمان: أسماء عربي على جهازه معناها إن Explorer هيوريه فولدرات بلغة
+# قال إنها مش عايزة. التقسيمة نفسها (TYPE_AR) لسه زي ما هي، وبنتحول هنا بس.
+TYPE_DIR = {
+    "صور": "Pictures",
+    "فيديو": "Videos",
+    "صوت": "Music",
+    "مستندات": "Documents",
+    "جداول": "Spreadsheets",
+    "عروض": "Presentations",
+    "أكواد": "Code",
+    "أرشيف وبرامج": "Archives",
+    "ملفات تانية": "Other",
+}
+
+# الاسم اللي بيتعرض في تقرير الفولدر. ده مش اسم الفولدر على الديسك.
 TYPE_EN = {
     "صور": "images",
     "فيديو": "video",
@@ -296,7 +308,7 @@ def organize_plan(folder, by="type"):
             from_index = True
         parts = [ORGANIZED]
         if by in ("type", "type-year"):
-            parts.append(type_of(name))
+            parts.append(TYPE_DIR.get(type_of(name), "Other"))
         if by in ("year", "type-year"):
             parts.append(year_of(mtime))
         target_dir = os.path.join(folder, *parts)
@@ -350,10 +362,10 @@ def cmd_organize(args):
     new_dirs = built["new_dirs"]
 
     say("الخطة: %s هتتحرك، إجمالي %s." % (files_word(len(plan)), human(total)))
-    # المسارات اللي تحت دي فيها أسماء فولدرات عربي، وده مش سطر لسه مااتترجمش:
+    # أسماء الفولدرات دي إنجليزي (TYPE_DIR فوق)، وده مش سطر لسه مااتترجمش:
     # دي أسماء حقيقية على الديسك. بنقولها مرة واحدة بدل ما نسيب المستخدم يسأل.
-    say2("  أسماء الفولدرات اللي عين بتعملها عربي، لأنها مسارات حقيقية على الديسك بتاعك.",
-         "  the folder names ain creates are Arabic, because they are real paths on your disk.")
+    say2("  أسماء الفولدرات اللي عين بتعملها إنجليزي، لأنها مسارات حقيقية على الديسك بتاعك.",
+         "  the folder names ain creates are English, because they are real paths on your disk.")
     for item in plan:
         rel = os.path.relpath(item["dir"], folder)
         say("  %s" % item["name"])

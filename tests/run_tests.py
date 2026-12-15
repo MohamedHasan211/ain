@@ -3703,6 +3703,35 @@ def test_a_sentence_it_cannot_act_on_says_which_part_it_did_not_get():
 
 
 @test
+def test_every_static_label_in_the_page_gets_a_translation():
+    """كل نص عربي مكتوب في الصفحة لازم يتغيّر عند التحميل، وإلا بيفضل عربي في واجهة إنجليزية.
+
+    اللي حصل: تاب «المرصد» كان مكتوب عربي في index.html، وapplyLang بتغيّر
+    تابين وتسيب التالت، فالشاشة طلعت إنجليزي وفيه تاب عربي واحد.
+    """
+    import re as _re
+    html = open(os.path.join(ROOT, "app", "ui", "index.html"), encoding="utf-8").read()
+    ui = open(os.path.join(ROOT, "app", "ui", "app.js"), encoding="utf-8").read()
+    arabic = _re.compile("[\u0600-\u06ff]")
+    # عناصر ليها id ونصها عربي: لازم applyLang تلمسهم
+    bad = []
+    for m in _re.finditer(r'<([a-z]+)[^>]*id="([^"]+)"[^>]*>([^<]*)<', html):
+        tag, el_id, text = m.group(1), m.group(2), m.group(3)
+        if not arabic.search(text):
+            continue
+        if ("$('%s')" % el_id) not in ui:
+            bad.append((el_id, text.strip()[:30]))
+    check(not bad,
+          "labels in the page are never translated: %r" % (bad,))
+    # وأي عنصر بيتلمس لازم يكون ليه مفتاح في اللغتين
+    i18n = open(os.path.join(ROOT, "app", "ui", "i18n.js"), encoding="utf-8").read()
+    for el_id in _re.findall(r"\$\('([a-z0-9-]+)'\)\.textContent = tr\('([^']+)'\)", ui):
+        key = el_id[1]
+        check(i18n.count("'%s':" % key) == 2,
+              "the key %r is not in both languages" % key)
+
+
+@test
 def test_the_window_confirms_before_it_acts():
     """الشاشة بتسأل عن الخطة الأول، والتنفيذ جوه زرار — مش على طول."""
     main = open(os.path.join(ROOT, "app", "main.js"), encoding="utf-8").read()
@@ -6684,9 +6713,9 @@ def test_lang_help_does_not_promise_what_auto_does_not_do():
 def test_organize_prints_the_path_it_actually_writes():
     """F01: الخطة بتطبع نفس المسار اللي بيتكتب على الديسك، حرف بحرف.
 
-    أسماء فولدرات organize عربي على الديسك (صور، مستندات، ...). قبل كده طبقة
-    الكلمات كانت بتترجم "مستندات" جوه المسار لـ"documents"، فالسطر كان بيطبع
-    مسار مش موجود. الاختبار بيسأل الديسك، مش السطر.
+    أسماء فولدرات organize إنجليزي على الديسك (Pictures, Documents, ...). قبل
+    كده طبقة الكلمات كانت بتترجم اسم الفولدر جوه المسار، فالسطر كان بيطبع مسار
+    مش موجود. الاختبار بيسأل الديسك، مش السطر.
     """
     import re as _re
     h = home()
@@ -6697,16 +6726,18 @@ def test_organize_prints_the_path_it_actually_writes():
                 fh.write("hello\n")
         code, out = run(["--lang", "en", "do", "organize", folder, "--yes"], h)
         check(code == 0, "organize exited %r: %r" % (code, out[-400:]))
-        check("the folder names ain creates are Arabic" in out,
-              "the plan does not say why the folder names are Arabic: %r" % out[:400])
+        check("the folder names ain creates are English" in out,
+              "the plan does not say why the folder names are English: %r" % out[:400])
         printed = _re.findall(r"^\s+→ (.+)$", out, _re.M)
         check(len(printed) == 2, "expected 2 planned paths, got %r" % printed)
         for rel in printed:
             real = os.path.join(folder, rel.strip())
             check(os.path.exists(real),
                   "the plan printed a path that is not on disk: %r" % rel)
-        check("documents" not in out,
-              "a path was translated instead of printed as it is: %r" % out[:400])
+        check("Documents" in out and "Pictures" in out,
+              "the folders on disk are not the English ones the plan promised: %r" % out[:400])
+        check("مستندات" not in out and "صور" not in out,
+              "an Arabic folder name is still being created: %r" % out[:400])
     finally:
         shutil.rmtree(h, ignore_errors=True)
         shutil.rmtree(folder, ignore_errors=True)
@@ -7206,47 +7237,40 @@ def test_the_english_table_covers_the_paths_a_test_cannot_run():
 
 
 @test
-def test_the_report_labels_are_english_and_the_folders_stay_arabic():
-    """اسم التصنيف في التقرير بيتترجم، واسم الفولدر على الديسك بيفضل عربي.
+def test_the_report_labels_and_the_folders_are_both_english():
+    """اللي بيتعرض واللي بيتعمل على الديسك الاتنين إنجليزي.
 
-    الاتنين كانوا نص واحد في TYPE_AR، فسطر التقسيمة كان بيطلع "أكواد: 8 files,
-    224 B (0%)" - نص-نص بيتقدّم على إنه مترجم. الفولدر على الديسك لازم يفضل
-    عربي: ترجمته بتعمل فولدر مش موجود.
+    قبل كده كان الفولدر عربي والتسمية في التقرير إنجليزي، لأن عين كانت بتتكلم
+    عربي. دلوقتي عين إنجليزي: فولدرات organize لازم تكون إنجليزي كمان، وإلا
+    جهازه بيتملي فولدرات بلغة قال إنه مش عايزها.
     """
     h = home()
-    src = home()
+    work = tempfile.mkdtemp(prefix="ain_folders_")
     try:
-        for name, body in (("a.py", b"x"), ("b.jpg", b"yy"), ("c.txt", b"zzz")):
-            with open(os.path.join(src, name), "wb") as fh:
-                fh.write(body)
-        code, out = run(["--lang", "en", "do", "report", src], h)
-        check(code == 0, "do report failed: %r" % out[:400])
-        check("[ar]" not in out, "the report still has an Arabic line: %r" % out[:600])
-        check("  code:" in out and "  images:" in out and "  documents:" in out,
-              "the breakdown labels are not English: %r" % out[:600])
-        check("أكواد" not in out, "the display label is still the folder name: %r" % out[:600])
-        # الفولدرات اللي organize بيعملها لازم تفضل هي هي في اللغتين
-        made = {}
-        for lang in ("ar", "en"):
-            tree = tempfile.mkdtemp(prefix="ain_org_%s_" % lang)
-            for name, body in (("a.py", b"x"), ("b.jpg", b"yy")):
-                with open(os.path.join(tree, name), "wb") as fh:
-                    fh.write(body)
-            code, out = run(["--lang", lang, "do", "organize", tree, "--yes"], h)
-            check(code == 0, "organize failed in %s: %r" % (lang, out[:400]))
-            dirs = set()
-            for base, subdirs, _files in os.walk(tree):
-                for d in subdirs:
-                    dirs.add(os.path.relpath(os.path.join(base, d), tree))
-            made[lang] = dirs
-            shutil.rmtree(tree, ignore_errors=True)
-        check(made["ar"] == made["en"],
-              "organize makes different folders per language: %r vs %r" % (made["ar"], made["en"]))
-        check(any("أكواد" in d for d in made["ar"]),
-              "the folder name is no longer the Arabic one on disk: %r" % made["ar"])
+        for name in ("a.jpg", "b.txt", "c.mp3", "d.zip"):
+            with open(os.path.join(work, name), "w") as fh:
+                fh.write("x" * 5)
+        code, out = run(["--lang", "en", "do", "organize", work, "--yes"], h)
+        check(code == 0, "organize failed: %s" % out[-400:])
+        made = set()
+        for root, dirs, _files in os.walk(work):
+            for d in dirs:
+                made.add(d)
+        check(made, "organize created no folders at all")
+        import re as _re
+        arabic = [d for d in made if _re.search("[\u0600-\u06ff]", d)]
+        check(not arabic, "organize created folders with Arabic names: %r" % arabic)
+        for want in ("Pictures", "Documents", "Music"):
+            check(want in made, "the %s folder was not created: %r" % (want, sorted(made)))
+        # والتسمية في التقرير إنجليزي برضه
+        code2, out2 = run(["--lang", "en", "do", "report", work], h)
+        check(code2 == 0, "report failed: %s" % out2[-300:])
+        check("pictures" in out2.lower() or "images" in out2.lower(),
+              "the report does not label the folders in English: %s" % out2[-300:])
     finally:
+        shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(h, ignore_errors=True)
-        shutil.rmtree(src, ignore_errors=True)
+
 
 @test
 def test_a_rule_keeps_his_words_and_flags_only_its_own_leftovers():
@@ -7383,6 +7407,32 @@ def test_dup_and_bench_speak_english_in_every_line():
     finally:
         shutil.rmtree(h, ignore_errors=True)
         shutil.rmtree(src, ignore_errors=True)
+
+
+@test
+def test_the_english_help_has_no_arabic_line_left():
+    """`ain --lang en --help` مافيهوش سطر عربي واحد، ولا سطر لسه مااتترجمش.
+
+    الـhelp هو أول حاجة أي حد بيشوفها، وكان فيه سطر واحد سايح: وصف ask-plan.
+    السطر ده كمان كان بيقول "جملة عربي"، وده بقى غلط: ask-plan بقى بيفهم جملة
+    إنجليزي. الاختبار بيقفل على الحاجتين: مفيش عربي، والسطر بيوصف اللي الأمر
+    بيعمله.
+    """
+    h = home()
+    try:
+        arabic = re.compile("[\u0600-\u06ff]")
+        for argv in (["--lang", "en", "--help"], ["--lang", "en", "do", "--help"]):
+            code, out = run(argv, h)
+            check(code == 0, "%s exited %r: %r" % (" ".join(argv), code, out[:300]))
+            bad = [l for l in out.splitlines() if arabic.search(l)]
+            check(not bad, "%s still has an Arabic line: %r" % (" ".join(argv), bad[:3]))
+            check("[ar]" not in out,
+                  "%s still reports untranslated lines: %r" % (" ".join(argv), out[:400]))
+        code, out = run(["--lang", "en", "--help"], h)
+        check("turn a sentence into a plan" in out,
+              "the ask-plan line is missing from the English help: %r" % out[-600:])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
 
 
 @test
