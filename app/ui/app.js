@@ -96,6 +96,7 @@ function applyLang() {
   $('btn-engine').textContent = tr('btn.engine');
   $('btn-update').textContent = tr('btn.update');
   $('btn-get').textContent = tr('btn.get');
+  $('btn-get-full').textContent = tr('btn.full');
   $('btn-apply').textContent = tr('btn.apply');
   $('btn-open-data').textContent = tr('btn.openData');
   $('modal-close').textContent = tr('modal.close');
@@ -608,6 +609,14 @@ const WHY_EN = {
   HTTP: 'the update server refused',
   BAD_MANIFEST: 'the update feed is not readable',
   NO_URL: 'there is no update file to download',
+  NO_ASSETS: 'this release has no per-file files, so there is no delta',
+  NO_LOCAL_MANIFEST: 'the installed copy has no file list to compare against',
+  NO_FILES: 'no file changed in this version',
+  MISSING_FILE: 'the release does not publish a file the update needs',
+  DISK: 'there is not enough free space for the update',
+  STAGE_COPY: 'copying the installed files to the staging folder failed',
+  STAGE_WRITE: 'writing the downloaded files into the staging folder failed',
+  NO_PLAN: 'there is no update plan',
   SIZE: 'the downloaded size does not match the feed',
   HASH: 'the downloaded file does not match its sha256',
   RENAME: 'the download could not be finished on disk',
@@ -666,10 +675,15 @@ async function checkUpdate() {
   if (btn) btn.hidden = false;
 }
 
-async function downloadUpdate() {
+/* التنزيل: الفرق الأول. لو مش قادر، بنقول السبب قبل أي بايت، وبنوري الملف
+   الكامل كطريق تاني — مفيش تنزيل بيبدأ وبعدين يقول فشل. */
+async function downloadUpdate(mode) {
   const btn = $('btn-get');
+  const full = $('btn-get-full');
+  const how = mode === 'full' ? 'full' : 'delta';
   if (btn) btn.disabled = true;
-  setUpdNote(tr('upd.downloading', { pct: 0, mb: 0, total: '?' }));
+  if (full) full.disabled = true;
+  setUpdNote(how === 'full' ? tr('upd.downloading', { pct: 0, mb: 0, total: '?' }) : tr('upd.preparing'));
   const off = ain.update.onProgress(function (p) {
     const total = Number((p && p.total) || 0);
     const got = Number((p && p.got) || 0);
@@ -677,12 +691,18 @@ async function downloadUpdate() {
     setUpdNote(tr('upd.downloading', { pct: pct, mb: sizeText(got), total: total ? Math.round(total / 1048576) : '?' }));
   });
   let r;
-  try { r = await ain.update.download(); }
+  try { r = await ain.update.download(how); }
   catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
-  finally { off(); if (btn) btn.disabled = false; }
-  if (!r || !r.ok) { setUpdNote(tr('upd.downloadFail', { v: why(r) }), true); return; }
+  finally { off(); if (btn) btn.disabled = false; if (full) full.disabled = false; }
+  if (!r || !r.ok) {
+    setUpdNote(tr('upd.downloadFail', { v: why(r) }), true);
+    /* الرفض جاي من الخطة: الملف الكامل هو البديل، ومش بنخبّيه. */
+    if (r && r.canFull && full) { full.hidden = false; if (btn) btn.hidden = true; }
+    return;
+  }
   setUpdNote(tr('upd.verified') + ' ' + tr('upd.staged', { n: num(r.files || 0), h: num(r.hashed || 0) }));
   if (btn) btn.hidden = true;
+  if (full) full.hidden = true;
   const ab = $('btn-apply');
   if (ab) ab.hidden = false;
 }
@@ -794,7 +814,9 @@ function bind() {
   });
   $('btn-ask').addEventListener('click', ask);
   const getBtn = $('btn-get');
-  if (getBtn) getBtn.addEventListener('click', downloadUpdate);
+  if (getBtn) getBtn.addEventListener('click', function () { downloadUpdate('delta'); });
+  const fullBtn = $('btn-get-full');
+  if (fullBtn) fullBtn.addEventListener('click', function () { downloadUpdate('full'); });
   const applyBtn = $('btn-apply');
   if (applyBtn) applyBtn.addEventListener('click', applyUpdate);
   $('q').addEventListener('keydown', function (e) {

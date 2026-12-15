@@ -15,6 +15,7 @@ const { spawn } = require('child_process');
 const storeMod = require('./store');
 const localmodel = require('./localmodel');
 const updater = require('./updater');
+const delta = require('./delta');
 const math = require('./math');
 const basisMod = require('./basis');
 const engineMod = require('./engine');
@@ -627,25 +628,95 @@ ipcMain.handle('update:apply', async function () {
 /* التنزيل والتحضير: الملف بيتنزّل ويتحقق من بصمته، وبيتفك جوه .ain-update في
    مكان التثبيت، والشجرة كلها بتتحقق قبل أي كلام عن تبديل. التطبيق اللي شغال
    مابيتلمسش هنا خالص: التبديل في update:apply، وهو اللي بيقفل ويرجع يفتح. */
-ipcMain.handle('update:download', async function () {
+/* الفرق: بنجيب قايمة الإصدار الجديد (ملف صغير منشور مع الإصدار)، وبنقارنها
+   بقايمة التثبيت. الخطة بتتحسب قبل أي بايت، ولو مش قادرة تقول السبب وترفض
+   قبل التنزيل، والـzip بيفضل موجود كطريق تاني. */
+async function deltaReady() {
   const cur = app.getVersion();
   const c = await updater.check({ current: cur });
-  if (!c.ok) return c;
-  if (!c.update) return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').', error_en: 'You are on the latest version (' + cur + ').' };
+  if (!c.ok) return { ok: false, code: c.code, error: c.error, error_en: c.error_en, canFull: false };
+  if (!c.update) {
+    return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').',
+      error_en: 'You are on the latest version (' + cur + ').' };
+  }
   if (!app.isPackaged) {
     return { ok: false, code: 'NOT_INSTALLED',
       error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.',
       error_en: 'The app is running from a folder that is not an install, so self-update is not available.' };
   }
+  const asset = c.update.manifest || 'ui-manifest.json';
+  const url = delta.assetUrl(updater.REPO, c.update.version, asset);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ain-man-'));
+  const f = path.join(dir, 'ui-manifest.json');
+  let r;
+  try { r = await delta.fetchFile(url, f); }
+  catch (e) {
+    return { ok: false, code: 'NETWORK', error: 'مش قادر أجيب قايمة الإصدار: ' + (e.message || ''),
+      error_en: 'Could not fetch the new file list: ' + (e.message || ''), canFull: true };
+  }
+  if (r && r.status && r.status !== 200) {
+    return { ok: false, code: r.status === 404 ? 'NO_ASSETS' : 'HTTP',
+      error: 'الإصدار مش ناشر قايمته (رد ' + r.status + ').',
+      error_en: 'This release does not publish its file list (answered ' + r.status + ').', canFull: true };
+  }
+  let text = '';
+  let man = null;
+  try { text = fs.readFileSync(f, 'utf8'); man = JSON.parse(text.replace(/^\uFEFF/, '')); }
+  catch (e) {
+    return { ok: false, code: 'BAD_MANIFEST', error: 'قايمة الإصدار مش مقروءة.',
+      error_en: 'The new file list is not readable.', canFull: true };
+  }
+  const pl = delta.plan({
+    appDir: path.join(process.resourcesPath, 'app'), manifest: man,
+    version: c.update.version, repo: updater.REPO
+  });
+  if (!pl.ok) return Object.assign({}, pl, { canFull: true, update: { version: c.update.version, size: c.update.size } });
+  return { ok: true, plan: pl, text: text, update: { version: c.update.version, size: c.update.size } };
+}
+
+ipcMain.handle('update:plan', async function () {
+  const r = await deltaReady();
+  if (!r.ok) return r;
+  return { ok: true, version: r.plan.version, count: r.plan.count, bytes: r.plan.bytes,
+    reused: r.plan.reused, removed: r.plan.removed.length, fullSize: r.update.size };
+});
+
+ipcMain.handle('update:download', async function (evt, mode) {
+  const want = String(mode || 'delta');
+  if (want === 'full') {
+    const cur = app.getVersion();
+    const c = await updater.check({ current: cur });
+    if (!c.ok) return c;
+    if (!c.update) return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').', error_en: 'You are on the latest version (' + cur + ').' };
+    if (!app.isPackaged) {
+      return { ok: false, code: 'NOT_INSTALLED',
+        error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.',
+        error_en: 'The app is running from a folder that is not an install, so self-update is not available.' };
+    }
+    const installDir = path.dirname(process.resourcesPath);
+    const dl = await updater.download(c.update, {
+      dir: path.join(installDir, '.ain-update', 'download'),
+      onProgress: function (p) { send('update:progress', p); }
+    });
+    if (!dl.ok) return dl;
+    const st = await updater.stage(c.update, { installDir: installDir, zipFile: dl.file });
+    if (!st.ok) return st;
+    return { ok: true, version: c.update.version, dir: st.dir, files: st.files, hashed: st.hashed, mode: 'full' };
+  }
+
+  const ready = await deltaReady();
+  if (!ready.ok) return ready;
   const installDir = path.dirname(process.resourcesPath);
-  const dl = await updater.download(c.update, {
-    dir: path.join(installDir, '.ain-update', 'download'),
+  const dl = await delta.download(ready.plan, {
+    dir: path.join(installDir, '.ain-update', 'download-delta'),
     onProgress: function (p) { send('update:progress', p); }
   });
   if (!dl.ok) return dl;
-  const st = await updater.stage(c.update, { installDir: installDir, zipFile: dl.file });
+  const st = delta.stage(ready.plan, {
+    installDir: installDir, files: dl.files, manifestText: ready.text, bytes: dl.bytes
+  });
   if (!st.ok) return st;
-  return { ok: true, version: c.update.version, dir: st.dir, files: st.files, hashed: st.hashed };
+  return { ok: true, version: st.version, dir: st.dir, files: st.files, hashed: st.hashed, mode: 'delta', bytes: dl.bytes };
 });
 
 ipcMain.handle('update:last', function () { return updater.readLast(updaterDir()); });

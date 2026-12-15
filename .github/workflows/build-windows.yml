@@ -190,7 +190,9 @@ jobs:
         env:
           AIN_VER: ${{ inputs.version }}
         run: |
-          node build/make-manifest.js --dir Ain/resources/app
+          # القايمة بتتكتب، وكل ملف بيتحط جانبها باسم أصله، عشان التحديث
+          # ينزّل اللي اتغير بس بدل ١٩٢ ميجا كل مرة.
+          node build/make-manifest.js --dir Ain/resources/app --assets-dir "$env:RUNNER_TEMP\ain-files"
           # نفس الفحص اللي التحديث الذاتي بيعمله: لو القايمة ما طابقتش الشجرة،
           # البيلد بيفشل هنا مش على جهاز محمد بعد شهر.
           node -e "const u=require('./app/updater.js'); const v=u.verifyTree('Ain/resources/app', process.env.AIN_VER.replace(/^v/,'')); if(!v.ok){ console.error(JSON.stringify(v)); process.exit(1);} console.log('tree verified: '+v.files+' files, '+v.hashed+' hashed');"
@@ -297,6 +299,9 @@ jobs:
             url = $url
             sha256 = $sha
             size = $size
+            # قايمة الملفات نفسها أصل منشور، فالتحديث بيقدر يعرف اللي اتغير
+            # من غير ما ينزّل الـzip.
+            manifest = 'ui-manifest.json'
             notes = "إنجليزي من أول ما تفتح، والفولدرات اللي بيرتبها إنجليزي."
             at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
           }
@@ -342,3 +347,31 @@ jobs:
           # install.ps1 بيتنشر مع الملفات: السطر في الملاحظات بياخده من هنا،
           # فمفيش نسخة تانية منه في الريبو تختلف عن اللي الناس بتشغّله.
           gh release create "$env:INPUT_VERSION" "$name" "$name.sha256" "Ain-update.json" "install.ps1" --title "عين $ver" --notes-file release-notes.md
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { throw 'the release step never ran' }
+          if ($code -ne 0) { throw "creating the release failed (exit $code)" }
+          exit 0
+
+      # الفرق: كل ملف في القايمة بيتنشر لوحده، والقايمة نفسها معاهم. النسخة
+      # المتسطّبة بتقارن قايمتها بقايمة الإصدار، وبتنزّل الملفات اللي اتغيرت
+      # بس، وبتتحقق من بصمة كل واحد قبل ما تكتبه. الـzip بيفضل للتركيب الأول
+      # ولأي نسخة الفرق معاها مش منشور.
+      - name: Upload the per-file assets (the delta)
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'ain-files'
+          if (-not (Test-Path $dir)) { throw "no per-file assets in $dir" }
+          $files = @(Get-ChildItem -Path $dir -File)
+          if ($files.Count -eq 0) { throw "the per-file asset folder is empty" }
+          $man = 'Ain/resources/app/ui-manifest.json'
+          if (-not (Test-Path $man)) { throw "the file list is missing: $man" }
+          $all = @($files | ForEach-Object { $_.FullName })
+          $all += (Resolve-Path $man).Path
+          # الأمر الواحد بياخد القايمة كلها: gh بيعمل رفع متوازي، ومفيش خطوة
+          # نص-نص تسيب الإصدار بنص ملفات.
+          & gh release upload "$env:INPUT_VERSION" @all --clobber
+          if ($LASTEXITCODE -ne 0) { throw "uploading the per-file assets failed (exit $LASTEXITCODE)" }
+          Write-Host "per-file assets uploaded: $($all.Count) files"

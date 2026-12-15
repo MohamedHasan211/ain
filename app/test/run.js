@@ -1060,6 +1060,125 @@ test('اللي بيتقال مرة واحدة بيتقال مرة واحدة ف�
 });
 
 /* ---------- المشغّل ---------- */
+/* ---------- التحديث بالفرق ---------- */
+const deltaMod = require(path.join(ROOT, 'delta.js'));
+const mkMod = require(path.join(ROOT, '..', 'build', 'make-manifest.js'));
+
+/* نسخة على الديسك: الملفات + package.json + القايمة اللي بيسألها التحديث. */
+function makeTree(dir, version, files) {
+  fs.mkdirSync(dir, { recursive: true });
+  Object.keys(files).forEach(function (n) {
+    const f = path.join(dir, n.split('/').join(path.sep));
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, files[n], 'utf8');
+  });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: version }), 'utf8');
+  const man = { version: version, at: new Date().toISOString(), files: mkMod.walk(dir, '', {}) };
+  return man;
+}
+
+test('الفرق بينزّل الملفات اللي اتغيرت بس', function () {
+  const root = tmp('ain-delta-');
+  const live = path.join(root, 'live');
+  const man = makeTree(live, '0.1.4', { 'a.txt': 'one', 'b.txt': 'two' });
+  fs.writeFileSync(path.join(live, 'ui-manifest.json'), JSON.stringify(man), 'utf8');
+  const next = makeTree(path.join(root, 'next'), '0.1.5', { 'a.txt': 'one', 'b.txt': 'TWO', 'c.txt': 'three' });
+  const p = deltaMod.plan({ appDir: live, manifest: next, version: '0.1.5', repo: 'o/r', freeBytes: 1e9 });
+  assert.strictEqual(p.ok, true, JSON.stringify(p));
+  assert.deepStrictEqual(p.files.map(function (f) { return f.name; }), ['b.txt', 'c.txt', 'package.json']);
+  assert.strictEqual(p.reused, 1);
+  assert.ok(p.files[0].url.indexOf('/releases/download/v0.1.5/') > 0);
+});
+
+test('الفرق بيرفض قبل أي تنزيل لو الإصدار مش ناشر ملفاته', function () {
+  const root = tmp('ain-delta-');
+  const live = path.join(root, 'live');
+  const man = makeTree(live, '0.1.4', { 'a.txt': 'one' });
+  fs.writeFileSync(path.join(live, 'ui-manifest.json'), JSON.stringify(man), 'utf8');
+  const next = makeTree(path.join(root, 'next'), '0.1.5', { 'a.txt': 'TWO' });
+  Object.keys(next.files).forEach(function (n) { delete next.files[n].asset; });
+  const p = deltaMod.plan({ appDir: live, manifest: next, version: '0.1.5', repo: 'o/r', freeBytes: 1e9 });
+  assert.strictEqual(p.ok, false);
+  assert.strictEqual(p.code, 'NO_ASSETS');
+  assert.strictEqual(p.canFull, true);
+});
+
+test('الفرق بيرفض لو التثبيت مفيهوش قايمة، ومابيخمّنش', function () {
+  const root = tmp('ain-delta-');
+  const live = path.join(root, 'live');
+  makeTree(live, '0.1.4', { 'a.txt': 'one' });
+  const next = makeTree(path.join(root, 'next'), '0.1.5', { 'a.txt': 'TWO' });
+  const p = deltaMod.plan({ appDir: live, manifest: next, version: '0.1.5', repo: 'o/r', freeBytes: 1e9 });
+  assert.strictEqual(p.ok, false);
+  assert.strictEqual(p.code, 'NO_LOCAL_MANIFEST');
+});
+
+test('ملف بصمته مش زي القايمة بيتقفل قبل ما يتحسب نازل', async function () {
+  const root = tmp('ain-delta-');
+  const live = path.join(root, 'live');
+  const man = makeTree(live, '0.1.4', { 'a.txt': 'one' });
+  fs.writeFileSync(path.join(live, 'ui-manifest.json'), JSON.stringify(man), 'utf8');
+  const next = makeTree(path.join(root, 'next'), '0.1.5', { 'a.txt': 'TWO' });
+  const p = deltaMod.plan({ appDir: live, manifest: next, version: '0.1.5', repo: 'o/r', freeBytes: 1e9 });
+  assert.strictEqual(p.ok, true, JSON.stringify(p));
+  const wrong = function (url, dest) { fs.writeFileSync(dest, 'XXX', 'utf8'); return Promise.resolve({ status: 200, bytes: 3 }); };
+  const r = await deltaMod.download(p, { dir: path.join(root, 'dl'), fetch: wrong });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.code, 'HASH');
+  assert.strictEqual(r.canFull, true);
+});
+
+test('التحضير بيبني الشجرة كاملة ومابيكتبش في التثبيت الشغال', function () {
+  const root = tmp('ain-delta-');
+  const install = path.join(root, 'install');
+  const live = path.join(install, 'resources', 'app');
+  const man = makeTree(live, '0.1.4', { 'a.txt': 'one', 'b.txt': 'two', 'node_modules/x.js': 'keep me' });
+  fs.writeFileSync(path.join(live, 'ui-manifest.json'), JSON.stringify(man), 'utf8');
+  /* ملف جوه node_modules مش في القايمة: لازم يفضل في الشجرة المحضّرة. */
+  delete man.files['node_modules/x.js'];
+  fs.writeFileSync(path.join(live, 'ui-manifest.json'), JSON.stringify(man), 'utf8');
+
+  const next = makeTree(path.join(root, 'next'), '0.1.5', { 'a.txt': 'one', 'b.txt': 'TWO' });
+  const p = deltaMod.plan({ appDir: live, manifest: next, version: '0.1.5', repo: 'o/r', freeBytes: 1e9 });
+  assert.strictEqual(p.ok, true, JSON.stringify(p));
+  const dl = path.join(root, 'dl');
+  fs.mkdirSync(dl, { recursive: true });
+  const content = { 'package.json': JSON.stringify({ version: '0.1.5' }), 'b.txt': 'TWO' };
+  const files = p.files.map(function (f) {
+    const local = path.join(dl, f.asset);
+    fs.writeFileSync(local, content[f.name], 'utf8');
+    return { name: f.name, local: local };
+  });
+  const st = deltaMod.stage(p, { installDir: install, files: files, manifestText: JSON.stringify(next) });
+  assert.strictEqual(st.ok, true, JSON.stringify(st));
+  assert.strictEqual(fs.readFileSync(path.join(live, 'b.txt'), 'utf8'), 'two');
+  assert.strictEqual(fs.readFileSync(path.join(st.dir, 'b.txt'), 'utf8'), 'TWO');
+  assert.strictEqual(fs.readFileSync(path.join(st.dir, 'node_modules', 'x.js'), 'utf8'), 'keep me');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(st.dir, 'package.json'), 'utf8')).version, '0.1.5');
+});
+
+test('الملف اللي اتشال من الإصدار بيتشال من الشجرة المحضّرة', function () {
+  const root = tmp('ain-delta-');
+  const install = path.join(root, 'install');
+  const live = path.join(install, 'resources', 'app');
+  const man = makeTree(live, '0.1.4', { 'a.txt': 'one', 'old.txt': 'bye' });
+  fs.writeFileSync(path.join(live, 'ui-manifest.json'), JSON.stringify(man), 'utf8');
+  const next = makeTree(path.join(root, 'next'), '0.1.5', { 'a.txt': 'one' });
+  const p = deltaMod.plan({ appDir: live, manifest: next, version: '0.1.5', repo: 'o/r', freeBytes: 1e9 });
+  assert.strictEqual(p.ok, true, JSON.stringify(p));
+  assert.deepStrictEqual(p.removed, ['old.txt']);
+  const dl = path.join(root, 'dl');
+  fs.mkdirSync(dl, { recursive: true });
+  const files = p.files.map(function (f) {
+    const local = path.join(dl, f.asset);
+    fs.writeFileSync(local, JSON.stringify({ version: '0.1.5' }), 'utf8');
+    return { name: f.name, local: local };
+  });
+  const st = deltaMod.stage(p, { installDir: install, files: files, manifestText: JSON.stringify(next) });
+  assert.strictEqual(st.ok, true, JSON.stringify(st));
+  assert.strictEqual(fs.existsSync(path.join(st.dir, 'old.txt')), false);
+});
+
 async function run() {
   let pass = 0, fail = 0;
   for (let i = 0; i < CASES.length; i++) {

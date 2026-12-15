@@ -92,7 +92,7 @@ function readManifestText(txt) {
   if (!/^[0-9a-f]{64}$/.test(sha256)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش بصمة sha256، ومش هننزّل من غيرها.', error_en: 'The update feed has no sha256, and nothing is downloaded without one.' };
   const size = Number(j.size || j.bytes || 0);
   if (!(size > 0)) return { ok: false, code: 'BAD_MANIFEST', error: 'خلاصة التحديث مفيهاش حجم الملف.', error_en: 'The update feed has no file size.' };
-  return { ok: true, manifest: { version: version, url: url, sha256: sha256, size: size, notes: String(j.notes || ''), at: String(j.at || j.publishedAt || '') } };
+  return { ok: true, manifest: { version: version, url: url, sha256: sha256, size: size, notes: String(j.notes || ''), at: String(j.at || j.publishedAt || ''), manifest: String(j.manifest || '') } };
 }
 
 /* الفحص: بيقرا الخلاصة ويقارن. الرد بيقول حالة واحدة بس: current أو newer،
