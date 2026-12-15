@@ -163,7 +163,8 @@ try {
     }
     $newDir = Join-Path $stageDir 'Ain'
     $need = @('Ain.exe', 'resources\app\ui-manifest.json', 'resources\app\engine\ain.py',
-              'resources\app\python\python.exe', 'resources\app\package.json')
+              'resources\app\engine\ain_core.py', 'resources\app\python\python.exe',
+              'resources\app\package.json')
     $missing = @()
     foreach ($rel in $need) {
         if (-not (Test-Path (Join-Path $newDir $rel))) { $missing += $rel }
