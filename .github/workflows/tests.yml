@@ -182,16 +182,25 @@ jobs:
           "0000000000000000000000000000000000000000000000000000000000000000  fake.zip" |
             Set-Content "$zip.sha256" -Encoding ASCII
           & pwsh -NoProfile -File ./install.ps1 -ZipPath $zip -InstallDir $install -NoStart
-          if ($LASTEXITCODE -eq 0) { throw 'the installer accepted a file whose hash does not match' }
+          $code = $LASTEXITCODE
+          if ($null -eq $code -or $code -eq 0) {
+            throw "the installer accepted a file whose hash does not match (exit $code)"
+          }
           if (Test-Path (Join-Path $install 'Ain.exe')) { throw 'a refused install put files in place anyway' }
           if (Test-Path $install) { $n = @(Get-ChildItem $install -Force).Count; if ($n -gt 0) { throw "a refused install left $n entries behind" } }
 
           Write-Host '--- the right hash but nothing that runs must be refused too'
           "$sha  fake.zip" | Set-Content "$zip.sha256" -Encoding ASCII
           & pwsh -NoProfile -File ./install.ps1 -ZipPath $zip -InstallDir $install -NoStart
-          if ($LASTEXITCODE -eq 0) { throw 'the installer called an install complete although the engine does not run' }
+          $code = $LASTEXITCODE
+          if ($null -eq $code -or $code -eq 0) {
+            throw "the installer called an install complete although the engine does not run (exit $code)"
+          }
           if (Test-Path (Join-Path $install 'Ain.exe')) { throw 'a failed fresh install left a half install behind' }
           Write-Host 'the installer refused both, and left nothing behind'
+          # آخر أمر فشل عن قصد، فـ$LASTEXITCODE لسه غير صفر. الخطوة بتنجح لأن
+          # ده اللي كان مطلوب؛ وأي فشل حقيقي فوق بيطلع بـthrow قبل السطر ده.
+          exit 0
 
       - name: ain doctor on a real Windows runner
         if: runner.os == 'Windows'
