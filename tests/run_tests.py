@@ -1590,11 +1590,26 @@ def test_skill_code_line_count_survives_a_missing_file():
 
 @test
 def test_installer_hardening_stays_in_place():
-    """F25/F27/F28/F29: الإنستولر مايفشلش على تحذير، ومايستعملش قايمة تانية، وينزّل على .tmp."""
-    src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8").read()
+    """اللي فضل من F25/F27/F28/F29 بعد ما الإنستولر بقى ملف إصدار واحد.
+
+    اللي اتغيّر عن قصد: الإنستولر مابقاش بينزّل ملف ملف من الريبو (بقى ملف
+    إصدار واحد، وبصمته، وفك، وتبديل)، فـ«ينزّل على .tmp» و«قايمة ain.files
+    هي اللي بتحكم» مالهمش معنى في الشكل الجديد. اللي بيمنع الملف الناقص
+    دلوقت هو التحقق من البصمة قبل الفك، والتحقق من إن الملف جواه اللي لازم
+    يكون جواه — والاتنين متأكدين هنا بدل القديمين.
+    """
+    src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
+    # تحذير من عملية ابنة مايوقفش التسطيب
     check("$ErrorActionPreference = 'Continue'" in src, "child stderr can still kill the installer")
-    check("بمشي بقايمة محفوظة" not in src, "the stale fallback file list is back")
-    check("OutFile $tmpFile" in src, "downloads no longer go through a .tmp file")
+    # مفيش تنزيل ملف ملف: مصدر واحد، والبصمة قبل الفك
+    check("ain.files" not in src, "the installer went back to fetching the repo file list")
+    check("raw.githubusercontent.com" not in src, "the installer downloads loose files from the repo again")
+    check(src.index("Get-FileHash") < src.index("Expand-Archive"),
+          "the archive is unpacked before its hash is checked")
+    # الملف لازم يكون جواه اللي لازم يكون جواه
+    for rel in ("Ain.exe", "ui-manifest.json", "python.exe"):
+        check(rel in src, "the installer does not check for %s inside the archive" % rel)
+    # PATH عضوية بالقطع، مش مطابقة نمط
     check("-split ';'" in src, "PATH membership is still a wildcard match")
 
 
@@ -1724,26 +1739,42 @@ def test_undo_logs_are_unique_per_operation():
 
 
 @test
-def test_optional_binary_is_pinned_and_verified():
-    """ain_walk.exe مش من الكوميت: لازم بصمة منشورة، ومش بيتشغّل من غيرها."""
-    hashes = os.path.join(ROOT, "ain.hashes")
-    check(os.path.isfile(hashes), "there is no published hash file for the optional binary")
-    text = open(hashes, encoding="utf-8").read()
-    check("ain_walk.exe" in text, "the optional binary has no published hash")
+def test_the_installer_installs_nothing_it_cannot_verify():
+    """مفيش ملف بيتحط على الجهاز من غير بصمة منشورة تتأكد.
+
+    الشكل القديم كان بينزّل ain_walk.exe لوحده ويتأكد من ain.hashes. الشكل
+    الجديد بينزّل ملف إصدار واحد بس، وبصمته (.sha256) لازم تكون موجودة
+    ومطابقة قبل الفك، فمفيش ملف تاني بيتحط أصلاً. الحارس اللي فضل: الإنستولر
+    مايحطش أي ملف مش متأكد منه، ومايقبلش ملف من غير بصمة.
+    """
     src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
-    check("Get-FileHash" in src and "ain.hashes" in src, "the installer does not verify the optional binary")
-    check("Remove-Item -Force $walker" in src, "an unverified binary is kept instead of removed")
-    manifest = open(os.path.join(ROOT, "ain.files"), encoding="utf-8").read()
-    check("ain.hashes" in manifest, "the hash file is not installed")
+    check("Get-FileHash" in src, "the installer does not hash what it downloaded")
+    check("$got -ne $want" in src, "the installer does not compare the hash")
+    check("no published hash" in src.lower() or "بصمة منشورة" in src,
+          "a missing published hash is not refused by name")
+    # مفيش تنزيل لأي ملف تنفيذي تاني: المصدر الوحيد هو ملف الإصدار
+    for loose in ("ain_walk.exe", "releases/download/walker-latest"):
+        check(loose not in src,
+              "the installer downloads %s separately, and nothing verifies it against a published hash" % loose)
+    # وملف البصمة نفسه جزء من الريبو، فمايتشالش بالغلط
+    check(os.path.isfile(os.path.join(ROOT, "ain.hashes")),
+          "the published hash file disappeared from the repo")
 
 
 @test
-def test_installer_uses_the_manifest_as_the_list():
-    """القايمة من ain.files الأول (مصدر واحد)، والـAPI خطة تانية بس."""
+def test_the_installer_takes_its_files_from_the_release_alone():
+    """مصدر واحد للملفات: ملف الإصدار. مفيش قايمة ملفات ولا نداء API بيلفّ على الريبو.
+
+    الشكل القديم كان بيقرا ain.files (أو الـAPI كخطة تانية) وينزّل كل ملف لوحده،
+    وده اللي كان بيخلي نسخة على الجهاز تختلف عن التانية. دلوقت اللي بيتنزّل
+    ملف واحد بيتفك، واللي جواه هو اللي بيتحط.
+    """
     src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
-    manifest_at = src.index("ain.files")
-    api_at = src.index("api.github.com/repos/MohamedHasan211/ain/contents")
-    check(manifest_at < api_at, "the installer still asks the API before the manifest")
+    check("ain.files" not in src, "the installer still walks a file list")
+    check("contents?ref=" not in src, "the installer still lists the repo through the API")
+    check("Ain-App-" in src, "the installer does not name the release archive it expects")
+    check(".sha256" in src, "the installer does not ask for the published hash next to the archive")
+    # ain.files فضل موجود في الريبو لأغراض تانية، ومحتواه لسه بيتحقق
     manifest = open(os.path.join(ROOT, "ain.files"), encoding="utf-8").read().split()
     check("ain.files" in manifest, "the manifest does not list itself")
     check("ain.hashes" in manifest, "the manifest does not list the hash file")
@@ -2142,14 +2173,20 @@ def test_a_cut_page_is_reported_not_silent():
 
 
 @test
-def test_installer_fallback_installs_the_integrity_files():
-    """خطة الـAPI التانية لازم تجيب ain.files و ain.hashes كمان، وإلا البصمة تتوه."""
+def test_the_installer_refuses_an_archive_with_no_published_hash():
+    """مفيش بصمة منشورة = مفيش تثبيت، والملف بيتقرا صح على ويندوز.
+
+    الشكل القديم كان فيه «خطة تانية» بتلف على الريبو لو القايمة مش راجعة،
+    وبتضيف ain.hashes لأجلها. الخطة دي اتشالت: بقى فيه بصمة واحدة جنب ملف
+    الإصدار، ولو مش موجودة الإنستولر بيقف قبل ما يفك أي حاجة.
+    """
     src = open(os.path.join(ROOT, "install.ps1"), encoding="utf-8-sig").read()
-    check("'ain.hashes'" in src, "the fallback does not install the hash file")
-    check("foreach ($need in @('ain.files', 'ain.hashes'))" in src,
-          "the fallback does not add both integrity files in one place")
-    check("No published hash for ain_walk.exe" in src,
-          "a missing hash file is still reported as a hash mismatch")
+    check("there is no published hash next to the file" in src.lower() or "مفيش بصمة منشورة" in src,
+          "a missing .sha256 is not refused by name")
+    check(src.index("Test-Path -LiteralPath $shaFile") < src.index("Expand-Archive"),
+          "the installer unpacks before it knows whether a hash was published")
+    # صيغة ملف البصمة: أول كلمة، ولازم تكون ٦٤ حرف
+    check("[0-9a-f]{64}" in src, "the hash file is not validated as a sha256")
     raw = open(os.path.join(ROOT, "install.ps1"), "rb").read()
     check(raw[:3] == b"\xef\xbb\xbf", "install.ps1 lost its BOM (PowerShell 5.1 would misread it)")
 
@@ -3506,6 +3543,87 @@ def test_every_version_is_pinned_in_one_place_and_the_files_agree():
           "the workflow does not say which python it actually ran")
     check("neither the pinned" in tst,
           "the workflow does not fail when the interpreter is neither the pin nor the fallback")
+
+
+@test
+def test_the_installer_swaps_one_folder_and_never_touches_his_data():
+    """الإنستولر: بصمة قبل أي حاجة، نسخة احتياطية قبل التبديل، والبيانات مااتلمستش."""
+    import re as _re
+    path = os.path.join(ROOT, "install.ps1")
+    raw = open(path, "rb").read()
+    check(raw[:3] == b"\xef\xbb\xbf",
+          "install.ps1 is not saved with a BOM, so PowerShell 5.1 reads the Arabic as ANSI")
+    text = raw.decode("utf-8-sig")
+    low = text.lower()
+
+    # ١) البصمة: بتتقرا من ملف الإصدار، وبتتقارن، والفك بعدها بس.
+    check("get-filehash" in low, "the installer never hashes what it downloaded")
+    check("$got -ne $want" in text, "the installer does not compare the hash")
+    i_hash = text.index("$got -ne $want")
+    i_unpack = low.index("expand-archive")
+    check(i_hash < i_unpack,
+          "the installer unpacks before it checks the hash")
+
+    # ٢) النسخة الاحتياطية قبل التبديل، والاسترجاع موجود
+    check("copy-item -path $installdir" in low,
+          "the installer does not back up the previous install")
+    i_backup = low.index("copy-item -path $installdir")
+    i_swap = low.index("move-item -path $newdir")
+    check(i_backup < i_swap, "the installer swaps before it backs up")
+    check("function restore-old" in low, "there is no way back if the swap goes wrong")
+    check("restore-old" in low[i_swap:], "the swap is never followed by a restore path")
+
+    # ٣) البيانات: المكان بيتقال، وما بيتكتبش فيه ولا بيتمسح
+    check(".ain" in text, "the installer does not say where the data lives")
+    for danger in ("remove-item -recurse -force $datadir", "remove-item $datadir",
+                   "set-content $datadir", "new-item -itemtype directory -force -path $datadir"):
+        check(danger not in low, "the installer writes to or deletes the data folder: %s" % danger)
+    check("$datadir" in low and text.count("$DataDir") <= 4,
+          "the data folder is used more often than the summary line needs")
+
+    # ٤) بيشتغل من أي فولدر: مفيش مسار نسبي، وأمر ain بيفتح فولدره بنفسه
+    check("$psscriptroot" in low or "%~dp0" in text,
+          "the installer depends on the folder it is run from")
+    check("%~dp0" in text, "the ain command it writes carries an absolute path instead of its own folder")
+
+    # ٥) عين بيتقفل قبل التبديل، وبيتأكد إن المحرّك اللي اتسطّب بيشتغل
+    check("stop-process" in low or "closemainwindow" in low, "the installer never stops the running app")
+    check("--version" in text, "the installer never asks the installed engine for its version")
+
+    # ٦) الملفات اللي لازم تكون في الملف المضغوط
+    for need in ("Ain.exe", "ui-manifest.json", "python.exe"):
+        check(need in text,
+              "the installer does not check that the archive contains %s" % need)
+    check("engine" in text and "ain.py" in text,
+          "the installer does not check that the archive contains the engine")
+
+
+@test
+def test_every_channel_the_window_calls_has_a_handler():
+    """كل قناة في preload ليها مستمع في main — وإلا الزرار بيفضل يضغط على الفاضي.
+
+    اللي حصل: شاشة التحديث بتنادي update.download، وpreload بيعمل invoke
+    لـ'update:download'، ومفيش ipcMain.handle ليه في main. فالزرار بيوعد
+    بالتنزيل وبيرمي، والتحديث مابينزّلش حاجة أصلاً.
+    """
+    import re as _re
+    preload = open(os.path.join(ROOT, "app", "preload.js"), encoding="utf-8").read()
+    main = open(os.path.join(ROOT, "app", "main.js"), encoding="utf-8").read()
+    called = set(_re.findall(r"ipcRenderer\.invoke\('([^']+)'", preload))
+    called |= set(_re.findall(r'ipcRenderer\.invoke\("([^"]+)"', preload))
+    handled = set(_re.findall(r"ipcMain\.handle\('([^']+)'", main))
+    handled |= set(_re.findall(r'ipcMain\.handle\("([^"]+)"', main))
+    check(len(called) >= 8, "only %d channels found in preload" % len(called))
+    missing = sorted(called - handled)
+    check(not missing, "the window calls channels nothing handles: %s" % ", ".join(missing))
+    # والتحديث على وجه الخصوص: تنزيل وتحضير، مش فحص بس
+    check("update:download" in handled,
+          "the update button has no download handler, so it can only check")
+    # والشاشة فعلاً بتنزّل قبل ما تطبّق
+    ui = open(os.path.join(ROOT, "app", "ui", "app.js"), encoding="utf-8").read()
+    check("ain.update.download()" in ui, "the update screen never asks for the download")
+    check(ui.index("ain.update.download()") < ui.index("ain.update.apply()"),
+          "the update screen applies before it downloads")
 
 
 @test
@@ -5563,20 +5681,17 @@ def test_the_installer_registers_nothing_without_being_asked():
     path = os.path.join(ROOT, "install.ps1")
     with open(path, encoding="utf-8-sig") as fh:
         text = fh.read()
-    check("[switch]$Register" in text,
-          "the installer has no way to ask for the automatic round and the live log")
-    guard = text.find("if ($Register)")
-    check(guard != -1, "nothing in the installer asks before registering")
-    for call in ('cmd /c "ain auto setup"', 'cmd /c "ain live install"'):
-        at = text.find(call)
-        check(at != -1, "the installer no longer mentions %s" % call)
-        check(at > guard,
-              "%s still runs without being asked for" % call)
-    tail = text[guard:]
-    for words in ("ain auto setup", "ain live install",
-                  "nothing is learned or watched", "nothing is recorded while you work"):
-        check(words in tail,
-              "the installer does not tell him about %r when it registers nothing" % (words,))
+    # الشكل القديم كان بيسجّل الجولة التلقائية واللوج الحيّ لما تديله
+    # -Register. الشكل الجديد مابيسجّلش حاجة خالص: التسطيب بيحط البرنامج
+    # وبس. الحارس: مفيش نداء بيسجّل، والكلام بيقول إن مفيش حاجة اتسجلت.
+    for runner in ("cmd /c", "schtasks", "Register-ScheduledTask", "Set-ItemProperty.*Run"):
+        check(runner not in text,
+              "the installer runs %r, so it registers something on its own" % runner)
+    check("nothing was registered to run on its own" in text
+          or "مفيش حاجة اتسجلت تشتغل لوحدها" in text,
+          "the installer does not tell him that nothing was registered")
+    check("ain auto setup" in text,
+          "the installer does not say how to get the automatic round if he wants it")
 
 
 @test
