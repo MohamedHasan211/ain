@@ -40,6 +40,14 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      # حارس كود الخروج: خطوة التسطيب بتخلص بـexit 0 مقصود (آخر أمر فيها بيفشل
+      # عن قصد)، والفحص لازم يفضل بيفحص $null قبل الكود. الملف صغير ولوحده —
+      # الحارس ده كان جوه tests/run_tests.py، والملف ده (٤٠٠ كيلو) مش بيتنشر
+      # من محرّر جيت هاب. بيشتغل الأول عشان أي كسر يوقف البيلد قبل أي بناء.
+      - name: Workflow exit-code guard
+        shell: pwsh
+        run: python tests/test_workflow_exit_codes.py
+
       # الإصدارات كلها من versions.json: عقدة، إلكترون، بايثون. مفيش رقم
       # مكتوب في الوركفلو، والاختبار بيفشل لو الملفات اختلفت.
       - name: Read the pinned versions
