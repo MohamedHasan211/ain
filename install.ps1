@@ -33,7 +33,7 @@ $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
 # ------------------------------------------------------------------ اللغة
-# عين بيتكلم إنجليزي (ده الافتراضي من 0.1.3). عربي بس لو AIN_LANG=ar.
+# عين بيتكلم إنجليزي (ده الافتراضي من 0.1.4). عربي بس لو AIN_LANG=ar.
 $AIN_UI_LANG = 'en'
 if ($env:AIN_LANG -eq 'ar') { $AIN_UI_LANG = 'ar' }
 function Say-Pair {

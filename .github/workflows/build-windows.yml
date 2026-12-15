@@ -297,7 +297,7 @@ jobs:
             url = $url
             sha256 = $sha
             size = $size
-            notes = "نسخة النافذة: الشاشة الأولى (اسأل)."
+            notes = "إنجليزي من أول ما تفتح، والفولدرات اللي بيرتبها إنجليزي."
             at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
           }
           ($o | ConvertTo-Json) | Set-Content 'Ain-update.json' -Encoding UTF8
@@ -311,7 +311,14 @@ jobs:
                   $env:GITHUB_REPOSITORY + '/releases/latest/download/install.ps1 -OutFile $p; ' +
                   'powershell -NoProfile -ExecutionPolicy Bypass -File $p'
           $lines = @(
-            "نسخة عين $ver — النافذة (شاشة اسأل).",
+            "نسخة عين $ver — إنجليزي من أول ما تفتح، والفولدرات اللي بيرتبها إنجليزي كمان.",
+            "",
+            "## اللي اتغير",
+            "",
+            "- عين بقى إنجليزي: النافذة، والخطة اللي بتتعرض، والفولدرات اللي بيرتبها. العربي لسه موجود: اختاره من الإعدادات، أو AIN_LANG=ar في الإنستولر.",
+            "- الفولدرات اللي بينظّم فيها بقت Pictures و Documents و Videos و Music و غيرها، بدل صور و مستندات.",
+            "- لو عندك صور أو مستندات من النسخة القديمة: النسخة الجديدة بتعمل Pictures و Documents جانبهم، والقديم بيتساب زي ما هو. مفيش ملف بيتنقل من مكانه لوحده.",
+            "- سطر الترجيع على كارت الخطة بقى بيتكتب مرة واحدة (كان بيتكتب مرتين).",
             "",
             "## التركيب (ويندوز ١٠ أو أحدث، PowerShell)",
             "",
