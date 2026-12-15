@@ -3779,7 +3779,10 @@ def test_every_static_label_in_the_page_gets_a_translation():
         tag, el_id, text = m.group(1), m.group(2), m.group(3)
         if not arabic.search(text):
             continue
-        if ("$('%s')" % el_id) not in ui:
+        # مش كفاية إن العنصر مذكور في app.js: لازم يكون فيه سطر بيحط له نص
+        # مترجم. زرار «نزّل التحديث» كان مذكور (بيستخبى ويظهر) ونصه فضل عربي
+        # في واجهة إنجليزية، والفحص القديم عدّاه لأنه بس دوّر على $('id').
+        if ("$('%s').textContent = tr(" % el_id) not in ui:
             bad.append((el_id, text.strip()[:30]))
     check(not bad,
           "labels in the page are never translated: %r" % (bad,))

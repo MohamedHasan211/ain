@@ -90,6 +90,8 @@ function applyLang() {
   $('btn-stop').textContent = tr('btn.stop');
   $('btn-engine').textContent = tr('btn.engine');
   $('btn-update').textContent = tr('btn.update');
+  $('btn-get').textContent = tr('btn.get');
+  $('btn-apply').textContent = tr('btn.apply');
   $('btn-open-data').textContent = tr('btn.openData');
   $('modal-close').textContent = tr('modal.close');
   document.querySelectorAll('.seg').forEach(function (b) {
@@ -442,8 +444,9 @@ async function refreshSettings() {
   renderChip();
   renderSettings();
   if (S.info) {
-    setBdi($('v-ver'), S.info.version);
+    setBdi($('v-ver'), versionText(S.info));
     setBdi($('v-data'), S.info.userDir);
+    showVersionMix(S.info);
   }
 }
 
@@ -561,6 +564,51 @@ async function readEngine() {
 
 /* خانة التحديث: كل سطر فيها بيقول حالة اتأكدت، مش حالة متوقعة. مفيش
    «جاري» من غير نتيجة، ومفيش «اتحدّث» قبل ما التبديل يحصل ويتأكد. */
+/* رسالة الخطأ بلغة الواجهة: العملية الرئيسية بترجّع الاتنين، والشاشة بتختار.
+   قبل كده كانت بتحط النص العربي زي ما هو في واجهة إنجليزية. */
+/* Every error code the updater can return has an English sentence of its own.
+   The English window never shows the old Arabic words, not even from a check
+   record written by an older version. */
+const WHY_EN = {
+  NETWORK: 'could not reach the update feed',
+  NO_FEED: 'no update feed is published yet',
+  HTTP: 'the update server refused',
+  BAD_MANIFEST: 'the update feed is not readable',
+  NO_URL: 'there is no update file to download',
+  SIZE: 'the downloaded size does not match the feed',
+  HASH: 'the downloaded file does not match its sha256',
+  RENAME: 'the download could not be finished on disk',
+  UNZIP: 'the downloaded file could not be unpacked',
+  NOT_INSTALLED: 'Ain is not running from an installed copy, so it cannot update itself',
+  NO_FILE: 'no update file was downloaded',
+  NO_APP_DIR: 'the update file has no app folder',
+  STAGED_VERIFY: 'the unpacked copy did not check out',
+  NO_PACKAGE: 'the update file has no package.json',
+  BAD_PACKAGE: 'the update package.json is not readable',
+  VERSION_MISMATCH: 'the update file is not the version the feed promised',
+  NO_MANIFEST: 'the update file has no file list',
+  MANIFEST_VERSION: 'the file list and the version inside the update disagree',
+  MISSING_FILE: 'the update file is missing a file the list names',
+  SIZE_MISMATCH: 'a file in the update has the wrong size',
+  HASH_MISMATCH: 'a file in the update does not match its sha256',
+  NO_LIVE_APP: 'there is no app folder to replace',
+  NO_STAGE: 'there is no unpacked copy waiting',
+  HELPER_DIR: 'the swap helper could not be written',
+  COPY_FAILED: 'the swap helper could not be copied',
+  SPAWN_FAILED: 'the swap helper did not start'
+};
+
+function why(r) {
+  if (!r) return '?';
+  if (S.lang === 'en') {
+    if (r.error_en) return String(r.error_en);
+    if (r.code && WHY_EN[r.code]) return WHY_EN[r.code];
+    if (!r.error) return String(r.code || '?');
+    return 'the updater gave code ' + (r.code || '?');
+  }
+  return String(r.error || r.code || '?');
+}
+
 function setUpdNote(text, warn) {
   const n = $('upd-note');
   if (!n) return;
@@ -576,7 +624,7 @@ async function checkUpdate() {
   setBdi($('v-upd'), new Date().toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG'));
   if (!r || !r.ok) {
     if (r && r.code === 'NO_FEED') { setUpdNote(tr('upd.noFeed'), true); return; }
-    setUpdNote(tr('upd.fail', { v: (r && (r.error || r.code)) || '?' }), true);
+    setUpdNote(tr('upd.fail', { v: why(r) }), true);
     return;
   }
   if (r.state === 'current') { setUpdNote(tr('upd.current', { v: r.current })); return; }
@@ -599,7 +647,7 @@ async function downloadUpdate() {
   try { r = await ain.update.download(); }
   catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
   finally { off(); if (btn) btn.disabled = false; }
-  if (!r || !r.ok) { setUpdNote(tr('upd.downloadFail', { v: (r && (r.error || r.code)) || '?' }), true); return; }
+  if (!r || !r.ok) { setUpdNote(tr('upd.downloadFail', { v: why(r) }), true); return; }
   setUpdNote(tr('upd.verified') + ' ' + tr('upd.staged', { n: num(r.files || 0), h: num(r.hashed || 0) }));
   if (btn) btn.hidden = true;
   const ab = $('btn-apply');
@@ -630,7 +678,7 @@ async function renderLastCheck() {
     return;
   }
   if (l.state === 'current') { setUpdNote(tr('upd.current', { v: (S.info && S.info.version) || '?' })); return; }
-  if (l.state === 'error') { setUpdNote(tr('upd.fail', { v: l.error || l.code || '?' }), true); }
+  if (l.state === 'error') { setUpdNote(tr('upd.fail', { v: why(l) }), true); }
 }
 
 /* اللي حصل في التحديث الماضي، زي ما النسخة الشغالة شافته بنفسها. */
@@ -753,6 +801,34 @@ function bind() {
   });
 }
 
+/* نسختين في نفس الوقت: الملفات اللي على الديسك اتغيّرت (تحديث نزل وهو شغال)
+   والنافذة دي لسه شغالة من النسخة القديمة. اللي بيحصل بعدها: الأزرار اللي
+   بتكلّم العملية الرئيسية ترفض، والنسخة اللي على الشاشة تبقى غلط. بنقولها
+   بكلام واضح بدل ما نسيب زرار يفشل. */
+function versionText(info) {
+  const running = String((info && info.version) || '');
+  const files = String((info && info.uiVersion) || '');
+  if (running && files && running !== files) return tr('mix.version', { running: running, files: files });
+  return running;
+}
+
+function showVersionMix(info) {
+  const running = String((info && info.version) || '');
+  const files = String((info && info.uiVersion) || '');
+  const banner = $('mix-banner');
+  const mixed = Boolean(running && files && running !== files);
+  if (banner) {
+    banner.hidden = !mixed;
+    banner.textContent = mixed ? tr('mix.banner', { running: running, files: files }) : '';
+  }
+  ['btn-update', 'btn-get', 'btn-apply'].forEach(function (id) {
+    const b = $(id);
+    if (!b) return;
+    b.disabled = mixed;
+    b.title = mixed ? tr('mix.banner', { running: running, files: files }) : '';
+  });
+}
+
 async function boot() {
   bind();
   S.info = await ain.info();
@@ -768,7 +844,7 @@ async function boot() {
      مش على شاشة فاضية كل مرة. ده معنى إن السؤال بيتحفظ. */
   if (S.history.length) renderAnswer(S.history[S.history.length - 1]);
   if (S.info) {
-    setBdi($('v-ver'), S.info.version);
+    setBdi($('v-ver'), versionText(S.info));
     setBdi($('v-data'), S.info.userDir);
   }
   go('ask');

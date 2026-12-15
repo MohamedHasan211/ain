@@ -307,10 +307,21 @@ function createWindow() {
 /* ---------- IPC ---------- */
 ipcMain.handle('app:version', function () { return app.getVersion(); });
 ipcMain.handle('app:open-data', function () { shell.openPath(USER_DIR); return USER_DIR; });
+/* نسخة الملفات اللي على الديسك. لو اختلفت عن نسخة العملية الشغالة، يعني
+   التحديث بدّل الملفات والنافذة دي لسه من النسخة القديمة - وده اللي بيخلي
+   زرار التحديث يرفض والرقم على الشاشة يبقى غلط. */
+function uiVersion() {
+  try {
+    const f = path.join(__dirname, 'ui-manifest.json');
+    const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
+    return String(j.version || '');
+  } catch (e) { return ''; }
+}
+
 ipcMain.handle('app:info', function () {
   const eng = engine();
   const interp = engineMod.resolveInterpreter(__dirname);
-  return { version: app.getVersion(), userDir: USER_DIR, root: ROOT, python: interp.exe || PY,
+  return { version: app.getVersion(), uiVersion: uiVersion(), userDir: USER_DIR, root: ROOT, python: interp.exe || PY,
     engine: { where: eng.where, script: eng.script },
     interpreter: { where: interp.where, exe: interp.exe },
     uiProblems: uiProblems, ramGb: Math.round(os.totalmem() / 1073741824),
@@ -444,8 +455,8 @@ ipcMain.handle('update:apply', async function () {
   const cur = app.getVersion();
   const c = await updater.check({ current: cur });
   if (!c.ok) return c;
-  if (!c.update) return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').' };
-  if (!app.isPackaged) return { ok: false, code: 'NOT_INSTALLED', error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.' };
+  if (!c.update) return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').', error_en: 'You are on the latest version (' + cur + ').' };
+  if (!app.isPackaged) return { ok: false, code: 'NOT_INSTALLED', error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.', error_en: 'The app is running from a folder that is not an install, so self-update is not available.' };
   const resourcesDir = process.resourcesPath;
   const stagedApp = path.join(path.dirname(resourcesDir), '.ain-update', 'stage', c.update.version, 'app');
   const r = updater.apply({ resourcesDir: resourcesDir, exePath: process.execPath, stagedAppDir: stagedApp,
@@ -462,10 +473,11 @@ ipcMain.handle('update:download', async function () {
   const cur = app.getVersion();
   const c = await updater.check({ current: cur });
   if (!c.ok) return c;
-  if (!c.update) return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').' };
+  if (!c.update) return { ok: false, code: 'NO_UPDATE', error: 'انت على آخر إصدار (' + cur + ').', error_en: 'You are on the latest version (' + cur + ').' };
   if (!app.isPackaged) {
     return { ok: false, code: 'NOT_INSTALLED',
-      error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.' };
+      error: 'البرنامج شغال من مكان مش مثبّت، فالتحديث الذاتي مش متاح.',
+      error_en: 'The app is running from a folder that is not an install, so self-update is not available.' };
   }
   const installDir = path.dirname(process.resourcesPath);
   const dl = await updater.download(c.update, {
