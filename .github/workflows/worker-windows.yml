@@ -1,0 +1,202 @@
+name: worker-windows
+
+# برهان العامل على ويندوز: الاختبارات، وبعدها التطبيق نفسه بيتفتح هناك،
+# وأيقونة الشريط بتتفتح قايمتها وبتتصوّر. الأيقونة والقايمة هما الحاجة
+# الوحيدة اللي مش ممكن تتجرّب على لينكس، فالملف ده موجود عشان يثبتها أو
+# يقول بالظبط وقف فين.
+#
+# الملف ده لوحده: مابيغيّرش بايت واحد من البرنامج، ومابينشرش ومابيعملش
+# إصدار. بيتشغّل على أي فرع اسمه worker-*، وعلى الطلب من الإجراءات.
+on:
+  push:
+    branches:
+      - 'worker-*'
+  workflow_dispatch:
+
+jobs:
+  prove:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.8'
+
+      - name: app shell tests (node) on Windows
+        shell: bash
+        run: |
+          # نفس الاختبارات اللي بتعدّي على لينكس، على ويندوز. المخرج في ملف
+          # والملخص بياخد آخر السطور، عشان فشل واحد يبان باسمه.
+          set +e
+          node app/test/run.js > node.log 2>&1
+          code=$?
+          cat node.log
+          {
+            echo '### app shell tests (node, Windows)'
+            echo ''
+            echo "exit $code"
+            echo ''
+            echo '```'
+            grep -E '^(FAIL|not ok|Error|AssertionError)' node.log | head -20
+            tail -30 node.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          exit $code
+
+      - name: install electron
+        shell: bash
+        run: |
+          cd app
+          npm ci --no-audit --no-fund
+
+      - name: start the app and open the tray menu
+        shell: pwsh
+        env:
+          AIN_LLM_STUB: stub
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $ws = $env:GITHUB_WORKSPACE
+          $app = Join-Path $ws 'app'
+          $shot = Join-Path $ws 'tray-menu.png'
+          $exe = Join-Path $app 'node_modules\.bin\electron.cmd'
+
+          Write-Host "--- starting the app"
+          $proc = Start-Process -FilePath $exe -ArgumentList '.' -WorkingDirectory $app -PassThru
+          Write-Host "electron pid $($proc.Id)"
+
+          Write-Host "--- waiting for the app's own log to say the tray exists"
+          $log = $null
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Date) -lt $deadline) {
+            $log = Get-ChildItem $env:APPDATA -Filter startup.log -Recurse -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($log -and (Select-String -Path $log.FullName -Pattern 'tray created' -Quiet)) { break }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $log) { throw 'the app never wrote startup.log, so it may not have started at all' }
+          Write-Host "log: $($log.FullName)"
+          Get-Content $log.FullName -Tail 20 | ForEach-Object { Write-Host "  $_" }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('### the app log', '', '```', (Get-Content $log.FullName -Tail 20 | Out-String), '```')
+          $created = Select-String -Path $log.FullName -Pattern 'tray created' -Quiet
+          $failed = Select-String -Path $log.FullName -Pattern 'tray failed' -Quiet
+          if ($failed) { throw "the app logged a tray failure, see $($log.FullName)" }
+          if (-not $created) { throw "the app never logged 'tray created' within 90s" }
+
+          Start-Sleep -Seconds 3
+
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class AinMouse {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+            public const uint RDOWN = 0x0008, RUP = 0x0010, LDOWN = 0x0002, LUP = 0x0004;
+            public static void RightClick(int x, int y) {
+              SetCursorPos(x, y); System.Threading.Thread.Sleep(200);
+              mouse_event(RDOWN, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(100);
+              mouse_event(RUP, 0, 0, 0, UIntPtr.Zero);
+            }
+            public static void LeftClick(int x, int y) {
+              SetCursorPos(x, y); System.Threading.Thread.Sleep(200);
+              mouse_event(LDOWN, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(100);
+              mouse_event(LUP, 0, 0, 0, UIntPtr.Zero);
+            }
+          }
+          "@
+
+          function Shot([string]$path) {
+            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Write-Host "screenshot: $path"
+          }
+
+          $AE = [System.Windows.Automation.AutomationElement]
+          $TS = [System.Windows.Automation.TreeScope]
+          $CT = [System.Windows.Automation.ControlType]
+
+          function ToolbarButtons {
+            $res = @()
+            $bars = $AE::RootElement.FindAll($TS::Descendants,
+              (New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, 'ToolbarWindow32')))
+            foreach ($bar in $bars) {
+              $btns = $bar.FindAll($TS::Children,
+                (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Button)))
+              foreach ($b in $btns) { $res += $b }
+            }
+            return $res
+          }
+
+          function FindOurIcon {
+            foreach ($b in (ToolbarButtons)) {
+              $n = $b.Current.Name
+              if ($n -match 'Ain' -or $n -match 'عين' -or $n -match 'Background') { return $b }
+            }
+            return $null
+          }
+
+          Write-Host "--- looking for the tray icon"
+          $icon = FindOurIcon
+          if (-not $icon) {
+            Write-Host "not in the visible area; opening the overflow"
+            $chev = $null
+            foreach ($b in (ToolbarButtons)) { if ($b.Current.Name -match 'Notification Chevron|Chevron') { $chev = $b; break } }
+            if ($chev) {
+              $r = $chev.Current.BoundingRectangle
+              [AinMouse]::LeftClick([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+              Start-Sleep -Seconds 2
+              $icon = FindOurIcon
+            }
+          }
+          Write-Host "--- what the notification area holds"
+          foreach ($b in (ToolbarButtons)) { Write-Host ("  button: [" + $b.Current.Name + "]") }
+
+          if (-not $icon) {
+            Shot $shot
+            throw 'the app logged tray created but no tray button named Ain/عين/Background was found in the notification area'
+          }
+          Write-Host "found: [$($icon.Current.Name)]"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "tray button: $($icon.Current.Name)"
+
+          $rect = $icon.Current.BoundingRectangle
+          [AinMouse]::RightClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
+          Start-Sleep -Seconds 2
+
+          Write-Host "--- reading the menu that opened"
+          $items = @()
+          $menus = $AE::RootElement.FindAll($TS::Descendants,
+            (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::MenuItem)))
+          foreach ($m in $menus) { if ($m.Current.Name) { $items += $m.Current.Name } }
+          Shot $shot
+
+          Write-Host "menu items: $($items -join ' | ')"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('', '### the tray menu', '', '```', ($items -join "`n"), '```')
+
+          if ($items.Count -lt 2) {
+            throw "the tray menu did not open: read $($items.Count) menu items after a right-click on the icon"
+          }
+          if (-not ($items -match 'Background|خلفية')) {
+            throw "the menu opened but carries no background sentence: $($items -join ' | ')"
+          }
+
+          Write-Host "--- the menu opened and carries the sentence"
+          try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+          exit 0
+
+      - name: the tray screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tray-menu
+          path: tray-menu.png
+          if-no-files-found: warn
