@@ -15,6 +15,7 @@ const { spawn } = require('child_process');
 const storeMod = require('./store');
 const localmodel = require('./localmodel');
 const updater = require('./updater');
+const W = require('./workerlib');
 const delta = require('./delta');
 const math = require('./math');
 const basisMod = require('./basis');
@@ -110,6 +111,72 @@ async function launchUpdateCheck() {
     } catch (e) {}
     log('launch update check: ' + (r.ok ? r.state : (r.code || 'error')));
   } catch (e) { log('launch update check failed: ' + e.message); }
+}
+
+/* ---------- العامل في الخلفية ----------
+   الشغل اللي التطبيق بيعمله والنافذة مفتوحة بيكمّل بعد ما تقفل. العملية
+   منفصلة، وليها قايمة على القرص، وكل تشغيل بيتكتب: ليه اشتغل، وليه اللي
+   قبله وقف. */
+const WORKER_DIR = USER_DIR;
+const WORKER_STALE_MS = 15000;
+
+function workerState() {
+  const s = W.summarize(WORKER_DIR, { staleMs: WORKER_STALE_MS });
+  return Object.assign({}, s, { log: W.tailEvents(WORKER_DIR, 30) });
+}
+
+function enqueueJob(kind, args, source) {
+  const loaded = W.loadQueue(WORKER_DIR);
+  const q = loaded.queue;
+  const id = String(Date.now().toString(36)) + '-' + String(Math.floor(Math.random() * 1e4));
+  q.jobs.push({ id: id, kind: kind, args: args || [], source: source || 'window', state: 'waiting',
+    enqueuedAt: W.nowIso(), attempt: 0, result: '', code: '', why: '' });
+  W.saveQueue(WORKER_DIR, q);
+  W.appendEvent(WORKER_DIR, 'job.queued', { id: id, kind: kind, source: source || 'window' });
+  return id;
+}
+
+function workerPidAlive() {
+  const hb = W.readJson(W.heartbeatFile(WORKER_DIR), null);
+  const age = W.heartbeatAgeMs(WORKER_DIR);
+  return !!(hb && hb.pid && age !== null && age <= WORKER_STALE_MS);
+}
+
+function startWorker(reason) {
+  const hb = W.readJson(W.heartbeatFile(WORKER_DIR), null);
+  const age = W.heartbeatAgeMs(WORKER_DIR);
+  if (workerPidAlive()) { log('worker already running pid=' + hb.pid); return { ok: true, already: true, pid: hb.pid }; }
+  const attemptFile = path.join(W.dirOf(WORKER_DIR), 'attempts.json');
+  const tries = W.readJson(attemptFile, { count: 0 });
+  tries.count = (tries.count || 0) + 1;
+  try { fs.writeFileSync(attemptFile, JSON.stringify(tries), 'utf8'); } catch (e) {}
+  if (tries.count > 1) {
+    W.appendEvent(WORKER_DIR, 'respawn', {
+      attempt: tries.count, reason: reason || 'the worker was not running',
+      previous_exit: hb && hb.pid ? ('no stop line from pid ' + hb.pid) : 'never started',
+      previous_uptime_ms: age === null ? '' : String(age)
+    });
+  }
+  const args = [path.join(__dirname, 'worker.js'), '--dir', WORKER_DIR, '--app', __dirname,
+    '--resources', app.isPackaged ? process.resourcesPath : path.join(ROOT, 'resources'),
+    '--version', app.getVersion(), '--source', reason || 'app-launch'];
+  let child;
+  try {
+    child = spawn(process.execPath, args, { detached: true, stdio: 'ignore', env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' }) });
+    child.unref();
+  } catch (e) {
+    W.appendEvent(WORKER_DIR, 'stop', { reason: 'spawn-failed', error: String(e && e.message || e) });
+    return { ok: false, code: 'SPAWN_FAILED', error: String(e && e.message || e) };
+  }
+  return { ok: true, pid: child.pid, attempt: tries.count };
+}
+
+function queueUpdateCheckIfDue() {
+  try {
+    const last = updater.readLast(updaterDir());
+    if (!updater.shouldCheckOnLaunch(last, Date.now(), 24)) return null;
+    return enqueueJob('update-check', [], 'timer');
+  } catch (e) { log('queue update check failed: ' + e.message); return null; }
 }
 
 function engine() { return engineMod.resolveEngine(__dirname); }
@@ -384,6 +451,26 @@ ipcMain.handle('history:clear', function () { return store.clearExchanges(); });
 
 ipcMain.handle('engine:status', function () { return runAin(['status'], 20000); });
 
+ipcMain.handle('worker:state', function () { return workerState(); });
+ipcMain.handle('worker:start', function () { return startWorker('you, from the worker screen'); });
+ipcMain.handle('worker:stop', function (evt, jobId) {
+  const s = workerState();
+  const running = s.runningNow;
+  const id = jobId || (running && running.id) || '';
+  if (!id) return { ok: false, code: 'NOTHING_RUNNING', error_en: 'Nothing is running to stop.' };
+  W.ensureDir(WORKER_DIR);
+  try { fs.writeFileSync(path.join(W.dirOf(WORKER_DIR), 'stop-request.json'), JSON.stringify({ jobId: id, at: W.nowIso() }), 'utf8'); }
+  catch (e) { return { ok: false, code: 'STOP_WRITE', error_en: 'Could not ask the worker to stop: ' + e.message }; }
+  W.appendEvent(WORKER_DIR, 'job.stop-requested', { id: id });
+  return { ok: true, id: id };
+});
+ipcMain.handle('worker:quit', function () {
+  W.ensureDir(WORKER_DIR);
+  try { fs.writeFileSync(path.join(W.dirOf(WORKER_DIR), 'stop-request.json'), JSON.stringify({ quit: true, at: W.nowIso() }), 'utf8'); }
+  catch (e) { return { ok: false, code: 'STOP_WRITE', error_en: 'Could not ask the worker to quit: ' + e.message }; }
+  return { ok: true };
+});
+
 /* ---------- خطة على الجهاز من جملة ----------
    الشاشة بتسأل المحرّك «الجملة دي تعمل إيه؟» قبل أي حاجة. الخطة بترجع كبيانات،
    والتنفيذ بيحصل بس لما هو يدوس، وبنفس الأمر اللي الخطة قالته. */
@@ -433,6 +520,18 @@ ipcMain.handle('plan:ask', async function (evt, question) {
 });
 
 ipcMain.handle('plan:apply', async function (evt, argv) {
+  if (!planCommandOk(argv)) {
+    return { ok: false, code: 'NOT_ALLOWED', error: 'الأمر ده مش من الأوامر اللي الشاشة بتنفّذها.' };
+  }
+  /* الخطة بتتنفّذ في العامل مش في النافذة: لو النافذة اتقفلت وهي شغالة،
+     الشغل بيكمّل، والشاشة بتوري إنه هو اللي بدأه. */
+  const jobId = enqueueJob('engine', argv, 'you, from the plan card');
+  startWorker('plan-apply');
+  return { ok: true, queued: true, id: jobId, out: '', undo: '' };
+});
+
+/* نفس التنفيذ جوه النافذة: مش مستخدم، سايبه للاختبار والمقارنة. */
+ipcMain.handle('plan:apply-inline', async function (evt, argv) {
   if (!planCommandOk(argv)) {
     return { ok: false, code: 'NOT_ALLOWED', error: 'الأمر ده مش من الأوامر اللي الشاشة بتنفّذها.' };
   }
@@ -579,7 +678,8 @@ app.whenReady().then(function () {
         freeDiskGb: (function () { const f = localmodel.freeBytes(USER_DIR); return f ? Math.round(f / 1073741824) : null; })() }
     }, '');
   } catch (e) { log('observe failed: ' + e.message); }
-  launchUpdateCheck();
+  queueUpdateCheckIfDue();
+  startWorker('app-launch');
   log('ready version=' + app.getVersion() + ' userDir=' + USER_DIR);
   createWindow();
   app.on('activate', function () { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

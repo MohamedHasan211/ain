@@ -1,0 +1,179 @@
+'use strict';
+/* عين — عقد العامل في الخلفية: قايمة الشغل، والسجل، والحالة اللي الشاشة
+   بتقراها. الملف ده مفيهوش أي شغل: كل الدوال هنا بتقرا وتكتب وبتقرر، وكلها
+   قابلة للاختبار من غير ما نفتح عملية ولا نستنى حاجة.
+
+   القاعدة اللي الملف ده بيحرسها: كل شغلانة ليها بداية، وليها نهاية واحدة
+   مكتوبة. شغلانة بدأت ومكتوبش نهايتها معناها إن العملية وقفت وهي شغالة —
+   والحالة بتبقى «اتقطعت» بسبب، مش «شغالة» للأبد. */
+
+const fs = require('fs');
+const path = require('path');
+
+const STATES = ['waiting', 'running', 'done', 'failed', 'interrupted', 'unknown'];
+const TERMINAL = { done: 1, failed: 1, interrupted: 1, refused: 1 };
+
+function nowIso(ms) { return new Date(typeof ms === 'number' ? ms : Date.now()).toISOString(); }
+
+function dirOf(root) { return path.join(root, 'worker'); }
+function queueFile(root) { return path.join(dirOf(root), 'queue.json'); }
+function eventsFile(root) { return path.join(dirOf(root), 'events.jsonl'); }
+function heartbeatFile(root) { return path.join(dirOf(root), 'heartbeat.json'); }
+function lockFile(root) { return path.join(dirOf(root), 'lock.json'); }
+
+function ensureDir(root) {
+  try { fs.mkdirSync(dirOf(root), { recursive: true }); } catch (e) {}
+}
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
+  catch (e) { return fallback; }
+}
+
+/* القيمة اللي فيها مسافة أو علامة = بتتكتب بين علامتي تنصيص، عشان السطر
+   يتقرا بالعين وبالسكربت بنفس الشكل. */
+function q(value) {
+  const s = String(value === undefined || value === null ? '' : value);
+  if (!s) return '""';
+  if (/[\s="]/.test(s)) return '"' + s.replace(/"/g, "'") + '"';
+  return s;
+}
+
+function formatEvent(kind, fields) {
+  const parts = [nowIso(fields && fields.at)];
+  parts.push(String(kind));
+  Object.keys(fields || {}).forEach(function (k) {
+    if (k === 'at') return;
+    parts.push(k + '=' + q(fields[k]));
+  });
+  return parts.join(' ');
+}
+
+function appendEvent(root, kind, fields) {
+  ensureDir(root);
+  const line = formatEvent(kind, fields) + '\n';
+  try { fs.appendFileSync(eventsFile(root), line, 'utf8'); } catch (e) { return ''; }
+  return line;
+}
+
+function loadQueue(root) {
+  const q = readJson(queueFile(root), null);
+  if (!q || !Array.isArray(q.jobs)) return { ok: true, queue: { version: 1, jobs: [] }, missing: true };
+  return { ok: true, queue: q, missing: false };
+}
+
+function saveQueue(root, queue) {
+  ensureDir(root);
+  const tmp = queueFile(root) + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(queue, null, 1), 'utf8');
+    fs.renameSync(tmp, queueFile(root));
+    return true;
+  } catch (e) { return false; }
+}
+
+/* الشغلانة اللي اتكتب لها بداية ومكتوبش لها نهاية: بقت «اتقطعت» بسبب.
+   ده بيتنفّذ أول حاجة عند تشغيل العامل، فمفيش شغلانة بتفضل «شغالة» للأبد. */
+function reconcile(queue, opts) {
+  const why = (opts && opts.why) || 'the worker stopped while this was running';
+  const at = nowIso(opts && opts.at);
+  const changed = [];
+  (queue.jobs || []).forEach(function (job) {
+    if (job.state !== 'running') return;
+    job.state = 'interrupted';
+    job.endedAt = job.endedAt || at;
+    job.why = why;
+    if (opts && opts.exitCode !== undefined && opts.exitCode !== null) job.exitCode = opts.exitCode;
+    changed.push(job.id);
+  });
+  return { queue: queue, changed: changed };
+}
+
+function heartbeatAgeMs(root, nowMs) {
+  const hb = readJson(heartbeatFile(root), null);
+  if (!hb || !hb.at) return null;
+  const at = Date.parse(hb.at);
+  if (isNaN(at)) return null;
+  return (typeof nowMs === 'number' ? nowMs : Date.now()) - at;
+}
+
+/* حالة الشغلانة زي ما الشاشة بتعرضها. الحالة من حقل واحد، ولو العملية
+   ميتة وشغلانة بتقول «شغالة» بتتحول «اتقطعت» — مش الاتنين مع بعض. */
+function stateOf(job, ctx) {
+  ctx = ctx || {};
+  const staleMs = typeof ctx.staleMs === 'number' ? ctx.staleMs : 15000;
+  const age = ctx.heartbeatAgeMs;
+  const alive = ctx.workerAlive === true && age !== null && age <= staleMs;
+  const state = String(job.state || 'unknown');
+  if (state === 'running' && !alive) {
+    return {
+      state: 'interrupted',
+      why: job.why || ('the worker is not running (last heartbeat ' +
+        (age === null ? 'never' : Math.round(age / 1000) + 's ago') + '), so this did not finish')
+    };
+  }
+  return { state: state, why: job.why || job.result || '' };
+}
+
+/* ملخص للشاشة: كل صف بشغلانة واحدة وحالة واحدة. */
+function summarize(root, opts) {
+  opts = opts || {};
+  const nowMs = typeof opts.now === 'number' ? opts.now : Date.now();
+  const loaded = loadQueue(root);
+  if (!loaded.ok) {
+    return { ok: false, code: 'QUEUE_UNREADABLE', rows: [], unknownWhy: 'the queue file is not readable' };
+  }
+  const hb = readJson(heartbeatFile(root), null);
+  const age = heartbeatAgeMs(root, nowMs);
+  const staleMs = typeof opts.staleMs === 'number' ? opts.staleMs : 15000;
+  const workerAlive = !!(hb && hb.pid && age !== null && age <= staleMs);
+  const rows = (loaded.queue.jobs || []).slice().reverse().map(function (job) {
+    const st = stateOf(job, { heartbeatAgeMs: age, workerAlive: workerAlive, staleMs: staleMs });
+    return {
+      id: job.id, kind: job.kind, source: job.source || '', state: st.state, why: st.why,
+      enqueuedAt: job.enqueuedAt || '', startedAt: job.startedAt || '', endedAt: job.endedAt || '',
+      attempt: job.attempt || 1
+    };
+  });
+  const running = rows.filter(function (r) { return r.state === 'running'; });
+  return {
+    ok: true, rows: rows, workerAlive: workerAlive, heartbeatAgeMs: age, staleMs: staleMs, lastStop: lastStop(root),
+    runningNow: running.length ? running[0] : null,
+    workerPid: hb && hb.pid ? hb.pid : null,
+    queueMissing: !!loaded.missing,
+    unknownWhy: age === null ? 'the worker has never written a heartbeat' : ''
+  };
+}
+
+/* آخر سطر وقوف اتكتب: الشاشة بتقوله بدل ما تخمّن. */
+function lastStop(root) {
+  const lines = tailEvents(root, 200);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(/^\S+\s+stop\s+(.*)$/);
+    if (!m) continue;
+    const fields = {};
+    (m[1].match(/([a-z_]+)=(\S+)/g) || []).forEach(function (pair) {
+      const eq = pair.indexOf('=');
+      fields[pair.slice(0, eq)] = pair.slice(eq + 1).replace(/^"|"$/g, '');
+    });
+    return { reason: fields.reason || '', detail: fields.signal || fields.error || fields.requested || fields.idle_ms || '', line: lines[i] };
+  }
+  return null;
+}
+
+function tailEvents(root, lines) {
+  const n = typeof lines === 'number' ? lines : 30;
+  let text = '';
+  try { text = fs.readFileSync(eventsFile(root), 'utf8'); } catch (e) { return []; }
+  const all = text.split('\n').filter(function (l) { return l.trim(); });
+  return all.slice(-n);
+}
+
+module.exports = {
+  STATES: STATES, TERMINAL: TERMINAL,
+  nowIso: nowIso, dirOf: dirOf, queueFile: queueFile, eventsFile: eventsFile,
+  heartbeatFile: heartbeatFile, lockFile: lockFile, ensureDir: ensureDir,
+  readJson: readJson, formatEvent: formatEvent, appendEvent: appendEvent,
+  loadQueue: loadQueue, saveQueue: saveQueue, reconcile: reconcile,
+  stateOf: stateOf, summarize: summarize, tailEvents: tailEvents, lastStop: lastStop, heartbeatAgeMs: heartbeatAgeMs
+};

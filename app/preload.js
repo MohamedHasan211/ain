@@ -38,6 +38,12 @@ contextBridge.exposeInMainWorld('ain', {
   observe: function (limit) { return ipcRenderer.invoke('observe:recent', limit); },
 
   engine: function () { return ipcRenderer.invoke('engine:status'); },
+  worker: {
+    state: function () { return ipcRenderer.invoke('worker:state'); },
+    start: function () { return ipcRenderer.invoke('worker:start'); },
+    stop: function (id) { return ipcRenderer.invoke('worker:stop', id); },
+    quit: function () { return ipcRenderer.invoke('worker:quit'); }
+  },
   plan: {
     ask: function (question) { return ipcRenderer.invoke('plan:ask', question); },
     apply: function (argv) { return ipcRenderer.invoke('plan:apply', argv); }

@@ -21,11 +21,13 @@
 
     <nav class="steps" id="nav">
       <button class="tbtn is-on" data-screen="ask" type="button" id="nav-ask">اسأل</button>
+      <button class="tbtn" data-screen="worker" type="button" id="nav-worker">العامل</button>
       <button class="tbtn" data-screen="observe" type="button" id="nav-observe">المرصد</button>
       <button class="tbtn" data-screen="settings" type="button" id="nav-settings">الإعدادات</button>
     </nav>
 
     <div class="top-actions">
+      <span class="chip" id="bg-chip" title="">…</span>
       <span class="chip" id="status-chip" title="">…</span>
     </div>
   </header>
@@ -70,6 +72,24 @@
           </div>
           <div class="rail-list" id="rail-list"></div>
         </aside>
+      </div>
+    </section>
+
+    <section class="screen" id="screen-worker" hidden>
+      <div class="settings">
+        <div class="card">
+          <div class="card-h" id="wk-h">العامل</div>
+          <div class="note" id="wk-line"></div>
+          <div class="row wrap" id="wk-actions">
+            <button class="btn btn-ghost" id="btn-wk-stop" type="button">وقّف الشغلانة</button>
+            <button class="btn btn-ghost" id="btn-wk-start" type="button">شغّل العامل</button>
+          </div>
+          <div class="obs" id="wk-rows"></div>
+        </div>
+        <div class="card">
+          <div class="card-h" id="wk-log-h">آخر السطور</div>
+          <pre class="engine" id="wk-log"></pre>
+        </div>
       </div>
     </section>
 

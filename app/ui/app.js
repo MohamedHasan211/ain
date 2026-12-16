@@ -89,6 +89,11 @@ function applyLang() {
   $('btn-pick-dir').textContent = tr('btn.pickDir');
   $('btn-stop').textContent = tr('btn.stop');
   $('btn-engine').textContent = tr('btn.engine');
+  $('nav-worker').textContent = tr('nav.worker');
+  $('wk-h').textContent = tr('wk.h');
+  $('btn-wk-stop').textContent = tr('wk.stop');
+  $('btn-wk-start').textContent = tr('wk.start');
+  $('wk-log-h').textContent = tr('wk.log');
   $('btn-update').textContent = tr('btn.update');
   $('btn-get').textContent = tr('btn.get');
   $('btn-get-full').textContent = tr('btn.full');
@@ -119,14 +124,84 @@ function renderSamples() {
 
 function go(screen) {
   S.screen = screen;
-  $('screen-ask').hidden = screen !== 'ask';
-  $('screen-settings').hidden = screen !== 'settings';
-  $('screen-observe').hidden = screen !== 'observe';
+  /* كل الشاشات بتتقفل من نفس المكان: قايمة مكتوبة بالإيد كانت بتنسى شاشة
+     جديدة، فبتفضل مخفية والشاشة تطلع فاضية. */
+  document.querySelectorAll('.screen').forEach(function (el) {
+    el.hidden = el.id !== 'screen-' + screen;
+  });
   if (screen === 'observe') renderObserve();
+  if (screen === 'worker') renderWorker();
   document.querySelectorAll('.steps .tbtn').forEach(function (b) {
     b.classList.toggle('is-on', b.getAttribute('data-screen') === screen);
   });
   if (screen === 'settings') refreshSettings();
+}
+
+/* مؤشر الخلفية: بيقول حاجة مفيدة دايماً — شغال، أو واقف وبسبب، أو مش عارف
+   وليه. مفيش «تمام» ولا «وقعت» من غير سبب. */
+function bgLine(st) {
+  if (!st) return tr('bg.unknown', { v: tr('bg.noanswer') });
+  if (st.workerAlive) {
+    const run = st.runningNow;
+    if (run) return tr('bg.running', { v: run.kind + ' (' + run.id + ')' });
+    return tr('bg.idle');
+  }
+  const age = st.heartbeatAgeMs;
+  if (age === null) return tr('bg.unknown', { v: st.unknownWhy || tr('bg.noheartbeat') });
+  const secs = Math.round(age / 1000);
+  const interrupted = (st.rows || []).filter(function (r) { return r.state === 'interrupted'; })[0];
+  const stop = st.lastStop;
+  if (stop && stop.reason) {
+    return tr('bg.stopped', { v: secs + 's', w: stop.reason + (stop.detail ? ' (' + stop.detail + ')' : '') });
+  }
+  return tr('bg.stopped', { v: secs + 's', w: interrupted ? interrupted.why : tr('bg.nostop') });
+}
+
+function renderBgChip(st) {
+  const chip = $('bg-chip');
+  if (!chip) return;
+  chip.className = 'chip';
+  const text = bgLine(st);
+  chip.textContent = text;
+  chip.title = text;
+  if (st && st.workerAlive) chip.classList.add('ok');
+  else if (st && st.heartbeatAgeMs === null) chip.classList.add('warn');
+  else chip.classList.add('bad');
+}
+
+async function refreshWorker() {
+  let st = null;
+  try { st = await ain.worker.state(); } catch (e) { st = { ok: false, unknownWhy: String(e && e.message || e) }; }
+  S.worker = st;
+  renderBgChip(st);
+  /* الشاشة اللي مفتوحة بتتحدّث مع المؤشر، وإلا الكارت بيفضل على كلام قديم
+     والمؤشر بيقول حاجة تانية. */
+  if (S.screen === 'worker') renderWorker();
+  return st;
+}
+
+function renderWorker() {
+  const rows = $('wk-rows');
+  const log = $('wk-log');
+  const line = $('wk-line');
+  const st = S.worker;
+  if (!st) { line.textContent = tr('bg.unknown', { v: tr('bg.noanswer') }); return; }
+  line.textContent = bgLine(st);
+  rows.textContent = '';
+  (st.rows || []).forEach(function (r) {
+    const row = document.createElement('div');
+    row.className = 'obs-row';
+    const when = r.startedAt ? new Date(r.startedAt).toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG') : '—';
+    const t = document.createElement('div');
+    t.className = 'obs-what';
+    t.textContent = r.kind + ' · ' + r.state + ' — ' + (r.why || '') + (r.source ? '  [' + r.source + ']' : '');
+    const w = document.createElement('div');
+    w.className = 'obs-when';
+    w.textContent = when;
+    row.appendChild(w); row.appendChild(t);
+    rows.appendChild(row);
+  });
+  log.textContent = (st.log || []).join('\n') || tr('wk.nolog');
 }
 
 function renderChip() {
@@ -374,6 +449,14 @@ async function applyPlan(plan) {
   let r = null;
   try { r = await ain.plan.apply(plan.apply_argv); } catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
   run.remove();
+  if (r && r.queued) {
+    const q = document.createElement('div');
+    q.className = 'plan-head';
+    q.textContent = tr('plan.queued', { v: r.id });
+    a.appendChild(q);
+    await refreshWorker();
+    return;
+  }
   const done = document.createElement('div');
   done.className = 'plan-head';
   done.textContent = r && r.ok ? tr('plan.done') : tr('plan.failed', { v: (r && (r.error || r.code)) || '?' });
@@ -433,6 +516,7 @@ async function ask() {
 async function refreshModel() {
   try { S.status = await ain.model.status(); } catch (e) { S.status = null; }
   renderChip();
+  refreshWorker();
   if (S.screen === 'settings') renderSettings();
 }
 
@@ -776,6 +860,15 @@ async function renderObserve() {
 }
 
 function bind() {
+  const wkStop = $('btn-wk-stop');
+  if (wkStop) wkStop.addEventListener('click', async function () {
+    const r = await ain.worker.stop();
+    toast(r && r.ok ? tr('bg.stopped', { v: '0s', w: 'you stopped it' }) : (r && (r.error_en || r.code) || '?'));
+    refreshWorker();
+  });
+  const wkStart = $('btn-wk-start');
+  if (wkStart) wkStart.addEventListener('click', async function () { await ain.worker.start(); refreshWorker(); });
+  setInterval(refreshWorker, 5000);
   document.querySelectorAll('.steps .tbtn').forEach(function (b) {
     b.addEventListener('click', function () { go(b.getAttribute('data-screen')); });
   });
