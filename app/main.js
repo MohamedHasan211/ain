@@ -7,7 +7,7 @@
    الوحيدة اللي النافذة بتحسبها بنفسها هي الحساب (app/math.js) لأن الرقم اللي
    بيتعرض على الشاشة لازم يتعرض مع خطواته. */
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -667,6 +667,82 @@ ipcMain.handle('update:status', function () {
   return { detail: updater.readStatusDetail(dir) };
 });
 
+/* ---------- الأيقونة جنب الساعة ----------
+   مخرج سريع للعامل: حالته في نفس سطر المؤشر، وزرار يوقّف الشغلانة اللي
+   شغالة، وزرار يوقف العامل. الأيقونة من صورة صغيرة مضمّنة، مفيش ملف خارجي. */
+const TRAY_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAJUlEQVR42mNgoAaQz/f6Tw4eNYCAAR9+fEHBI9GA0XRAogGUAABRHYjsChaSdgAAAABJRU5ErkJggg==';
+let tray = null;
+
+function traySentence(st) {
+  const s = st || workerState();
+  if (s.workerAlive) {
+    if (s.runningNow) return 'Ain: working on ' + s.runningNow.kind;
+    return 'Ain: running, nothing waiting';
+  }
+  const age = s.heartbeatAgeMs;
+  if (age === null) return 'Ain: worker never started';
+  const stop = s.lastStop;
+  return 'Ain: worker stopped ' + Math.round(age / 1000) + 's ago' + (stop && stop.reason ? ' (' + stop.reason + ')' : '');
+}
+
+function stopCurrentJob() {
+  const s = workerState();
+  if (!s.runningNow) return { ok: false, code: 'NOTHING_RUNNING' };
+  W.ensureDir(WORKER_DIR);
+  try { fs.writeFileSync(path.join(W.dirOf(WORKER_DIR), 'stop-request.json'), JSON.stringify({ jobId: s.runningNow.id, at: W.nowIso() }), 'utf8'); }
+  catch (e) { return { ok: false, code: 'STOP_WRITE' }; }
+  W.appendEvent(WORKER_DIR, 'job.stop-requested', { id: s.runningNow.id });
+  return { ok: true, id: s.runningNow.id };
+}
+
+function quitWorker() {
+  W.ensureDir(WORKER_DIR);
+  try { fs.writeFileSync(path.join(W.dirOf(WORKER_DIR), 'stop-request.json'), JSON.stringify({ quit: true, at: W.nowIso() }), 'utf8'); }
+  catch (e) { return { ok: false, code: 'STOP_WRITE' }; }
+  return { ok: true };
+}
+
+function buildTrayMenu() {
+  const s = workerState();
+  return Menu.buildFromTemplate([
+    { label: traySentence(s), enabled: false },
+    { type: 'separator' },
+    { label: 'Open Ain', click: function () { showMainWindow(); } },
+    { label: 'Worker screen', click: function () { showMainWindow(); send('nav:go', 'worker'); } },
+    { type: 'separator' },
+    { label: 'Stop the current job', enabled: !!s.runningNow, click: function () { stopCurrentJob(); } },
+    { label: 'Quit the worker', enabled: !!s.workerAlive, click: function () { quitWorker(); } },
+    { type: 'separator' },
+    { label: 'Quit Ain', click: function () { try { app.quit(); } catch (e) {} } }
+  ]);
+}
+
+function showMainWindow() {
+  const w = BrowserWindow.getAllWindows()[0];
+  if (!w) { createWindow(); return; }
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
+}
+
+function makeTray() {
+  try {
+    if (tray) return tray;
+    tray = new Tray(nativeImage.createFromDataURL(TRAY_ICON));
+    tray.setToolTip(traySentence());
+    tray.setContextMenu(buildTrayMenu());
+    tray.on('click', function () { showMainWindow(); });
+    setInterval(function () {
+      try { tray.setToolTip(traySentence()); tray.setContextMenu(buildTrayMenu()); } catch (e) {}
+    }, 5000);
+    log('tray created');
+    return tray;
+  } catch (e) {
+    log('tray failed: ' + e.message);
+    return null;
+  }
+}
+
 app.whenReady().then(function () {
   recordAppHome();
   /* النسخة اللي بتفتح بتأكد بنفسها إنها بقت النسخة الجديدة. */
@@ -682,6 +758,7 @@ app.whenReady().then(function () {
   startWorker('app-launch');
   log('ready version=' + app.getVersion() + ' userDir=' + USER_DIR);
   createWindow();
+  makeTray();
   app.on('activate', function () { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 

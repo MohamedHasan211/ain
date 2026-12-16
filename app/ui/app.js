@@ -187,6 +187,12 @@ function renderWorker() {
   const st = S.worker;
   if (!st) { line.textContent = tr('bg.unknown', { v: tr('bg.noanswer') }); return; }
   line.textContent = bgLine(st);
+  /* الأزرار بتمشي على الحالة: مفيش «وقّف» ومفيش شغل، ومفيش «شغّل» والعامل
+     شغال. زرار شغال في الحالة الغلط بيطلع سطر يبان كأنه عطل. */
+  const stopBtn = $('btn-wk-stop');
+  const startBtn = $('btn-wk-start');
+  if (stopBtn) stopBtn.disabled = !st.runningNow;
+  if (startBtn) startBtn.disabled = !!st.workerAlive;
   rows.textContent = '';
   (st.rows || []).forEach(function (r) {
     const row = document.createElement('div');
@@ -869,6 +875,7 @@ function bind() {
   const wkStart = $('btn-wk-start');
   if (wkStart) wkStart.addEventListener('click', async function () { await ain.worker.start(); refreshWorker(); });
   setInterval(refreshWorker, 5000);
+  if (ain.onNav) ain.onNav(function (screen) { go(screen); });
   document.querySelectorAll('.steps .tbtn').forEach(function (b) {
     b.addEventListener('click', function () { go(b.getAttribute('data-screen')); });
   });

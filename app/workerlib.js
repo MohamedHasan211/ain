@@ -57,8 +57,12 @@ function appendEvent(root, kind, fields) {
 }
 
 function loadQueue(root) {
-  const q = readJson(queueFile(root), null);
-  if (!q || !Array.isArray(q.jobs)) return { ok: true, queue: { version: 1, jobs: [] }, missing: true };
+  const file = queueFile(root);
+  if (!fs.existsSync(file)) return { ok: true, queue: { version: 1, jobs: [] }, missing: true };
+  const q = readJson(file, null);
+  /* ملف موجود ومش مقروء مش زي ملف مش موجود: الأول «مش عارف»، والتاني «لسه
+     مفيش شغل». لو خلطناهم، القايمة البايظة هتطلع شاشة فاضية. */
+  if (!q || !Array.isArray(q.jobs)) return { ok: false, code: 'QUEUE_UNREADABLE', queue: { version: 1, jobs: [] }, missing: false };
   return { ok: true, queue: q, missing: false };
 }
 
@@ -121,7 +125,8 @@ function summarize(root, opts) {
   const nowMs = typeof opts.now === 'number' ? opts.now : Date.now();
   const loaded = loadQueue(root);
   if (!loaded.ok) {
-    return { ok: false, code: 'QUEUE_UNREADABLE', rows: [], unknownWhy: 'the queue file is not readable' };
+    return { ok: false, code: 'QUEUE_UNREADABLE', rows: [], workerAlive: false, heartbeatAgeMs: heartbeatAgeMs(root, nowMs),
+      runningNow: null, unknownWhy: 'the queue file exists but is not readable (' + queueFile(root) + ')' };
   }
   const hb = readJson(heartbeatFile(root), null);
   const age = heartbeatAgeMs(root, nowMs);

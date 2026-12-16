@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('ain', {
   observe: function (limit) { return ipcRenderer.invoke('observe:recent', limit); },
 
   engine: function () { return ipcRenderer.invoke('engine:status'); },
+  onNav: function (fn) { ipcRenderer.on('nav:go', function (evt, screen) { fn(screen); }); },
   worker: {
     state: function () { return ipcRenderer.invoke('worker:state'); },
     start: function () { return ipcRenderer.invoke('worker:start'); },

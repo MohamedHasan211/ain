@@ -1034,6 +1034,95 @@ test('الملف اللي اتشال من الإصدار بيتشال من ال�
   assert.strictEqual(fs.existsSync(path.join(st.dir, 'old.txt')), false);
 });
 
+/* ---------- العامل في الخلفية ---------- */
+const W = require(path.join(ROOT, 'workerlib.js'));
+const { spawnSync } = require('child_process');
+
+function wdir() { const d = tmp('ain-worker-'); return d; }
+
+test('العامل: الشغلانة اللي بدأت ومكتوبش لها نهاية بتبقى «اتقطعت» بسبب', function () {
+  const q = { version: 1, jobs: [
+    { id: 'a', kind: 'engine', state: 'running', startedAt: '2026-12-16T10:00:00Z' },
+    { id: 'b', kind: 'update-check', state: 'done', result: 'current' }
+  ] };
+  const r = W.reconcile(q, { why: 'the worker stopped while this was running' });
+  assert.deepStrictEqual(r.changed, ['a']);
+  assert.strictEqual(q.jobs[0].state, 'interrupted');
+  assert.strictEqual(q.jobs[0].why, 'the worker stopped while this was running');
+  assert.ok(q.jobs[0].endedAt, 'interrupted job has no end time');
+  assert.strictEqual(q.jobs[1].state, 'done', 'a finished job was touched');
+});
+
+test('العامل: الحالة من حقل واحد، ومفيش شغلانة «شغالة» وعاملة ميت', function () {
+  const job = { id: 'a', kind: 'engine', state: 'running' };
+  const dead = W.stateOf(job, { workerAlive: false, heartbeatAgeMs: 40000 });
+  assert.strictEqual(dead.state, 'interrupted');
+  assert.ok(/not running/.test(dead.why) && /40s/.test(dead.why), 'the reason does not say why: ' + dead.why);
+  const live = W.stateOf(job, { workerAlive: true, heartbeatAgeMs: 1000 });
+  assert.strictEqual(live.state, 'running');
+  const done = W.stateOf({ id: 'b', kind: 'engine', state: 'done', result: 'exit 0' }, { workerAlive: false, heartbeatAgeMs: null });
+  assert.strictEqual(done.state, 'done', 'a finished job changed state because the worker is gone');
+  assert.deepStrictEqual(Object.keys(done).sort(), ['state', 'why'], 'the state carries more than one verdict');
+});
+
+test('العامل: مفيش نبضة = مش عارف، والسبب مكتوب', function () {
+  const d = wdir();
+  W.saveQueue(d, { version: 1, jobs: [{ id: 'a', kind: 'engine', state: 'done', result: 'exit 0' }] });
+  const s = W.summarize(d, { now: Date.now() });
+  assert.strictEqual(s.workerAlive, false);
+  assert.strictEqual(s.heartbeatAgeMs, null);
+  assert.ok(/never written a heartbeat/.test(s.unknownWhy), 'unknown does not say what is missing: ' + s.unknownWhy);
+});
+
+test('العامل: قايمة مش مقروءة بتقول كده بدل ما تخمّن', function () {
+  const d = wdir();
+  W.ensureDir(d);
+  fs.writeFileSync(W.queueFile(d), '{ not json', 'utf8');
+  const s = W.summarize(d, { now: Date.now() });
+  assert.strictEqual(s.ok, false);
+  assert.ok(/not readable/.test(s.unknownWhy), 'the reason is missing: ' + s.unknownWhy);
+});
+
+test('العامل: السطر بيتكتب ويتقرا بنفس الشكل، والقيمة اللي فيها مسافة بين علامات', function () {
+  const line = W.formatEvent('job.fail', { id: 'x1', code: 'NETWORK', why: 'connect refused to the feed' });
+  assert.ok(/job\.fail/.test(line), line);
+  assert.ok(/why="connect refused to the feed"/.test(line), 'a value with spaces was not quoted: ' + line);
+  assert.ok(/^\d{4}-\d{2}-\d{2}T/.test(line), 'no timestamp: ' + line);
+});
+
+test('العامل: آخر سطر وقوف بيتقرا بسبب وبالتفصيل', function () {
+  const d = wdir();
+  W.appendEvent(d, 'start', { pid: 1 });
+  W.appendEvent(d, 'stop', { reason: 'signal', signal: 'SIGTERM' });
+  const s = W.lastStop(d);
+  assert.strictEqual(s.reason, 'signal');
+  assert.strictEqual(s.detail, 'SIGTERM');
+});
+
+test('العامل نفسه: شغلانة مش من المسموح بتتكتب لها نهاية، والعامل بيقف بسبب', function () {
+  const d = wdir();
+  W.saveQueue(d, { version: 1, jobs: [{ id: 'x', kind: 'not-a-job', args: [], state: 'waiting' }] });
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'worker.js'), '--dir', d, '--app', ROOT,
+    '--version', '0.0.0', '--resources', d, '--idle-exit-ms', '1500', '--source', 'test'], { encoding: 'utf8', timeout: 30000 });
+  const lines = W.tailEvents(d, 50);
+  assert.ok(lines.some(function (l) { return /job\.start id=x/.test(l); }), 'no start line: ' + lines.join(' | '));
+  assert.ok(lines.some(function (l) { return /job\.fail id=x .*code=NOT_ALLOWED/.test(l); }), 'no refusal line: ' + lines.join(' | '));
+  assert.ok(lines.some(function (l) { return /stop .*reason=idle/.test(l); }), 'the worker stopped without a stop line: ' + lines.join(' | '));
+  assert.strictEqual(r.status, 0, 'the worker exited non-zero: ' + r.stderr);
+});
+
+test('العامل نفسه: شغلانة سايبها «شغالة» بتتحول «اتقطعت» قبل أي شغل تاني', function () {
+  const d = wdir();
+  W.saveQueue(d, { version: 1, jobs: [{ id: 'old', kind: 'engine', args: [], state: 'running', startedAt: '2026-12-16T10:00:00Z' }] });
+  spawnSync(process.execPath, [path.join(ROOT, 'worker.js'), '--dir', d, '--app', ROOT,
+    '--version', '0.0.0', '--resources', d, '--idle-exit-ms', '1500', '--source', 'test'], { encoding: 'utf8', timeout: 30000 });
+  const lines = W.tailEvents(d, 50);
+  assert.ok(lines.some(function (l) { return /job\.interrupted id=old/.test(l); }), 'no interrupted line: ' + lines.join(' | '));
+  const q = W.loadQueue(d).queue;
+  assert.strictEqual(q.jobs[0].state, 'interrupted');
+  assert.ok(q.jobs[0].why, 'no reason on the interrupted job');
+});
+
 async function run() {
   let pass = 0, fail = 0;
   for (let i = 0; i < CASES.length; i++) {
