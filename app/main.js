@@ -725,6 +725,12 @@ function showMainWindow() {
   w.focus();
 }
 
+function trayFacts() {
+  let tip = '';
+  try { tip = traySentence(); } catch (e) {}
+  return W.trayFacts(tray, tip);
+}
+
 function makeTray() {
   try {
     if (tray) return tray;
@@ -736,6 +742,11 @@ function makeTray() {
       try { tray.setToolTip(traySentence()); tray.setContextMenu(buildTrayMenu()); } catch (e) {}
     }, 5000);
     log('tray created');
+    log(trayFacts());
+    const watch = setInterval(function () {
+      try { log(trayFacts()); } catch (e) {}
+    }, 30000);
+    if (watch.unref) watch.unref();
     return tray;
   } catch (e) {
     log('tray failed: ' + e.message);

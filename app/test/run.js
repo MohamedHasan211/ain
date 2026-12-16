@@ -1123,6 +1123,22 @@ test('العامل نفسه: شغلانة سايبها «شغالة» بتتحو
   assert.ok(q.jobs[0].why, 'no reason on the interrupted job');
 });
 
+test('الأيقونة: السطر بيقول حدودها الحقيقية، والسطر مش بيدّعي إنها ظاهرة', function () {
+  const line = W.trayFacts({ isDestroyed: function () { return false; }, getBounds: function () { return { x: 1650, y: 1040, width: 16, height: 16 }; } }, 'Background: running, nothing waiting');
+  assert.ok(/^tray: exists destroyed=false bounds 1650,1040 16x16/.test(line), 'the line does not carry the real bounds: ' + line);
+  assert.ok(/tooltip="Background: running, nothing waiting"/.test(line), 'the line does not carry what the icon says: ' + line);
+  assert.ok(!/visible/.test(line), 'the line claims a visibility it cannot know: ' + line);
+});
+
+test('الأيقونة: حدود صفر بتبان كصفر مش كنجاح، والقراية اللي بترمي بتقول إنها مقدرتش', function () {
+  const zero = W.trayFacts({ isDestroyed: function () { return false; }, getBounds: function () { return { x: 0, y: 0, width: 0, height: 0 }; } }, '');
+  assert.ok(/bounds 0x0/.test(zero), 'a zero rect was not named as zero: ' + zero);
+  const bad = W.trayFacts({ isDestroyed: function () { throw new Error('no window'); }, getBounds: function () { throw new Error('not supported'); } }, '');
+  assert.ok(/destroyed=unknown \(no window\)/.test(bad), 'a throwing isDestroyed was not reported as unknown: ' + bad);
+  assert.ok(/bounds unreadable: not supported/.test(bad), 'a throwing getBounds was not reported as unreadable: ' + bad);
+  assert.strictEqual(W.trayFacts(null, ''), 'tray: none');
+});
+
 async function run() {
   let pass = 0, fail = 0;
   for (let i = 0; i < CASES.length; i++) {

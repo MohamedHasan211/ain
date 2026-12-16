@@ -174,11 +174,30 @@ function tailEvents(root, lines) {
   return all.slice(-n);
 }
 
+/* اللي بنقدر نعرفه عن الأيقونة من جوه البرنامج: موجودة، واتشالت ولا لأ،
+   وحدودها على الشاشة. Electron ماعندهاش حاجة تقول «ظاهرة» ولا لأ، فالسطر
+   بيقول اللي يعرفه وبيسيب الباقي مسمّى بدل ما يدّعي. الدالة بتاخد الأيقونة
+   كوسيط عشان تتختبر من غير Electron. */
+function trayFacts(t, tip) {
+  if (!t) return 'tray: none';
+  let destroyed = 'unknown';
+  let bounds = 'bounds unknown';
+  try { destroyed = t.isDestroyed() ? 'true' : 'false'; } catch (e) { destroyed = 'unknown (' + (e && e.message || e) + ')'; }
+  try {
+    const b = t.getBounds();
+    if (b && (b.width || b.height)) bounds = 'bounds ' + b.x + ',' + b.y + ' ' + b.width + 'x' + b.height;
+    else bounds = 'bounds 0x0 (the platform reported no rect)';
+  } catch (e) { bounds = 'bounds unreadable: ' + (e && e.message || e); }
+  const tail = tip ? ' tooltip="' + tip + '"' : '';
+  return 'tray: exists destroyed=' + destroyed + ' ' + bounds + tail;
+}
+
 module.exports = {
   STATES: STATES, TERMINAL: TERMINAL,
   nowIso: nowIso, dirOf: dirOf, queueFile: queueFile, eventsFile: eventsFile,
   heartbeatFile: heartbeatFile, lockFile: lockFile, ensureDir: ensureDir,
   readJson: readJson, formatEvent: formatEvent, appendEvent: appendEvent,
   loadQueue: loadQueue, saveQueue: saveQueue, reconcile: reconcile,
-  stateOf: stateOf, summarize: summarize, tailEvents: tailEvents, lastStop: lastStop, heartbeatAgeMs: heartbeatAgeMs
+  stateOf: stateOf, summarize: summarize, tailEvents: tailEvents, lastStop: lastStop, heartbeatAgeMs: heartbeatAgeMs,
+  trayFacts: trayFacts
 };
