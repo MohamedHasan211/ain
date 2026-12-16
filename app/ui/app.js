@@ -197,10 +197,15 @@ function renderWorker() {
   (st.rows || []).forEach(function (r) {
     const row = document.createElement('div');
     row.className = 'obs-row';
-    const when = r.startedAt ? new Date(r.startedAt).toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG') : '—';
+    /* مفيش شرطة فاضية في صف: السطر لازم يقول حاجة. الصف اللي لسه شغّال بيقول
+       «لسه شغّالة»، واللي مستني بيقول «مستنية دورها»، والوقت الناقص بيقول
+       إنه ناقص بدل ما يبان كأنه صفر. */
+    const when = r.startedAt ? new Date(r.startedAt).toLocaleString(S.lang === 'en' ? 'en-GB' : 'ar-EG') : tr('wk.whenUnknown');
     const t = document.createElement('div');
     t.className = 'obs-what';
-    t.textContent = r.kind + ' · ' + r.state + ' — ' + (r.why || '') + (r.source ? '  [' + r.source + ']' : '');
+    const why = r.why || (r.state === 'running' ? tr('wk.whyRunning')
+      : r.state === 'waiting' ? tr('wk.whyWaiting') : tr('wk.whyNone'));
+    t.textContent = r.kind + ' · ' + r.state + ' — ' + why + (r.source ? '  [' + r.source + ']' : '');
     const w = document.createElement('div');
     w.className = 'obs-when';
     w.textContent = when;
