@@ -1,0 +1,96 @@
+name: delta check
+
+# فحص الفرق بالبايتات الحقيقية: الشجرة القديمة هي ملف الإصدار المنشور، والجديدة
+# هي الكود اللي في الفرع، والكود اللي بينفّذ هو delta.js/swapper.js اللي جم مع
+# الإصدار القديم نفسه. البايتات بتتقدّم من سيرفر محلي على 127.0.0.1.
+#
+# ليه push على فرع: الوركفلو اللي موجود في فرع بس مش بيظهر في تاب Actions
+# (dispatch بيرجع 404 لأنه لازم يكون على الفرع الافتراضي). فالتشغيل هنا مربوط
+# باسم الفرع: أي دفع على فرع اسمه delta-check* بيشغّله، ومفيش داعي لحد يفتح
+# التاب. الاسم مش بيمس الفرع الافتراضي، فمفيش فحص بيشتغل على main من هنا.
+#
+# الوركفلو ده بيقرا بس: contents: read، ومفيش gh release فيه، ومابيرفعش غير
+# اللوج بتاعه كأرتيفاكت. مابينشرش إصدار، ومابيلمسش أي حاجة بره الرانر.
+on:
+  push:
+    branches:
+      - 'delta-check*'
+  workflow_dispatch:
+    inputs:
+      old_version:
+        description: 'الإصدار المنشور اللي بيتجرّب منه (زي v0.1.6)'
+        required: false
+        default: 'v0.1.6'
+        type: string
+      new_version:
+        description: 'رقم الإصدار اللي بيتحضّر من الكود الحالي (زي 0.1.7)'
+        required: false
+        default: '0.1.7'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  real-delta:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # الملف المنشور نفسه: بيتنزّل، وبصمته بتتحقق قبل ما يتفك. لو البصمة مش
+      # مطابقة، الخطوة بتقف — الاختبار ما بيمشيش على حاجة مش هي اللي اتنشرت.
+      - name: Fetch the published artifact and verify its hash
+        shell: pwsh
+        env:
+          OLD: ${{ inputs.old_version || 'v0.1.6' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = "$env:OLD".Trim()
+          $ver = $v.TrimStart('v')
+          $zip = "Ain-App-$ver.zip"
+          $root = Join-Path $env:RUNNER_TEMP 'ain-delta-old'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $base = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$v"
+          Invoke-WebRequest -Uri "$base/$zip" -OutFile (Join-Path $root $zip) -UseBasicParsing -TimeoutSec 900
+          Invoke-WebRequest -Uri "$base/$zip.sha256" -OutFile (Join-Path $root "$zip.sha256") -UseBasicParsing -TimeoutSec 120
+          $want = ((Get-Content (Join-Path $root "$zip.sha256") -TotalCount 1) -split '\s+')[0].Trim().ToLower()
+          $got = (Get-FileHash (Join-Path $root $zip) -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "the published zip does not match its published sha256: $got vs $want" }
+          Write-Host "published artifact verified: $zip ($([math]::Round((Get-Item (Join-Path $root $zip)).Length / 1MB, 1)) MB)"
+          Expand-Archive -LiteralPath (Join-Path $root $zip) -DestinationPath (Join-Path $root 'x') -Force
+          $app = Join-Path $root 'x/Ain/resources/app'
+          if (-not (Test-Path (Join-Path $app 'ui-manifest.json'))) { throw "the artifact has no app/ui-manifest.json" }
+          "AIN_OLD_APP=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run the real delta path (shipped code, real trees)
+        shell: bash
+        env:
+          NEWVER: ${{ inputs.new_version || '0.1.7' }}
+        run: |
+          set +e
+          node build/delta-realtest.js --old-app "$AIN_OLD_APP" --overlay app --new-version "$NEWVER" > real.log 2>&1
+          code=$?
+          cat real.log
+          {
+            echo '### delta check (published artifact as the old tree)'
+            echo ''
+            echo "exit $code"
+            echo ''
+            echo '```'
+            grep -E '^(FAIL|ERROR|download:|reused|removed|staged:|download total|old tree|new tree|platform)' real.log | head -40
+            tail -30 real.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: delta-check-log
+          path: real.log
+          retention-days: 14

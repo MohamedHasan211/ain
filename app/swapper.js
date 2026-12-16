@@ -118,7 +118,15 @@ function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     }
     log('new app in place');
     if (breakAfterMove) {
-      try { fs.writeFileSync(path.join(liveApp, 'x.txt'), 'tampered after the move\n'); log('TEST HOOK: tree tampered after the move'); } catch (e) {}
+      /* الهوك بيلخبط ملف مذكور في القايمة نفسها. قبل كده كان بيضيف ملف جديد،
+         والقايمة مابتسألش عن ملفات مش فيها، فالفحص كان بيعدّي والرجوع ما كانش
+         بيتجرب خالص. */
+      try {
+        const man = JSON.parse(fs.readFileSync(path.join(liveApp, 'ui-manifest.json'), 'utf8'));
+        const first = Object.keys(man.files || {}).sort()[0];
+        if (first) fs.appendFileSync(path.join(liveApp, first.split('/').join(path.sep)), 'tampered after the move\n');
+        log('TEST HOOK: tampered ' + (first || 'nothing'));
+      } catch (e) { log('TEST HOOK failed: ' + e.message); }
     }
 
     const v2 = verify(liveApp, toVer);
