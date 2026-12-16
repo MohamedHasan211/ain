@@ -138,7 +138,7 @@ function runAin(args, timeoutMs) {
       return resolve({ ok: false, code: 'spawn', error: String(e && e.message || e) });
     }
     const timer = setTimeout(function () {
-      if (!done) { done = true; try { p.kill(); } catch (e) {} resolve({ ok: false, code: 'timeout', error: 'الأمر خد وقت أطول من اللازم', out: out, err: err }); }
+      if (!done) { done = true; try { p.kill(); } catch (e) {} resolve({ ok: false, code: 'timeout', error: 'الأمر خد وقت أطول من اللازم', error_en: 'The engine did not answer in time', out: out, err: err }); }
     }, timeoutMs || 20000);
     p.stdout.on('data', function (d) { out += d.toString('utf8'); });
     p.stderr.on('data', function (d) { err += d.toString('utf8'); });
@@ -382,7 +382,9 @@ ipcMain.handle('observe:recent', function (evt, limit) { return observer.recent(
 ipcMain.handle('history:list', function () { return { items: store.exchanges() }; });
 ipcMain.handle('history:clear', function () { return store.clearExchanges(); });
 
-ipcMain.handle('engine:status', function () { return runAin(['status'], 20000); });
+/* أول قراية على ويندوز بتستنى بايثون مضمّن لسه ما اتشغّلش قبل كده، فالسقف
+   ٤٥ ثانية مش ٢٠: القصير كان بيقفل على قراية كانت هتخلص. */
+ipcMain.handle('engine:status', function () { return runAin(['status'], 45000); });
 
 /* ---------- خطة على الجهاز من جملة ----------
    الشاشة بتسأل المحرّك «الجملة دي تعمل إيه؟» قبل أي حاجة. الخطة بترجع كبيانات،
