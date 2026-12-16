@@ -674,15 +674,26 @@ const TRAY_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAA
 let tray = null;
 
 function traySentence(st) {
-  const s = st || workerState();
-  if (s.workerAlive) {
-    if (s.runningNow) return 'Ain: working on ' + s.runningNow.kind;
-    return 'Ain: running, nothing waiting';
-  }
-  const age = s.heartbeatAgeMs;
-  if (age === null) return 'Ain: worker never started';
-  const stop = s.lastStop;
-  return 'Ain: worker stopped ' + Math.round(age / 1000) + 's ago' + (stop && stop.reason ? ' (' + stop.reason + ')' : '');
+  return W.traySentence(st || workerState());
+}
+
+function buildTrayMenu() {
+  const acts = {
+    'open': function () { showMainWindow(); },
+    'worker-screen': function () { showMainWindow(); send('nav:go', 'worker'); },
+    'stop': function () { stopCurrentJob(); },
+    'quit-worker': function () { quitWorker(); },
+    'quit': function () { try { app.quit(); } catch (e) {} }
+  };
+  /* القايمة بتتبني من نفس الحالة اللي الشاشة بتقراها، والتحويل هنا بس:
+     كل عنصر في القالب بياخد الفعل بتاعه. عنصر مالوش فعل بيفضل معطّل. */
+  const items = W.trayMenuTemplate(workerState()).map(function (it) {
+    const out = { label: it.label, enabled: it.enabled };
+    if (it.type) out.type = it.type;
+    if (acts[it.id]) out.click = acts[it.id];
+    return out;
+  });
+  return Menu.buildFromTemplate(items);
 }
 
 function stopCurrentJob() {
@@ -700,21 +711,6 @@ function quitWorker() {
   try { fs.writeFileSync(path.join(W.dirOf(WORKER_DIR), 'stop-request.json'), JSON.stringify({ quit: true, at: W.nowIso() }), 'utf8'); }
   catch (e) { return { ok: false, code: 'STOP_WRITE' }; }
   return { ok: true };
-}
-
-function buildTrayMenu() {
-  const s = workerState();
-  return Menu.buildFromTemplate([
-    { label: traySentence(s), enabled: false },
-    { type: 'separator' },
-    { label: 'Open Ain', click: function () { showMainWindow(); } },
-    { label: 'Worker screen', click: function () { showMainWindow(); send('nav:go', 'worker'); } },
-    { type: 'separator' },
-    { label: 'Stop the current job', enabled: !!s.runningNow, click: function () { stopCurrentJob(); } },
-    { label: 'Quit the worker', enabled: !!s.workerAlive, click: function () { quitWorker(); } },
-    { type: 'separator' },
-    { label: 'Quit Ain', click: function () { try { app.quit(); } catch (e) {} } }
-  ]);
 }
 
 function showMainWindow() {

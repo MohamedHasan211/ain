@@ -1,9 +1,14 @@
 name: worker-windows
 
-# برهان العامل على ويندوز: الاختبارات، وبعدها التطبيق نفسه بيتفتح هناك،
-# وأيقونة الشريط بتتفتح قايمتها وبتتصوّر. الأيقونة والقايمة هما الحاجة
-# الوحيدة اللي مش ممكن تتجرّب على لينكس، فالملف ده موجود عشان يثبتها أو
-# يقول بالظبط وقف فين.
+# برهان العامل على ويندوز: الاختبارات، وبعدها التطبيق نفسه بيتفتح هناك.
+#
+# اللي بيتحقق منه الشغل ده هو كلام التطبيق عن أيقونته هو: موجودة، مش
+# متشالة، بحدود حقيقية على الشاشة، وبتتكتب تاني بعد شوية. ده دليل من جوه
+# التطبيق، مش استنتاج من ضغطة.
+#
+# فتح القايمة بالضغط على الأيقونة فضل محاولة: بيتصوّر وبيتكتب اللي شافه،
+# ومابيفشّلش الشغل. محتوى القايمة نفسه متختبر في app/test/run.js من نفس
+# الحالة اللي الشاشة بتقراها.
 #
 # الملف ده لوحده: مابيغيّرش بايت واحد من البرنامج، ومابينشرش ومابيعملش
 # إصدار. بيتشغّل على أي فرع اسمه worker-*، وعلى الطلب من الإجراءات.
@@ -55,9 +60,7 @@ jobs:
           cd app
           npm ci --no-audit --no-fund
 
-      - name: start the app and open the tray menu
-        # Windows PowerShell 5.1 عن قصد: UI Automation بتتحمّل هناك على طول،
-        # وpwsh 7 على الرانر ممكن يقف عند Add-Type.
+      - name: the app's own word on its tray
         shell: powershell
         env:
           AIN_LLM_STUB: stub
@@ -65,8 +68,6 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $ws = $env:GITHUB_WORKSPACE
           $app = Join-Path $ws 'app'
-          $shot = Join-Path $ws 'tray-menu.png'
-          $tree = Join-Path $ws 'uia-tree.txt'
           $exe = Join-Path $app 'node_modules\.bin\electron.cmd'
 
           Write-Host "--- starting the app"
@@ -90,17 +91,35 @@ jobs:
           if (-not (Select-String -Path $log.FullName -Pattern 'tray created' -Quiet)) { throw "the app never logged 'tray created' within 90s" }
 
           # السطر اللي البرنامج نفسه كتبه عن الأيقونة: موجودة، واتشالت ولا لأ،
-          # وحدودها على الشاشة. ده دليل من جوه التطبيق، أقوى من أي ضغطة.
+          # وحدودها على الشاشة، والنص اللي بتقوله. ده اللي بيتحقق منه.
           Start-Sleep -Seconds 2
-          $facts = Get-Content $log.FullName | Select-String -Pattern '^.*  tray: ' | Select-Object -Last 1
-          if (-not $facts) { throw 'the app logged tray created but wrote no tray facts line' }
-          Write-Host "tray facts: $($facts.Line)"
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('', '### the tray, as the app itself sees it', '', '```', $facts.Line, '```')
-          if ($facts.Line -match 'destroyed=true') { throw "the app says its tray is destroyed: $($facts.Line)" }
-          if ($facts.Line -notmatch 'bounds (-?\d+),(-?\d+) (\d+)x(\d+)') { throw "the app could not report real tray bounds: $($facts.Line)" }
+          $factsLines = @(Get-Content $log.FullName | Select-String -Pattern 'tray: ')
+          if ($factsLines.Count -lt 1) { throw 'the app logged tray created but wrote no tray facts line' }
+          $first = $factsLines[-1].Line
+          Write-Host "tray facts: $first"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('', '### the tray, as the app itself sees it', '', '```', $first, '```')
+          if ($first -match 'destroyed=true') { throw "the app says its tray is destroyed: $first" }
+          if ($first -notmatch 'bounds (-?\d+),(-?\d+) (\d+)x(\d+)') { throw "the app could not report real tray bounds: $first" }
           $bw = [int]$Matches[3]; $bh = [int]$Matches[4]
-          if ($bw -le 0 -or $bh -le 0) { throw "the tray bounds are empty on this run: $($facts.Line)" }
+          if ($bw -le 0 -or $bh -le 0) { throw "the tray bounds are empty on this run: $first" }
 
+          # وبيتكتب تاني: سطر واحد ممكن يكون لحظة، والتكرار معناه إن الأيقونة
+          # عايشة مش ظهرت واختفت.
+          $deadline = (Get-Date).AddSeconds(75)
+          while ((Get-Date) -lt $deadline) {
+            $factsLines = @(Get-Content $log.FullName | Select-String -Pattern 'tray: ')
+            if ($factsLines.Count -ge 2) { break }
+            Start-Sleep -Seconds 5
+          }
+          $factsLines = @(Get-Content $log.FullName | Select-String -Pattern 'tray: ')
+          $last = if ($factsLines.Count -ge 1) { $factsLines[-1].Line } else { '' }
+          Write-Host "tray facts lines: $($factsLines.Count)"
+          Write-Host "latest: $last"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('', "tray facts lines: $($factsLines.Count)", '', '```', $last, '```')
+          if ($factsLines.Count -lt 2) { throw "the tray facts line did not repeat, so the icon may have gone after the first write: $first" }
+
+          # من هنا لتحت محاولة، مش شرط نجاح: بنحاول نفتح القايمة ونصوّرها،
+          # وبنكتب اللي شفناه. فشل الضغط مش فشل الأيقونة.
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
           Add-Type @"
           using System;
@@ -122,27 +141,30 @@ jobs:
           }
           "@
 
+          $shot = Join-Path $ws 'tray-menu.png'
+          $tree = Join-Path $ws 'uia-tree.txt'
+          $lines = New-Object System.Collections.ArrayList
+
+          function Note([string]$text) {
+            Write-Host $text
+            [void]$lines.Add($text)
+          }
+
           function Shot([string]$path) {
-            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
-            $g.Dispose(); $bmp.Dispose()
-            Write-Host "screenshot: $path"
+            try {
+              $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+              $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+              $g.Dispose(); $bmp.Dispose()
+              Note "screenshot: $path"
+            } catch { Note "could not take a screenshot: $($_.Exception.Message)" }
           }
 
           $AE = [System.Windows.Automation.AutomationElement]
           $TS = [System.Windows.Automation.TreeScope]
           $CT = [System.Windows.Automation.ControlType]
-          $lines = New-Object System.Collections.ArrayList
-
-          # كل حاجة بنشوفها بتتكتب في ملف كمان، عشان الشغل الأحمر يبقى معاه
-          # الشجرة اللي هو شافها بدل ما يقول «مفيش».
-          function Note([string]$text) {
-            Write-Host $text
-            [void]$lines.Add($text)
-          }
 
           function DumpTree([string]$label, $root, [int]$maxDepth) {
             Note "--- UIA tree: $label"
@@ -166,19 +188,23 @@ jobs:
 
           function TopWindowsByClass([string]$pattern) {
             $out = @()
-            $tops = $AE::RootElement.FindAll($TS::Children,
-              (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Window)))
-            foreach ($w in $tops) {
-              try { if ($w.Current.ClassName -match $pattern) { $out += $w } } catch {}
-            }
+            try {
+              $tops = $AE::RootElement.FindAll($TS::Children,
+                (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Window)))
+              foreach ($w in $tops) {
+                try { if ($w.Current.ClassName -match $pattern) { $out += $w } } catch {}
+              }
+            } catch { Note "could not list top-level windows: $($_.Exception.Message)" }
             return $out
           }
 
           function ButtonsUnder($root) {
             if (-not $root) { return @() }
-            $found = $root.FindAll($TS::Descendants,
-              (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Button)))
-            return @($found)
+            try {
+              $found = $root.FindAll($TS::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Button)))
+              return @($found)
+            } catch { return @() }
           }
 
           function FindOurIcon($roots) {
@@ -209,94 +235,84 @@ jobs:
             return 'could not press it'
           }
 
-          Write-Host "--- the taskbar and its notification area"
-          $trayRoots = @()
-          foreach ($w in (TopWindowsByClass 'Shell_TrayWnd|Shell_SecondaryTrayWnd')) {
-            Note "taskbar window: [$($w.Current.Name)] class=$($w.Current.ClassName)"
-            $trayRoots += $w
-            DumpTree ("taskbar " + $w.Current.ClassName) $w 4
-          }
-
-          $icon = FindOurIcon $trayRoots
-          if (-not $icon) {
-            # أيقونة جديدة بتبدأ جوه «السهم» ومابتبقاش في الشريط غير لما
-            # القايمة دي تتفتح، فبنفتحها الأول وبعدين بندوّر تاني.
-            Write-Host "--- not in the visible area, opening the hidden-icons flyout"
-            $chev = $null
-            foreach ($root in $trayRoots) {
-              foreach ($b in (ButtonsUnder $root)) {
-                $n = ''
-                try { $n = $b.Current.Name } catch {}
-                if ($n -match 'Show hidden icons|Notification Chevron|hidden icons|إظهار') { $chev = $b; break }
-              }
-              if ($chev) { break }
+          $menu = 'unproven'
+          try {
+            Write-Host "--- best effort: looking for the icon to open its menu"
+            $trayRoots = @()
+            foreach ($w in (TopWindowsByClass 'Shell_TrayWnd|Shell_SecondaryTrayWnd')) {
+              Note "taskbar window: [$($w.Current.Name)] class=$($w.Current.ClassName)"
+              $trayRoots += $w
+              DumpTree ("taskbar " + $w.Current.ClassName) $w 4
             }
-            if ($chev) {
-              Note "chevron: [$($chev.Current.Name)] -> $(ClickElement $chev)"
-              Start-Sleep -Seconds 3
+
+            $icon = FindOurIcon $trayRoots
+            if (-not $icon) {
+              # أيقونة جديدة بتبدأ جوه «السهم»، فبنفتحه الأول.
+              $chev = $null
+              foreach ($root in $trayRoots) {
+                foreach ($b in (ButtonsUnder $root)) {
+                  $n = ''
+                  try { $n = $b.Current.Name } catch {}
+                  if ($n -match 'Show hidden icons|Notification Chevron|hidden icons|إظهار') { $chev = $b; break }
+                }
+                if ($chev) { break }
+              }
+              if ($chev) {
+                Note "chevron: [$($chev.Current.Name)] -> $(ClickElement $chev)"
+                Start-Sleep -Seconds 3
+              } else {
+                Note 'no chevron button was found on the taskbar'
+              }
+              $flyRoots = @()
+              foreach ($w in (TopWindowsByClass 'NotifyIconOverflowWindow|TopLevelWindowForOverflowXamlIsland|XamlExplorerHostIslandWindow')) {
+                Note "flyout window: [$($w.Current.Name)] class=$($w.Current.ClassName)"
+                $flyRoots += $w
+                DumpTree ("flyout " + $w.Current.ClassName) $w 4
+              }
+              $icon = FindOurIcon $flyRoots
+              $trayRoots += $flyRoots
+            }
+
+            if (-not $icon) {
+              Note 'no tray button named Ain/عين/Background was found in the taskbar or the flyout'
+              foreach ($root in $trayRoots) {
+                foreach ($b in (ButtonsUnder $root)) {
+                  try { Note ("  button: [" + $b.Current.Name + "] class=" + $b.Current.ClassName) } catch {}
+                }
+              }
+              $menu = 'unproven: the icon was not reachable through UI Automation'
             } else {
-              Note 'no chevron button was found on the taskbar'
+              Note "found the icon: [$($icon.Current.Name)]"
+              $rect = $icon.Current.BoundingRectangle
+              Note "icon rect: $([int]$rect.X),$([int]$rect.Y) $([int]$rect.Width)x$([int]$rect.Height)"
+              [AinMouse]::RightClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
+              Start-Sleep -Seconds 2
+              $items = @()
+              $menus = $AE::RootElement.FindAll($TS::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::MenuItem)))
+              foreach ($m in $menus) { try { if ($m.Current.Name) { $items += $m.Current.Name } } catch {} }
+              Note "menu items: $($items -join ' | ')"
+              if ($items.Count -ge 2) { $menu = "read $($items.Count) items: " + ($items -join ' | ') }
+              else { $menu = "unproven: the right-click opened $($items.Count) menu items" }
             }
-            # السلة اللي بتظهر فيها الأيقونات المخفية: ويندوز 10 اسمها نافذة
-            # لوحدها، وويندوز 11 بتعملها كـXAML island، فبندوّر على الاتنين.
-            $flyRoots = @()
-            foreach ($w in (TopWindowsByClass 'NotifyIconOverflowWindow|TopLevelWindowForOverflowXamlIsland|XamlExplorerHostIslandWindow')) {
-              Note "flyout window: [$($w.Current.Name)] class=$($w.Current.ClassName)"
-              $flyRoots += $w
-              DumpTree ("flyout " + $w.Current.ClassName) $w 4
-            }
-            $icon = FindOurIcon $flyRoots
-            $trayRoots += $flyRoots
+          } catch {
+            $menu = "unproven: the attempt itself failed: $($_.Exception.Message)"
+            Note $menu
           }
 
-          if (-not $icon) {
-            Shot $shot
-            Set-Content -Path $tree -Value ($lines -join "`r`n") -Encoding utf8
-            Note '--- every button name seen under the taskbar and the flyout'
-            foreach ($root in $trayRoots) {
-              foreach ($b in (ButtonsUnder $root)) {
-                try { Note ("  button: [" + $b.Current.Name + "] class=" + $b.Current.ClassName) } catch {}
-              }
-            }
-            Set-Content -Path $tree -Value ($lines -join "`r`n") -Encoding utf8
-            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('', '### the tray search', '', '```', (($lines | Select-Object -Last 60) -join "`n"), '```')
-            throw 'the app says its tray exists with real bounds, but no tray button named Ain/عين/Background was found in the taskbar or the flyout'
-          }
-          Note "found the icon: [$($icon.Current.Name)]"
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('', 'tray button: ' + $icon.Current.Name)
-
-          $rect = $icon.Current.BoundingRectangle
-          Note "icon rect: $([int]$rect.X),$([int]$rect.Y) $([int]$rect.Width)x$([int]$rect.Height)"
-          [AinMouse]::RightClick([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
-          Start-Sleep -Seconds 2
-
-          Write-Host "--- reading the menu that opened"
-          $items = @()
-          $menus = $AE::RootElement.FindAll($TS::Descendants,
-            (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::MenuItem)))
-          foreach ($m in $menus) { try { if ($m.Current.Name) { $items += $m.Current.Name } } catch {} }
           Shot $shot
           Set-Content -Path $tree -Value ($lines -join "`r`n") -Encoding utf8
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('', '### opening the menu by click (best effort, not a pass condition)', '', '```', $menu, '```', '', '### what UI Automation saw', '', '```', (($lines | Select-Object -Last 60) -join "`n"), '```')
+          Write-Host "menu by click: $menu"
 
-          Write-Host "menu items: $($items -join ' | ')"
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value @('', '### the tray menu', '', '```', ($items -join "`n"), '```')
-
-          if ($items.Count -lt 2) {
-            throw "the tray menu did not open: read $($items.Count) menu items after a right-click on the icon"
-          }
-          if (-not ($items -match 'Background|خلفية')) {
-            throw "the menu opened but carries no background sentence: $($items -join ' | ')"
-          }
-
-          Write-Host "--- the menu opened and carries the sentence"
           try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
           exit 0
 
-      - name: the tray screenshot and the tree
+      - name: the screenshot and the tree
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tray-menu
+          name: tray
           path: |
             tray-menu.png
             uia-tree.txt

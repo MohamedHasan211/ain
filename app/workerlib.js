@@ -174,6 +174,36 @@ function tailEvents(root, lines) {
   return all.slice(-n);
 }
 
+/* جملة الأيقونة وقايمتها من نفس الحالة اللي الشاشة بتقراها: نفس الحقول،
+   نفس المعنى. الدالتين دول بياخدوا الحالة كوسيط عشان يتختبروا من غير
+   Electron، وmain.js بيحوّلهم لقايمة Electron بس. */
+function traySentence(st) {
+  const s = st || {};
+  if (s.workerAlive) {
+    if (s.runningNow) return 'Ain: working on ' + s.runningNow.kind;
+    return 'Ain: running, nothing waiting';
+  }
+  const age = s.heartbeatAgeMs;
+  if (age === null || age === undefined) return 'Ain: worker never started';
+  const stop = s.lastStop;
+  return 'Ain: worker stopped ' + Math.round(age / 1000) + 's ago' + (stop && stop.reason ? ' (' + stop.reason + ')' : '');
+}
+
+function trayMenuTemplate(st) {
+  const s = st || {};
+  return [
+    { id: 'status', label: traySentence(s), enabled: false },
+    { type: 'separator' },
+    { id: 'open', label: 'Open Ain', enabled: true },
+    { id: 'worker-screen', label: 'Worker screen', enabled: true },
+    { type: 'separator' },
+    { id: 'stop', label: 'Stop the current job', enabled: !!s.runningNow },
+    { id: 'quit-worker', label: 'Quit the worker', enabled: !!s.workerAlive },
+    { type: 'separator' },
+    { id: 'quit', label: 'Quit Ain', enabled: true }
+  ];
+}
+
 /* اللي بنقدر نعرفه عن الأيقونة من جوه البرنامج: موجودة، واتشالت ولا لأ،
    وحدودها على الشاشة. Electron ماعندهاش حاجة تقول «ظاهرة» ولا لأ، فالسطر
    بيقول اللي يعرفه وبيسيب الباقي مسمّى بدل ما يدّعي. الدالة بتاخد الأيقونة
@@ -199,5 +229,5 @@ module.exports = {
   readJson: readJson, formatEvent: formatEvent, appendEvent: appendEvent,
   loadQueue: loadQueue, saveQueue: saveQueue, reconcile: reconcile,
   stateOf: stateOf, summarize: summarize, tailEvents: tailEvents, lastStop: lastStop, heartbeatAgeMs: heartbeatAgeMs,
-  trayFacts: trayFacts
+  trayFacts: trayFacts, traySentence: traySentence, trayMenuTemplate: trayMenuTemplate
 };

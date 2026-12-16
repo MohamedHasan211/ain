@@ -1139,6 +1139,42 @@ test('الأيقونة: حدود صفر بتبان كصفر مش كنجاح، و
   assert.strictEqual(W.trayFacts(null, ''), 'tray: none');
 });
 
+test('القايمة: فيها فتح وحالة وخروج، والحالة هي نفس جملة الشاشة، و«وقّف» مابيشتغلش من غير شغل', function () {
+  const running = { workerAlive: true, runningNow: { id: 'u1', kind: 'update-check' }, heartbeatAgeMs: 900, lastStop: null, rows: [] };
+  const t = W.trayMenuTemplate(running);
+  const ids = t.map(function (i) { return i.id; }).filter(Boolean);
+  assert.ok(ids.indexOf('open') >= 0, 'no open item: ' + ids.join(','));
+  assert.ok(ids.indexOf('status') >= 0, 'no status item: ' + ids.join(','));
+  assert.ok(ids.indexOf('quit') >= 0, 'no quit item: ' + ids.join(','));
+  const status = t.filter(function (i) { return i.id === 'status'; })[0];
+  assert.strictEqual(status.label, W.traySentence(running), 'the status item does not carry the sentence');
+  assert.ok(/working on update-check/.test(status.label), 'the status item does not say what it is working on: ' + status.label);
+  assert.strictEqual(status.enabled, false, 'the status item can be clicked');
+  assert.strictEqual(t.filter(function (i) { return i.id === 'stop'; })[0].enabled, true, 'stop is off while a job runs');
+
+  const idle = { workerAlive: true, runningNow: null, heartbeatAgeMs: 900, lastStop: null, rows: [] };
+  const t2 = W.trayMenuTemplate(idle);
+  assert.strictEqual(t2.filter(function (i) { return i.id === 'stop'; })[0].enabled, false, 'stop is on with nothing running');
+  assert.strictEqual(t2.filter(function (i) { return i.id === 'quit-worker'; })[0].enabled, true, 'the worker cannot be quit while it runs');
+  assert.strictEqual(W.traySentence(idle), 'Ain: running, nothing waiting');
+
+  const dead = { workerAlive: false, runningNow: null, heartbeatAgeMs: 12000, lastStop: { reason: 'idle' }, rows: [] };
+  assert.strictEqual(W.traySentence(dead), 'Ain: worker stopped 12s ago (idle)');
+  assert.strictEqual(W.trayMenuTemplate(dead).filter(function (i) { return i.id === 'quit-worker'; })[0].enabled, false, 'a dead worker can still be quit');
+  assert.strictEqual(W.traySentence({ workerAlive: false, heartbeatAgeMs: null }), 'Ain: worker never started');
+});
+
+test('main.js: كل دالة بينادي عليها الشريط موجودة في الملف', function () {
+  /* الحاجات اللي بتبني الأيقونة وقايمتها بتنادي دوال تانية. لما اتغيّرت
+     القايمة مرة، أربع دوال اتشالت معاها والسويت ماحسّتش، لأن السويت مابتحمّلش
+     Electron. الاختبار ده بيقرا الملف كنص ويتأكد إن الأسماء موجودة. */
+  const src = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const needed = ['showMainWindow', 'stopCurrentJob', 'quitWorker', 'trayFacts', 'traySentence',
+    'buildTrayMenu', 'makeTray', 'workerState', 'startWorker', 'createWindow'];
+  const missing = needed.filter(function (n) { return !new RegExp('function ' + n + '\\s*\\(').test(src); });
+  assert.deepStrictEqual(missing, [], 'these functions are called by the tray but not defined: ' + missing.join(', '));
+});
+
 async function run() {
   let pass = 0, fail = 0;
   for (let i = 0; i < CASES.length; i++) {
