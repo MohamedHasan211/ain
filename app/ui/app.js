@@ -102,6 +102,16 @@ function applyLang() {
   $('btn-pg-close').textContent = tr('pg.closeBtn');
   $('pg-open').setAttribute('placeholder', tr('pg.openPh'));
   $('pg-type').setAttribute('placeholder', tr('pg.typePh'));
+  $('nav-files').textContent = tr('nav.files');
+  $('fl-h').textContent = tr('fl.h');
+  $('fl-hint').textContent = tr('fl.hint');
+  $('fl-rowsH').textContent = tr('fl.rowsH');
+  $('fl-resultH').textContent = tr('fl.resultH');
+  $('btn-fl-search').textContent = tr('fl.find');
+  $('btn-fl-recent').textContent = tr('fl.recent');
+  $('btn-fl-index').textContent = tr('fl.indexBtn');
+  $('btn-fl-status').textContent = tr('fl.statusBtn');
+  $('fl-words').setAttribute('placeholder', tr('fl.wordsPh'));
   $('wk-h').textContent = tr('wk.h');
   $('btn-wk-stop').textContent = tr('wk.stop');
   $('btn-wk-start').textContent = tr('wk.start');
@@ -139,6 +149,7 @@ function renderSamples() {
    tests run, so the page cannot drift into saying something the engine did
    not say. */
 const PG = { windows: [], chosen: null, plan: null };
+const FL = { rows: [], last: null, busy: false };
 
 function pgSay(op, answer) {
   const d = window.programs.describeAnswer(op, answer);
@@ -238,6 +249,112 @@ async function pgClose() {
   await pgRefresh();
 }
 
+function flSay(op, answer) {
+  const d = window.files.describeAnswer(op, answer);
+  const box = $('fl-result');
+  box.className = 'log fl-' + d.tone;
+  box.textContent = d.lines.join('\n');
+  return d;
+}
+
+/* One row per file, every word of it the engine's: the path, the size and date
+   it gave, and its own line about whether the disk still matches. The button
+   opens the folder that holds the file and changes nothing. */
+function renderFlRows() {
+  const box = $('fl-rows');
+  box.textContent = '';
+  if (!FL.rows.length) {
+    const row = document.createElement('div');
+    row.className = 'obs-row';
+    row.textContent = tr('fl.none');
+    box.appendChild(row);
+    return;
+  }
+  FL.rows.forEach(function (r) {
+    const row = document.createElement('div');
+    row.className = 'obs-row' + (r.freshness === 'matches' ? '' : ' is-stale');
+    const what = document.createElement('div');
+    what.className = 'obs-what';
+    const name = document.createElement('div');
+    name.className = 'fl-path';
+    name.textContent = r.path || '(no path)';
+    const meta = document.createElement('div');
+    meta.className = 'fl-meta';
+    meta.textContent = (r.size_text || 'size not recorded') + ', changed ' + (r.modified_text || 'date not recorded');
+    const fresh = document.createElement('div');
+    fresh.className = 'fl-fresh';
+    fresh.textContent = r.freshness_text || '';
+    what.appendChild(name);
+    what.appendChild(meta);
+    what.appendChild(fresh);
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-ghost';
+    btn.type = 'button';
+    btn.textContent = tr('fl.reveal');
+    btn.addEventListener('click', function () { flReveal(r.path); });
+    row.appendChild(what);
+    row.appendChild(btn);
+    box.appendChild(row);
+  });
+}
+
+async function flStatus() {
+  const a = await ain.files.status();
+  FL.last = a;
+  if (a && a.ok && a.index) FL.rows = [];
+  renderFlRows();
+  flSay('status', a);
+}
+
+async function flSearch() {
+  const words = $('fl-words').value;
+  if (!window.files.wordsOf(words).length) {
+    flSay('search', { ok: false, why: tr('fl.nowords') });
+    return;
+  }
+  const a = await ain.files.search(words);
+  FL.last = a;
+  FL.rows = (a && a.ok && a.rows) ? a.rows : [];
+  renderFlRows();
+  flSay('search', a);
+}
+
+async function flRecent() {
+  const a = await ain.files.recent();
+  FL.last = a;
+  FL.rows = (a && a.ok && a.rows) ? a.rows : [];
+  renderFlRows();
+  flSay('recent', a);
+}
+
+async function flIndex() {
+  if (FL.busy) return;
+  FL.busy = true;
+  const btn = $('btn-fl-index');
+  const was = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = tr('fl.working');
+  $('fl-result').className = 'log fl-ok';
+  $('fl-result').textContent = tr('fl.reading');
+  try {
+    const a = await ain.files.index();
+    FL.last = a;
+    FL.rows = [];
+    renderFlRows();
+    flSay('index', a);
+  } finally {
+    FL.busy = false;
+    btn.disabled = false;
+    btn.textContent = was;
+  }
+}
+
+async function flReveal(path) {
+  if (!path) return;
+  const a = await ain.files.reveal(path);
+  flSay('reveal', a && a.ok ? { ok: true, note: a.note, folder: a.folder } : a);
+}
+
 function go(screen) {
   S.screen = screen;
   /* كل الشاشات بتتقفل من نفس المكان: قايمة مكتوبة بالإيد كانت بتنسى شاشة
@@ -248,6 +365,7 @@ function go(screen) {
   if (screen === 'observe') renderObserve();
   if (screen === 'worker') renderWorker();
   if (screen === 'programs') pgRefresh();
+  if (screen === 'files') flStatus();
   document.querySelectorAll('.steps .tbtn').forEach(function (b) {
     b.classList.toggle('is-on', b.getAttribute('data-screen') === screen);
   });
@@ -1034,6 +1152,13 @@ function bind() {
   $('btn-pg-plan').addEventListener('click', pgPlan);
   $('btn-pg-do').addEventListener('click', pgDo);
   $('btn-pg-close').addEventListener('click', pgClose);
+  $('btn-fl-search').addEventListener('click', flSearch);
+  $('btn-fl-recent').addEventListener('click', flRecent);
+  $('btn-fl-index').addEventListener('click', flIndex);
+  $('btn-fl-status').addEventListener('click', flStatus);
+  $('fl-words').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); flSearch(); }
+  });
   $('btn-download').addEventListener('click', download);
   $('btn-pick-dir').addEventListener('click', async function () { await ain.model.pickDir(); await refreshSettings(); });
   $('btn-stop').addEventListener('click', async function () { await ain.model.stop(); await refreshModel(); });

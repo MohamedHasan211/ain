@@ -45,6 +45,14 @@ contextBridge.exposeInMainWorld('ain', {
     close: function (win) { return ipcRenderer.invoke('programs:close', win); }
   },
 
+  files: {
+    index: function () { return ipcRenderer.invoke('files:index'); },
+    status: function () { return ipcRenderer.invoke('files:status'); },
+    search: function (words) { return ipcRenderer.invoke('files:search', words); },
+    recent: function () { return ipcRenderer.invoke('files:recent'); },
+    reveal: function (path) { return ipcRenderer.invoke('files:reveal', path); }
+  },
+
   engine: function () { return ipcRenderer.invoke('engine:status'); },
   onNav: function (fn) { ipcRenderer.on('nav:go', function (evt, screen) { fn(screen); }); },
   worker: {

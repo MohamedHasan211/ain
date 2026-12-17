@@ -107,6 +107,29 @@ jobs:
           if [ "$code" != "0" ]; then echo "the screen's own commands failed (exit $code)"; exit 1; fi
           if ! grep -q 'read it back' screen.log; then echo "the screen's path did not reach a verified write"; exit 1; fi
 
+      - name: the Files screen's own commands, on a real Windows runner
+        shell: bash
+        run: |
+          # The same shape as the Programs step: the exact argv the Files screen
+          # builds through app/ui/files.js, run against the engine over a folder
+          # this step makes itself. It must refuse before there is an index, then
+          # read a real folder, then say a file changed and another is gone.
+          set +e
+          node app/test/screen-files.js > files.log 2>&1
+          code=$?
+          cat files.log
+          {
+            echo '### the Files screen, end to end'
+            echo ''
+            echo '```'
+            tail -40 files.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          if [ "$code" != "0" ]; then echo "the Files screen's own commands failed (exit $code)"; exit 1; fi
+          if ! grep -q 'showed a file that changed and one that was gone' files.log; then
+            echo "the Files screen's path never reached a changed file and a gone one"; exit 1
+          fi
+
       - name: install electron
         shell: bash
         run: |

@@ -335,6 +335,46 @@ def ask_roots_first_run(home):
     return parts or [home]
 
 
+def save_index(result, walker):
+    """Record one scan as the index, and keep the one before it for comparison.
+
+    One place does this, so every caller - the command line and the Files screen
+    - writes the same shape. The extra counts are what the screen needs to say
+    what it left out without guessing: how many folders it skipped by name, and
+    how many hidden files it did not count.
+    """
+    old_index = read_json(INDEX_PATH)
+    new_cache = {}
+    for path, info in result["files"].items():
+        if info.get("h"):
+            new_cache[path] = [info.get("s"), info.get("m"), info.get("h")]
+    if old_index:
+        write_json(PREV_PATH, old_index)
+    now = time.time()
+    index = {
+        "version": 1,
+        "scanned_at": now,
+        "scanned_at_text": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"),
+        "duration": result["duration"],
+        "walker": walker,
+        "roots": result["roots"],
+        "missing_roots": result["missing_roots"],
+        "files": result["files"],
+        "skipped": result["skipped"],
+        "file_count": len(result["files"]),
+        "total_bytes": result["total_bytes"],
+        "dirs": result["dirs"],
+        "hashed_count": len(new_cache),
+        "cloud_skipped": result.get("cloud_skipped") or 0,
+        "excluded_dirs": result.get("excluded_dirs") or 0,
+        "hidden_files": result.get("hidden_files") or 0,
+        "overlap_roots": result.get("overlap_roots") or [],
+    }
+    write_json(INDEX_PATH, index)
+    write_json(HASHES_PATH, new_cache)
+    return index, bool(old_index)
+
+
 def cmd_index(args):
     existed = os.path.exists(CONFIG_PATH)
     cfg = load_config()
@@ -357,37 +397,10 @@ def cmd_index(args):
     say("  البصمة بتتحسب للملفات لحد %s بس، والباقي بالاسم والحجم والتاريخ."
         % human(hash_max))
 
-    old_index = read_json(INDEX_PATH)
     hash_cache = read_json(HASHES_PATH, {}) or {}
     result, walker = scan_any(roots, hash_max, hash_cache, verbose=True,
                               use_walker=bool(getattr(args, "walker", False)))
-
-    new_cache = {}
-    for path, info in result["files"].items():
-        if info.get("h"):
-            new_cache[path] = [info.get("s"), info.get("m"), info.get("h")]
-
-    if old_index:
-        write_json(PREV_PATH, old_index)
-    now = time.time()
-    index = {
-        "version": 1,
-        "scanned_at": now,
-        "scanned_at_text": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"),
-        "duration": result["duration"],
-        "walker": walker,
-        "roots": result["roots"],
-        "missing_roots": result["missing_roots"],
-        "files": result["files"],
-        "skipped": result["skipped"],
-        "file_count": len(result["files"]),
-        "total_bytes": result["total_bytes"],
-        "dirs": result["dirs"],
-        "hashed_count": len(new_cache),
-        "cloud_skipped": result.get("cloud_skipped") or 0,
-    }
-    write_json(INDEX_PATH, index)
-    write_json(HASHES_PATH, new_cache)
+    index, had_previous = save_index(result, walker)
 
     say("خلصت في %s." % elapsed_word(result["duration"]))
     say("  المسار: %s." % ("الووكر بالرست" if walker == "rust" else "بايثون"))
@@ -430,7 +443,7 @@ def cmd_index(args):
                 % (dirs_word(len(result["skipped"]) - 15), INDEX_PATH))
     else:
         say("  كل فولدر في المسارات دي اتقرا من غير مشاكل.")
-    if old_index:
+    if had_previous:
         say("  الفهرسة اللي قبلها محفوظة، و`ain changes` بيقارن بيها.")
     else:
         say("  دي أول فهرسة، فمفيش حاجة تتقارن بيها لسه.")
@@ -1232,6 +1245,8 @@ def build_parser():
     ain_health.add_subcommands(sub)
     import ain_apps
     ain_apps.add_subcommands(sub)
+    import ain_files
+    ain_files.add_subcommands(sub)
     import ain_ui
     ain_ui.add_subcommands(sub)
     import ain_resolve

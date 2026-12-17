@@ -1305,6 +1305,105 @@ test('Programs: every line the screen shows comes from the engine answer, refusa
     'the refusal does not carry what was tried and what was seen: ' + refusedText);
 });
 
+/* ---------- the Files screen ---------- */
+test('Files: the screen can only ask the engine for the commands it is allowed', function () {
+  const fl = require(path.join(ROOT, 'ui', 'files.js'));
+  assert.strictEqual(fl.buildSearchArgs('   '), null, 'an empty search built a command');
+  assert.deepStrictEqual(fl.buildSearchArgs('  quarterly  plan '),
+    ['files', 'search', 'quarterly', 'plan', '--limit', '100', '--json']);
+  assert.strictEqual(fl.buildRevealArgs(''), null, 'a reveal was built with no path');
+  assert.deepStrictEqual(fl.buildRevealArgs('/tmp/a b.txt'),
+    ['files', 'reveal', '--path', '/tmp/a b.txt', '--json']);
+  assert.deepStrictEqual(fl.buildIndexArgs(), ['files', 'index', '--json']);
+  assert.strictEqual(fl.allowed(['index']), false, 'the screen may run a command it never declared');
+  assert.strictEqual(fl.allowed(['files', 'delete', '--json']), false, 'a delete was allowed through the screen');
+  assert.strictEqual(fl.allowed(['files', 'search', 'plan', '--json']), true);
+});
+
+test('Files: a file that changed after the index says so, and a refusal is shown as a refusal', function () {
+  const fl = require(path.join(ROOT, 'ui', 'files.js'));
+
+  const none = fl.describeAnswer('status', { ok: false, code: 'NO_INDEX',
+    why: 'there is no index on this machine yet, so there is nothing to answer from',
+    note: 'Nothing has been read. Run `ain index` once and this screen has something to read.',
+    looked_for: '/home/h/.ain/index.json' });
+  assert.strictEqual(none.tone, 'refused', 'no index is not shown as a refusal');
+  const noneText = none.lines.join(' | ');
+  assert.ok(/no index/.test(noneText) && /index\.json/.test(noneText),
+    'the refusal does not say what is missing and where it looked: ' + noneText);
+
+  const fresh = fl.describeAnswer('search', {
+    ok: true, matched: 1, shown: 1, truncated: false,
+    index: { path: '/h/.ain/index.json', written_at_text: '2026-12-17 13:22:56 +0200', age_text: '3 minutes ago' },
+    rows: [{ path: '/h/notes/plan.txt', size_text: '6 bytes', modified_text: '2026-12-17 13:22:55 +0200',
+      freshness: 'matches', freshness_text: 'the disk matches the index: 6 bytes, changed 2026-12-17 13:22:55 +0200' }]
+  });
+  assert.strictEqual(fresh.tone, 'ok', 'a row that matches the index is not shown as fine');
+  const freshText = fresh.lines.join(' | ');
+  assert.ok(/plan\.txt/.test(freshText) && /matches the index/.test(freshText) && /3 minutes ago/.test(freshText),
+    'a row does not carry its path, its freshness and the age of the index: ' + freshText);
+
+  const stale = fl.describeAnswer('recent', {
+    ok: true, matched: 2, shown: 2, truncated: false,
+    index: { path: '/h/.ain/index.json', written_at_text: '2026-12-17 13:22:56 +0200', age_text: '2 hours ago' },
+    rows: [
+      { path: '/h/a.txt', freshness: 'changed',
+        freshness_text: 'changed after the index was written. The index says 6 bytes, changed 13:22; the disk says 26 bytes, changed 13:23.' },
+      { path: '/h/b.jpg', freshness: 'gone', freshness_text: 'not on disk now. The index still has it from 2026-12-17 13:22:56.' }
+    ]
+  });
+  assert.strictEqual(stale.tone, 'unknown', 'a stale answer is shown as if it were current');
+  const staleText = stale.lines.join(' | ');
+  assert.ok(/changed after the index/.test(staleText) && /not on disk now/.test(staleText),
+    'the stale rows do not say what happened to them: ' + staleText);
+
+  const many = fl.describeAnswer('search', { ok: true, matched: 120, shown: 100, truncated: true,
+    index: { path: '/h/.ain/index.json', written_at_text: 'now', age_text: 'just now' }, rows: [] });
+  assert.ok(/Showing 100 of 120/.test(many.lines.join(' ')),
+    'a shortened list does not say how much of it is shown: ' + many.lines.join(' | '));
+
+  const empty = fl.describeAnswer('search', { ok: true, matched: 0, shown: 0, truncated: false,
+    note: 'the index holds 3 files, and none of them has all of: zzzz',
+    index: { path: '/h/.ain/index.json', written_at_text: 'now', age_text: 'just now' }, rows: [] });
+  assert.ok(/Nothing in the index matches/.test(empty.lines.join(' ')) && /holds 3 files/.test(empty.lines.join(' ')),
+    'an empty answer does not say what was searched: ' + empty.lines.join(' | '));
+});
+
+test('the page: no two scripts declare the same name, or the second one never runs', function () {
+  /* The page loads its scripts as plain scripts, so they share one global
+     scope. Two files each declaring `const ALLOWED` threw a SyntaxError, and
+     the whole second file never ran: the Files screen was dead on arrival with
+     nothing in the node suite to show it. This reads the page, takes every
+     name each script declares at its top level, and fails on a repeat. */
+  const html = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
+  const scripts = (html.match(/<script src="[^"]+"><\/script>/g) || []).map(function (m) {
+    return m.match(/"([^"]+)"/)[1];
+  });
+  assert.ok(scripts.length >= 3, 'the page did not list its scripts: ' + scripts.join(', '));
+  const seen = {};
+  const dupes = [];
+  scripts.forEach(function (name) {
+    const src = fs.readFileSync(path.join(ROOT, 'ui', name), 'utf8');
+    const decls = src.match(/^(?:const|let|var|async function|function)\s+([A-Za-z0-9_$]+)/gm) || [];
+    decls.forEach(function (decl) {
+      const id = decl.replace(/^(?:const|let|var|async function|function)\s+/, '');
+      if (seen[id] && seen[id] !== name) dupes.push(id + ' (' + seen[id] + ' and ' + name + ')');
+      else seen[id] = name;
+    });
+  });
+  assert.deepStrictEqual(dupes, [], 'two scripts on the page declare the same name: ' + dupes.join(', '));
+});
+
+test('Files: the page uses the same module the tests run, and it is loaded first', function () {
+  const html = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
+  const atFiles = html.indexOf('<script src="files.js">');
+  const atApp = html.indexOf('<script src="app.js">');
+  assert.ok(atFiles > 0, 'the page does not load files.js');
+  assert.ok(atFiles < atApp, 'files.js is loaded after app.js, so the screen would have no rules');
+  const app = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
+  assert.ok(app.indexOf('window.files.describeAnswer') > 0, 'the screen does not use the shared rules');
+});
+
 test('Programs: the page uses the same module the tests run, and it is loaded first', function () {
   const html = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
   const atPrograms = html.indexOf('<script src="programs.js">');
@@ -1336,7 +1435,8 @@ test('Programs: every element the screen reaches for exists in the page', functi
   const topLevel = (app.match(/^(async )?function [a-zA-Z0-9_]+/gm) || []).map(function (m) {
     return m.replace(/^(async )?function /, '');
   });
-  ['go', 'pgRefresh', 'pgOpen', 'pgPlan', 'pgDo', 'pgClose', 'renderWorker', 'renderObserve'].forEach(function (fn) {
+  ['go', 'pgRefresh', 'pgOpen', 'pgPlan', 'pgDo', 'pgClose', 'flStatus', 'flSearch', 'flRecent', 'flIndex', 'flReveal',
+    'renderWorker', 'renderObserve'].forEach(function (fn) {
     assert.ok(topLevel.indexOf(fn) >= 0, fn + ' is not defined at the top level of app.js');
   });
 });

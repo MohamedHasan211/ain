@@ -23,6 +23,7 @@
       <button class="tbtn is-on" data-screen="ask" type="button" id="nav-ask">Ask</button>
       <button class="tbtn" data-screen="worker" type="button" id="nav-worker">Worker</button>
           <button class="tbtn" data-screen="programs" type="button" id="nav-programs">Programs</button>
+      <button class="tbtn" data-screen="files" type="button" id="nav-files">Files</button>
       <button class="tbtn" data-screen="observe" type="button" id="nav-observe">Observatory</button>
       <button class="tbtn" data-screen="settings" type="button" id="nav-settings">Settings</button>
     </nav>
@@ -139,6 +140,30 @@
       </div>
     </section>
 
+    <section class="screen" id="screen-files" hidden>
+      <div class="settings">
+        <div class="card">
+          <div class="card-h" id="fl-h">Files on this laptop</div>
+          <div class="note" id="fl-hint">Ain reads the folders it was given, and answers from its own index. Every answer says which index it came from, when that index was written, and whether the disk still matches it.</div>
+          <div class="row wrap">
+            <input class="field" id="fl-words" type="text" placeholder="part of a name, or two words" />
+            <button class="btn btn-primary" id="btn-fl-search" type="button">Find</button>
+            <button class="btn btn-ghost" id="btn-fl-recent" type="button">Newest changes</button>
+          </div>
+          <div class="row wrap">
+            <button class="btn btn-ghost" id="btn-fl-index" type="button">Read the folders again</button>
+            <button class="btn btn-ghost" id="btn-fl-status" type="button">What it reads</button>
+          </div>
+          <div class="card-h" id="fl-rowsH">Files</div>
+          <div class="obs" id="fl-rows"></div>
+        </div>
+        <div class="card" id="fl-answer">
+          <div class="card-h" id="fl-resultH">What happened</div>
+          <pre class="engine" id="fl-result">Nothing yet.</pre>
+        </div>
+      </div>
+    </section>
+
     <section class="screen" id="screen-settings" hidden>
       <div class="settings">
 
@@ -201,6 +226,7 @@
 </div>
 <script src="i18n.js"></script>
 <script src="programs.js"></script>
+<script src="files.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

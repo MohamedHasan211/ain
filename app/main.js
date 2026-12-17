@@ -17,6 +17,7 @@ const localmodel = require('./localmodel');
 const updater = require('./updater');
 const W = require('./workerlib');
 const programs = require('./ui/programs.js');
+const files = require('./ui/files.js');
 const delta = require('./delta');
 const math = require('./math');
 const basisMod = require('./basis');
@@ -512,6 +513,39 @@ ipcMain.handle('programs:close', function (evt, win) {
   const argv = programs.buildCloseArgs(win);
   if (!argv) return { ok: false, code: 'NO_WINDOW', why: 'choose a window first' };
   return runDrive(argv, 60000);
+});
+
+/* ---------- the Files screen ----------
+   The same shape as the Programs screen: the page asks for one of a named set
+   of commands, the list is checked here as well as in the page, and the answer
+   goes back as data. Reading the folders again can take minutes on a full
+   laptop, so that one gets its own long timeout and nothing else waits on it. */
+async function runFiles(argv, timeoutMs) {
+  if (!files.allowed(argv)) {
+    return { ok: false, code: 'NOT_ALLOWED', why: 'that is not a command the Files screen may run' };
+  }
+  const r = await runAin(argv, timeoutMs || 60000);
+  const answer = lastJsonLine(r.out);
+  if (!answer) {
+    return { ok: false, code: 'NO_ANSWER',
+      why: (r && (r.error_en || r.error)) || 'the engine gave no answer',
+      raw: String((r && r.out) || '').slice(-600) };
+  }
+  return answer;
+}
+
+ipcMain.handle('files:index', function () { return runFiles(files.buildIndexArgs(), 1800000); });
+ipcMain.handle('files:status', function () { return runFiles(files.buildStatusArgs(), 120000); });
+ipcMain.handle('files:search', function (evt, words) {
+  const argv = files.buildSearchArgs(words);
+  if (!argv) return { ok: false, code: 'NO_WORDS', why: 'type a word to look for first' };
+  return runFiles(argv, 180000);
+});
+ipcMain.handle('files:recent', function () { return runFiles(files.buildRecentArgs(), 180000); });
+ipcMain.handle('files:reveal', function (evt, path) {
+  const argv = files.buildRevealArgs(path);
+  if (!argv) return { ok: false, code: 'NO_PATH', why: 'no file was named' };
+  return runFiles(argv, 60000);
 });
 
 /* ---------- خطة على الجهاز من جملة ----------

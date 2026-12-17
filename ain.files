@@ -7,9 +7,10 @@ ain_auto.py
 ain_brain.py
 ain_core.py
 ain_do.py
-ain_drive.py
 ain_doctor.py
+ain_drive.py
 ain_fetch.py
+ain_files.py
 ain_goal.py
 ain_health.py
 ain_help_en.py
