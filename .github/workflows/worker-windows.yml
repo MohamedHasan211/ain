@@ -130,6 +130,28 @@ jobs:
             echo "the Files screen's path never reached a changed file and a gone one"; exit 1
           fi
 
+      - name: the Machine screen's own commands, on a real Windows runner
+        shell: bash
+        run: |
+          # The installed programs, read from Windows' own records through the
+          # exact argv the Machine screen builds. It must name an executable for
+          # some rows and say unknown, with a reason, where a record has nothing.
+          set +e
+          node app/test/screen-inventory.js > inventory.log 2>&1
+          code=$?
+          cat inventory.log
+          {
+            echo '### the Machine screen, end to end'
+            echo ''
+            echo '```'
+            tail -50 inventory.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          if [ "$code" != "0" ]; then echo "the Machine screen's own commands failed (exit $code)"; exit 1; fi
+          if ! grep -q 'said unknown where a record had nothing' inventory.log; then
+            echo "the Machine screen's path never reported an unknown field honestly"; exit 1
+          fi
+
       - name: install electron
         shell: bash
         run: |

@@ -53,6 +53,13 @@ contextBridge.exposeInMainWorld('ain', {
     reveal: function (path) { return ipcRenderer.invoke('files:reveal', path); }
   },
 
+  machine: {
+    status: function () { return ipcRenderer.invoke('machine:status'); },
+    list: function (words) { return ipcRenderer.invoke('machine:list', words); },
+    refresh: function () { return ipcRenderer.invoke('machine:refresh'); },
+    reveal: function (path) { return ipcRenderer.invoke('machine:reveal', path); }
+  },
+
   engine: function () { return ipcRenderer.invoke('engine:status'); },
   onNav: function (fn) { ipcRenderer.on('nav:go', function (evt, screen) { fn(screen); }); },
   worker: {

@@ -15,7 +15,12 @@ button:disabled{opacity:.45;cursor:not-allowed}
 button:disabled{opacity:.45;cursor:not-allowed}
 .model-strip{max-width:1180px;margin:0 auto;padding:6px 18px 0;display:flex;justify-content:flex-end}
 .mix-banner{max-width:1180px;margin:0 auto;padding:9px 18px;font-size:12.5px;font-weight:600;color:#8a1c1c;background:#fdecec;border-bottom:1px solid #f3c2c2}
-.steps{display:flex;gap:6px;flex:1}
+/* Six screens now. The row of names may wrap onto a second line, but nothing in
+   the header may push the page wider than the window. */
+.steps{display:flex;gap:6px;flex:1 1 auto;flex-wrap:wrap;min-width:0}
+.brand{flex:0 1 auto;min-width:0}
+.bs{white-space:nowrap}
+.top-actions{flex:0 0 auto;min-width:0}
 .tbtn{border:0;background:transparent;color:var(--ink-2);padding:8px 14px;border-radius:9px;font:inherit;cursor:pointer}
 .tbtn:hover{background:var(--line-2)}
 .tbtn.is-on{background:var(--accent-2);color:var(--accent-ink);font-weight:600}
@@ -179,6 +184,13 @@ html[dir="ltr"] .working-steps{padding:0}
    running off the edge of the card. */
 #fl-answer { grid-column: 1 / -1; }
 #screen-files .card:first-child { grid-column: 1 / -1; }
+#mc-answer, #screen-machine .card:first-child { grid-column: 1 / -1; }
+#mc-rows .obs-row { display: flex; align-items: flex-start; gap: 12px; }
+#mc-rows .obs-what { flex: 1; min-width: 0; }
+#mc-result.mc-ok { border-left: 3px solid #2e8b57; }
+#mc-result.mc-refused { border-left: 3px solid #b4453a; }
+#mc-result.mc-unknown { border-left: 3px solid #b58a2e; }
+.mc-name { font-weight: 600; direction: ltr; text-align: left; }
 #fl-result, #pg-result { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 #fl-result.fl-ok { border-left: 3px solid #2e8b57; }
 #fl-result.fl-refused { border-left: 3px solid #b4453a; }

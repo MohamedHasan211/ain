@@ -7,6 +7,7 @@
 
 import json
 import os
+import subprocess
 import stat
 import sys
 import time
@@ -580,6 +581,34 @@ def read_json(path, default=None):
 
 # ---------------------------------------------------------------- scanning
 HIDDEN_ATTR = 0x2
+
+
+def open_folder(folder):
+    """Open a folder in whatever this machine opens folders with.
+
+    Returns (ok, what opened it, why not). Starting an opener is not the same as
+    a folder appearing, so where the opener reports back, its answer decides.
+    """
+    opener = ""
+    try:
+        if hasattr(os, "startfile"):
+            opener = "the system's own folder window"
+            os.startfile(folder)
+            return True, opener, ""
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        try:
+            res = subprocess.run([opener, folder], capture_output=True, timeout=25,
+                                 text=True, encoding="utf-8", errors="replace")
+        except subprocess.TimeoutExpired:
+            return True, opener, ""
+        if res.returncode != 0:
+            said = [l.strip() for l in ((res.stderr or "") + (res.stdout or "")).split("\n") if l.strip()]
+            return False, opener, "the folder was not opened: %s said %s" % (opener, (said[-1] if said else "nothing")[:200])
+        return True, opener, ""
+    except FileNotFoundError:
+        return False, opener, "this machine has no program that opens a folder (%s is not here)" % (opener or "the opener")
+    except Exception as exc:
+        return False, opener, "the folder could not be opened: %s" % (exc,)
 
 
 def has_hidden_attr(st):

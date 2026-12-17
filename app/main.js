@@ -18,6 +18,7 @@ const updater = require('./updater');
 const W = require('./workerlib');
 const programs = require('./ui/programs.js');
 const files = require('./ui/files.js');
+const machine = require('./ui/machine.js');
 const delta = require('./delta');
 const math = require('./math');
 const basisMod = require('./basis');
@@ -542,6 +543,34 @@ ipcMain.handle('files:search', function (evt, words) {
   return runFiles(argv, 180000);
 });
 ipcMain.handle('files:recent', function () { return runFiles(files.buildRecentArgs(), 180000); });
+/* ---------- the Machine screen ----------
+   What is installed on this laptop. Same shape again: a named set of commands,
+   checked here as well as in the page, and the answer returned as data. Reading
+   the machine can take a while on a full laptop, so the list gets a long
+   timeout. */
+async function runInventory(argv, timeoutMs) {
+  if (!machine.allowed(argv)) {
+    return { ok: false, code: 'NOT_ALLOWED', why: 'that is not a command the Machine screen may run' };
+  }
+  const r = await runAin(argv, timeoutMs || 120000);
+  const answer = lastJsonLine(r.out);
+  if (!answer) {
+    return { ok: false, code: 'NO_ANSWER',
+      why: (r && (r.error_en || r.error)) || 'the engine gave no answer',
+      raw: String((r && r.out) || '').slice(-600) };
+  }
+  return answer;
+}
+
+ipcMain.handle('machine:status', function () { return runInventory(machine.buildStatusArgs(), 300000); });
+ipcMain.handle('machine:list', function (evt, words) { return runInventory(machine.buildListArgs(words), 300000); });
+ipcMain.handle('machine:refresh', function () { return runInventory(machine.buildRefreshArgs(), 300000); });
+ipcMain.handle('machine:reveal', function (evt, path) {
+  const argv = machine.buildRevealArgs(path);
+  if (!argv) return { ok: false, code: 'NO_PATH', why: 'no program was named' };
+  return runInventory(argv, 60000);
+});
+
 ipcMain.handle('files:reveal', function (evt, path) {
   const argv = files.buildRevealArgs(path);
   if (!argv) return { ok: false, code: 'NO_PATH', why: 'no file was named' };

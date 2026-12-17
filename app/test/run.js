@@ -1394,6 +1394,57 @@ test('the page: no two scripts declare the same name, or the second one never ru
   assert.deepStrictEqual(dupes, [], 'two scripts on the page declare the same name: ' + dupes.join(', '));
 });
 
+/* ---------- the Machine screen ---------- */
+test('Machine: the screen can only ask the engine for the commands it is allowed', function () {
+  const mc = require(path.join(ROOT, 'ui', 'machine.js'));
+  assert.deepStrictEqual(mc.buildListArgs('  micro  soft '),
+    ['inventory', 'list', 'micro', 'soft', '--limit', '300', '--json']);
+  assert.deepStrictEqual(mc.buildStatusArgs(), ['inventory', 'status', '--json']);
+  assert.deepStrictEqual(mc.buildRefreshArgs(),
+    ['inventory', 'list', '--refresh', '--limit', '300', '--json']);
+  assert.strictEqual(mc.buildRevealArgs(''), null, 'a reveal was built with no path');
+  assert.strictEqual(mc.allowed(['inventory', 'install', '--json']), false,
+    'the screen may install something, which it never should');
+  assert.strictEqual(mc.allowed(['inventory', 'list', '--json']), true);
+});
+
+test('Machine: an unknown field is shown as unknown, and nothing is invented', function () {
+  const mc = require(path.join(ROOT, 'ui', 'machine.js'));
+
+  const off = mc.describeAnswer('status', { ok: false, code: 'COULD_NOT_READ',
+    why: "the registry is Windows' own record, and this machine is linux",
+    limits: ["This reads Windows' own records."] });
+  assert.strictEqual(off.tone, 'refused', 'a machine with no records is not shown as a refusal');
+  assert.ok(/linux/.test(off.lines.join(' ')), 'the reason is not shown: ' + off.lines.join(' | '));
+
+  const rows = mc.describeAnswer('list', { ok: true, matched: 2, shown: 2, truncated: false, rows: [
+    { name: 'Notepad', version: '11.0', publisher: 'Microsoft', exe: 'C:\\Windows\\notepad.exe',
+      found_in: ['the uninstall keys (the machine, 64-bit)'],
+      fields: { name: 'the uninstall key HKLM\\...', exe: 'the icon path the uninstall key records' } },
+    { name: 'Something', version: '', publisher: '', exe: '',
+      found_in: ['the Start Menu shortcut C:\\x\\y.lnk'],
+      fields: { publisher: 'unknown: a shortcut records no publisher',
+                exe: 'unknown: no record names an executable' } }
+  ] });
+  const text = rows.lines.join(' | ');
+  assert.strictEqual(rows.tone, 'unknown', 'a row with no executable is shown as if it were complete');
+  assert.ok(/executable: unknown/.test(text), 'a row with no executable does not say so: ' + text);
+  assert.ok(/unknown: a shortcut records no publisher/.test(text), 'an unknown field is not shown with its reason: ' + text);
+  assert.ok(/found in the Start Menu shortcut/.test(text), 'the row does not say where it was found: ' + text);
+
+  const many = mc.describeAnswer('list', { ok: true, matched: 400, shown: 300, truncated: true, rows: [] });
+  assert.ok(/Showing 300 of 400/.test(many.lines.join(' ')),
+    'a shortened list does not say how much of it is shown: ' + many.lines.join(' | '));
+
+  const status = mc.describeAnswer('status', { ok: true, count: 3, with_exe: 2, unknown_exe: 1,
+    sources: { registry: 2, store: 1, 'start-menu': 0 },
+    read: ['The uninstall keys: 9 keys read.'], limits: ['It never installs anything.'] });
+  const statusText = status.lines.join(' | ');
+  assert.ok(/3 programs installed/.test(statusText) && /2 of them have an executable/.test(statusText) &&
+    /2 in the uninstall keys/.test(statusText),
+    'the status does not carry the counts it was given: ' + statusText);
+});
+
 test('Files: the page uses the same module the tests run, and it is loaded first', function () {
   const html = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
   const atFiles = html.indexOf('<script src="files.js">');
@@ -1436,6 +1487,7 @@ test('Programs: every element the screen reaches for exists in the page', functi
     return m.replace(/^(async )?function /, '');
   });
   ['go', 'pgRefresh', 'pgOpen', 'pgPlan', 'pgDo', 'pgClose', 'flStatus', 'flSearch', 'flRecent', 'flIndex', 'flReveal',
+    'mcStatus', 'mcList', 'mcAll', 'mcRefresh', 'mcReveal',
     'renderWorker', 'renderObserve'].forEach(function (fn) {
     assert.ok(topLevel.indexOf(fn) >= 0, fn + ' is not defined at the top level of app.js');
   });

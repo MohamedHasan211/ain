@@ -24,6 +24,7 @@
       <button class="tbtn" data-screen="worker" type="button" id="nav-worker">Worker</button>
           <button class="tbtn" data-screen="programs" type="button" id="nav-programs">Programs</button>
       <button class="tbtn" data-screen="files" type="button" id="nav-files">Files</button>
+      <button class="tbtn" data-screen="machine" type="button" id="nav-machine">Machine</button>
       <button class="tbtn" data-screen="observe" type="button" id="nav-observe">Observatory</button>
       <button class="tbtn" data-screen="settings" type="button" id="nav-settings">Settings</button>
     </nav>
@@ -164,6 +165,30 @@
       </div>
     </section>
 
+    <section class="screen" id="screen-machine" hidden>
+      <div class="settings">
+        <div class="card">
+          <div class="card-h" id="mc-h">What is on this laptop</div>
+          <div class="note" id="mc-hint">Every program installed, whether or not it is running. Each row says which record Windows keeps it in, and says unknown where a record has nothing.</div>
+          <div class="row wrap">
+            <input class="field" id="mc-words" type="text" placeholder="part of a program name" />
+            <button class="btn btn-primary" id="btn-mc-find" type="button">Find</button>
+            <button class="btn btn-ghost" id="btn-mc-all" type="button">Every program</button>
+          </div>
+          <div class="row wrap">
+            <button class="btn btn-ghost" id="btn-mc-refresh" type="button">Read the machine again</button>
+            <button class="btn btn-ghost" id="btn-mc-status" type="button">What it reads</button>
+          </div>
+          <div class="card-h" id="mc-rowsH">Programs</div>
+          <div class="obs" id="mc-rows"></div>
+        </div>
+        <div class="card" id="mc-answer">
+          <div class="card-h" id="mc-resultH">What happened</div>
+          <pre class="engine" id="mc-result">Nothing yet.</pre>
+        </div>
+      </div>
+    </section>
+
     <section class="screen" id="screen-settings" hidden>
       <div class="settings">
 
@@ -227,6 +252,7 @@
 <script src="i18n.js"></script>
 <script src="programs.js"></script>
 <script src="files.js"></script>
+<script src="machine.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

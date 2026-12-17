@@ -112,6 +112,16 @@ function applyLang() {
   $('btn-fl-index').textContent = tr('fl.indexBtn');
   $('btn-fl-status').textContent = tr('fl.statusBtn');
   $('fl-words').setAttribute('placeholder', tr('fl.wordsPh'));
+  $('nav-machine').textContent = tr('nav.machine');
+  $('mc-h').textContent = tr('mc.h');
+  $('mc-hint').textContent = tr('mc.hint');
+  $('mc-rowsH').textContent = tr('mc.rowsH');
+  $('mc-resultH').textContent = tr('mc.resultH');
+  $('btn-mc-find').textContent = tr('mc.find');
+  $('btn-mc-all').textContent = tr('mc.all');
+  $('btn-mc-refresh').textContent = tr('mc.refresh');
+  $('btn-mc-status').textContent = tr('mc.statusBtn');
+  $('mc-words').setAttribute('placeholder', tr('mc.wordsPh'));
   $('wk-h').textContent = tr('wk.h');
   $('btn-wk-stop').textContent = tr('wk.stop');
   $('btn-wk-start').textContent = tr('wk.start');
@@ -150,6 +160,7 @@ function renderSamples() {
    not say. */
 const PG = { windows: [], chosen: null, plan: null };
 const FL = { rows: [], last: null, busy: false };
+const MC = { rows: [], last: null, busy: false };
 
 function pgSay(op, answer) {
   const d = window.programs.describeAnswer(op, answer);
@@ -355,6 +366,109 @@ async function flReveal(path) {
   flSay('reveal', a && a.ok ? { ok: true, note: a.note, folder: a.folder } : a);
 }
 
+function mcSay(op, answer) {
+  const d = window.machine.describeAnswer(op, answer);
+  const box = $('mc-result');
+  box.className = 'log mc-' + d.tone;
+  box.textContent = d.lines.join('\n');
+  return d;
+}
+
+/* One row per installed program, in the engine's own words: the name, the
+   version, the executable and the records it was found in. A row with no
+   executable is marked, because that is a fact about the row, not a fault. */
+function renderMcRows() {
+  const box = $('mc-rows');
+  box.textContent = '';
+  if (!MC.rows.length) {
+    const row = document.createElement('div');
+    row.className = 'obs-row';
+    row.textContent = tr('mc.none');
+    box.appendChild(row);
+    return;
+  }
+  MC.rows.forEach(function (r) {
+    const row = document.createElement('div');
+    row.className = 'obs-row' + (r.exe ? '' : ' is-stale');
+    const what = document.createElement('div');
+    what.className = 'obs-what';
+    const name = document.createElement('div');
+    name.className = 'mc-name';
+    name.textContent = (r.name || '(no name)') + (r.version ? '  ' + r.version : '');
+    const exe = document.createElement('div');
+    exe.className = 'fl-meta';
+    exe.textContent = r.exe ? r.exe : 'executable: unknown';
+    const from = document.createElement('div');
+    from.className = 'fl-fresh';
+    from.textContent = (r.found_in || []).join('; ');
+    what.appendChild(name);
+    what.appendChild(exe);
+    what.appendChild(from);
+    row.appendChild(what);
+    if (r.exe) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-ghost';
+      btn.type = 'button';
+      btn.textContent = tr('mc.reveal');
+      btn.addEventListener('click', function () { mcReveal(r.exe); });
+      row.appendChild(btn);
+    }
+    box.appendChild(row);
+  });
+}
+
+async function mcStatus() {
+  const a = await ain.machine.status();
+  MC.last = a;
+  MC.rows = [];
+  renderMcRows();
+  mcSay('status', a);
+}
+
+async function mcList() {
+  const a = await ain.machine.list($('mc-words').value);
+  MC.last = a;
+  MC.rows = (a && a.ok && a.rows) ? a.rows : [];
+  renderMcRows();
+  mcSay('list', a);
+}
+
+async function mcAll() {
+  const a = await ain.machine.list('');
+  MC.last = a;
+  MC.rows = (a && a.ok && a.rows) ? a.rows : [];
+  renderMcRows();
+  mcSay('list', a);
+}
+
+async function mcRefresh() {
+  if (MC.busy) return;
+  MC.busy = true;
+  const btn = $('btn-mc-refresh');
+  const was = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = tr('mc.working');
+  $('mc-result').className = 'log mc-ok';
+  $('mc-result').textContent = tr('mc.reading');
+  try {
+    const a = await ain.machine.refresh();
+    MC.last = a;
+    MC.rows = (a && a.ok && a.rows) ? a.rows : [];
+    renderMcRows();
+    mcSay('list', a);
+  } finally {
+    MC.busy = false;
+    btn.disabled = false;
+    btn.textContent = was;
+  }
+}
+
+async function mcReveal(path) {
+  if (!path) return;
+  const a = await ain.machine.reveal(path);
+  mcSay('reveal', a);
+}
+
 function go(screen) {
   S.screen = screen;
   /* كل الشاشات بتتقفل من نفس المكان: قايمة مكتوبة بالإيد كانت بتنسى شاشة
@@ -366,6 +480,7 @@ function go(screen) {
   if (screen === 'worker') renderWorker();
   if (screen === 'programs') pgRefresh();
   if (screen === 'files') flStatus();
+  if (screen === 'machine') mcStatus();
   document.querySelectorAll('.steps .tbtn').forEach(function (b) {
     b.classList.toggle('is-on', b.getAttribute('data-screen') === screen);
   });
@@ -1156,6 +1271,13 @@ function bind() {
   $('btn-fl-recent').addEventListener('click', flRecent);
   $('btn-fl-index').addEventListener('click', flIndex);
   $('btn-fl-status').addEventListener('click', flStatus);
+  $('btn-mc-find').addEventListener('click', mcList);
+  $('btn-mc-all').addEventListener('click', mcAll);
+  $('btn-mc-refresh').addEventListener('click', mcRefresh);
+  $('btn-mc-status').addEventListener('click', mcStatus);
+  $('mc-words').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); mcList(); }
+  });
   $('fl-words').addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); flSearch(); }
   });

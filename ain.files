@@ -14,6 +14,7 @@ ain_files.py
 ain_goal.py
 ain_health.py
 ain_help_en.py
+ain_inventory.py
 ain_io.py
 ain_learn.py
 ain_live.py

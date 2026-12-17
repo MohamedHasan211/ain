@@ -1247,6 +1247,8 @@ def build_parser():
     ain_apps.add_subcommands(sub)
     import ain_files
     ain_files.add_subcommands(sub)
+    import ain_inventory
+    ain_inventory.add_subcommands(sub)
     import ain_ui
     ain_ui.add_subcommands(sub)
     import ain_resolve

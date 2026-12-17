@@ -38,6 +38,7 @@ from datetime import datetime
 from ain_core import (
     INDEX_PATH,
     SKIP_DIR_NAMES,
+    open_folder,
     read_json,
 )
 
@@ -476,34 +477,9 @@ def reveal(path):
                 "why": "the file is not on the disk any more; the folder it was in is all that is left",
                 "looked_for": target}
     folder = os.path.dirname(target) or "."
-    # Starting an opener is not the same as a folder appearing. On Windows the
-    # call itself fails when there is nothing to open it with; everywhere else
-    # the opener reports back, and its own answer decides what this says.
-    opener = ""
-    try:
-        if hasattr(os, "startfile"):
-            opener = "the system's own folder window"
-            os.startfile(folder)
-        else:
-            opener = "open" if sys.platform == "darwin" else "xdg-open"
-            try:
-                res = subprocess.run([opener, folder], capture_output=True, timeout=25,
-                                     text=True, encoding="utf-8", errors="replace")
-            except subprocess.TimeoutExpired:
-                # Still running: the opener took the folder and is waiting on a
-                # window of its own. That is the normal case for a file manager.
-                res = None
-            if res is not None and res.returncode != 0:
-                said = [l.strip() for l in ((res.stderr or "") + (res.stdout or "")).split("\n") if l.strip()]
-                return {"ok": False, "code": "COULD_NOT_OPEN", "folder": folder, "file": target,
-                        "why": "the folder was not opened: %s said %s"
-                               % (opener, (said[-1] if said else "nothing")[:200])}
-    except FileNotFoundError:
-        return {"ok": False, "code": "NO_OPENER", "folder": folder, "file": target,
-                "why": "this machine has no program that opens a folder (%s is not here)" % (opener or "the opener")}
-    except Exception as exc:
-        return {"ok": False, "code": "COULD_NOT_OPEN",
-                "why": "the folder could not be opened: %s" % (exc,), "folder": folder}
+    ok, opener, why = open_folder(folder)
+    if not ok:
+        return {"ok": False, "code": "COULD_NOT_OPEN", "why": why, "folder": folder, "file": target}
     return {"ok": True, "folder": folder, "file": target, "opener": opener,
             "note": "opened the folder with %s. Nothing was changed, moved or deleted." % opener,
             "seconds": round(time.time() - started, 2)}
