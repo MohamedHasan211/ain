@@ -87,6 +87,26 @@ jobs:
           if grep -q 'skipped here' drive.log; then echo "the driving test skipped on Windows, which is not a proof"; exit 1; fi
           if ! grep -q '1 passed' drive.log; then echo "the driving test did not report a pass"; exit 1; fi
 
+      - name: the Programs screen's own commands, on a real Windows runner
+        shell: bash
+        run: |
+          # Not the driver's API in isolation: the exact argv the screen builds
+          # through app/ui/programs.js, run against the engine, and the lines
+          # the screen would print. If this is green, the screen's path works.
+          set +e
+          node app/test/screen-drive.js > screen.log 2>&1
+          code=$?
+          cat screen.log
+          {
+            echo '### the Programs screen, end to end'
+            echo ''
+            echo '```'
+            tail -30 screen.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          if [ "$code" != "0" ]; then echo "the screen's own commands failed (exit $code)"; exit 1; fi
+          if ! grep -q 'read it back' screen.log; then echo "the screen's path did not reach a verified write"; exit 1; fi
+
       - name: install electron
         shell: bash
         run: |

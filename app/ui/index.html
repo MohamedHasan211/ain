@@ -22,6 +22,7 @@
     <nav class="steps" id="nav">
       <button class="tbtn is-on" data-screen="ask" type="button" id="nav-ask">Ask</button>
       <button class="tbtn" data-screen="worker" type="button" id="nav-worker">Worker</button>
+          <button class="tbtn" data-screen="programs" type="button" id="nav-programs">Programs</button>
       <button class="tbtn" data-screen="observe" type="button" id="nav-observe">Observatory</button>
       <button class="tbtn" data-screen="settings" type="button" id="nav-settings">Settings</button>
     </nav>
@@ -108,6 +109,36 @@
       </div>
     </section>
 
+    <section class="screen" id="screen-programs" hidden>
+      <div class="settings">
+        <div class="card">
+          <div class="card-h" id="pg-h">Programs</div>
+          <div class="note" id="pg-hint">Ain opens a program, finds its window, and says which control it will use before it touches it.</div>
+          <div class="row wrap">
+            <input class="field" id="pg-open" type="text" placeholder="notepad.exe, calc.exe, or a full path" />
+            <button class="btn btn-primary" id="btn-pg-open" type="button">Open</button>
+            <button class="btn btn-ghost" id="btn-pg-refresh" type="button">Refresh</button>
+          </div>
+          <div class="card-h" id="pg-winH">Open windows</div>
+          <div class="obs" id="pg-wins"></div>
+          <div class="card-h" id="pg-typeH">Write into it</div>
+          <div class="row wrap">
+            <input class="field" id="pg-type" type="text" placeholder="what to write" />
+          </div>
+          <div class="row wrap">
+            <button class="btn" id="btn-pg-plan" type="button">Plan it</button>
+            <button class="btn btn-primary" id="btn-pg-do" type="button">Do it</button>
+            <button class="btn btn-ghost" id="btn-pg-close" type="button">Close the window</button>
+          </div>
+          <div class="obs" id="pg-plan"></div>
+        </div>
+        <div class="card">
+          <div class="card-h" id="pg-resultH">What happened</div>
+          <pre class="engine" id="pg-result">Nothing yet.</pre>
+        </div>
+      </div>
+    </section>
+
     <section class="screen" id="screen-settings" hidden>
       <div class="settings">
 
@@ -169,6 +200,7 @@
 
 </div>
 <script src="i18n.js"></script>
+<script src="programs.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

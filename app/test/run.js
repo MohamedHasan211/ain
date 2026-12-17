@@ -1248,6 +1248,99 @@ test('English only: the page itself carries no other script before any script ru
     'the string table still carries another script');
 });
 
+/* ---------- the Programs screen ---------- */
+test('Programs: the screen can only ask the engine for the commands it is allowed', function () {
+  const pg = require(path.join(ROOT, 'ui', 'programs.js'));
+  assert.strictEqual(pg.buildOpenArgs('  '), null, 'an empty program name built a command');
+  assert.deepStrictEqual(pg.buildOpenArgs(' notepad.exe '), ['drive', 'open', 'notepad.exe', '--timeout', '25', '--json']);
+  assert.strictEqual(pg.buildPlanArgs(null, 'x'), null, 'a plan was built with no window');
+  assert.deepStrictEqual(pg.buildPlanArgs({ handle: 12, pid: 34 }, 'hello'),
+    ['drive', 'plan', '--handle', '12', '--pid', '34', '--text', 'hello', '--json']);
+  const doArgs = pg.buildDoArgs({ handle: 12, pid: 34 }, 'hello');
+  assert.ok(doArgs.indexOf('--expect') >= 0, 'the action does not carry what it expects: ' + doArgs.join(' '));
+  assert.strictEqual(doArgs.filter(function (a) { return a === 'hello'; }).length, 2,
+    'the text is not used for both writing and expecting: ' + doArgs.join(' '));
+  assert.strictEqual(pg.buildCloseArgs({ pid: 1 }), null, 'a close was built with no handle');
+  assert.strictEqual(pg.allowed(['do', 'organize']), false, 'the screen may run a command it never declared');
+  assert.strictEqual(pg.allowed(['drive', 'open', 'notepad.exe']), true);
+});
+
+test('Programs: every line the screen shows comes from the engine answer, refusals included', function () {
+  const pg = require(path.join(ROOT, 'ui', 'programs.js'));
+
+  const off = pg.describeAnswer('windows', { ok: false, code: 'NOT_WINDOWS', why: 'needs Windows accessibility, this is linux' });
+  assert.strictEqual(off.tone, 'unknown', 'a machine that cannot be driven is not "unknown"');
+  assert.ok(/linux/.test(off.lines.join(' ')), 'the reason is not shown: ' + off.lines.join(' | '));
+
+  const opened = pg.describeAnswer('open', { ok: true, matched: 'the window of the process this run started',
+    window: { title: 'Untitled - Notepad', pid: 92, handle: 7, process: 'notepad' } });
+  const openText = opened.lines.join(' | ');
+  assert.ok(/notepad/.test(openText) && /92/.test(openText) && /7/.test(openText),
+    'the open line does not carry the process, pid and handle: ' + openText);
+
+  const plan = pg.describeAnswer('plan', { ok: true, window: { title: 'Notepad', pid: 92 },
+    control: { name: 'Text editor', type: 'Document' }, control_reason: 'the only text control in the window',
+    expect: 'hi', warnings: ['the control was resolved, not named: the only text control in the window'] });
+  const planText = plan.lines.join(' | ');
+  assert.ok(/Text editor/.test(planText) && /only text control/.test(planText) && /Expecting/.test(planText),
+    'the plan line does not say the control, why, and what it expects: ' + planText);
+
+  const yes = pg.describeAnswer('do', { ok: true, verified: true, after: 'hi', acted: { typed: 'hi' } });
+  assert.strictEqual(yes.tone, 'ok');
+  assert.ok(/verified/.test(yes.lines.join(' ')), 'a verified action is not called verified: ' + yes.lines.join(' | '));
+  const no = pg.describeAnswer('do', { ok: true, verified: false, after: 'bye' });
+  assert.notStrictEqual(no.tone, 'ok', 'an unverified action is shown as fine');
+  const cannot = pg.describeAnswer('do', { ok: false, code: 'NOT_VERIFIED',
+    why: 'the text was typed, but this control exposes no value to read, so the result cannot be verified' });
+  assert.ok(/cannot be verified/.test(cannot.lines.join(' ')), 'the unreadable case does not say so: ' + cannot.lines.join(' | '));
+
+  const refused = pg.describeAnswer('open', { ok: false, code: 'NO_WINDOW',
+    why: 'the process started, but it owns no window within 25s',
+    note: 'the process started no window of its own; the window that appeared belongs to WindowsTerminal (pid 5), which hosts it',
+    started_process: 'cmd', started_pid: 9, looked_for: 'a window owned by pid 9',
+    candidates: [{ title: 'Console', pid: 5, handle: 11 }] });
+  const refusedText = refused.lines.join(' | ');
+  assert.strictEqual(refused.tone, 'refused');
+  assert.ok(/WindowsTerminal/.test(refusedText) && /looked for/.test(refusedText) && /Console/.test(refusedText),
+    'the refusal does not carry what was tried and what was seen: ' + refusedText);
+});
+
+test('Programs: the page uses the same module the tests run, and it is loaded first', function () {
+  const html = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
+  const atPrograms = html.indexOf('<script src="programs.js">');
+  const atApp = html.indexOf('<script src="app.js">');
+  assert.ok(atPrograms > 0, 'the page does not load programs.js');
+  assert.ok(atPrograms < atApp, 'programs.js is loaded after app.js, so the screen would have no rules');
+  const app = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
+  assert.ok(app.indexOf('window.programs.describeAnswer') > 0,
+    'the screen does not use the shared rules');
+});
+
+test('Programs: every element the screen reaches for exists in the page', function () {
+  /* The screen died twice on this: once because the language card had been
+     removed while applyLang still set its label, and once because a block of
+     functions landed inside init() where go() could not see them. Both were
+     invisible to a suite that never runs the page, and both would have shown
+     him an empty screen. This test reads the page and the script the way the
+     browser does: every $('id') must exist, and the functions go() calls must
+     be defined at the top level. */
+  const html = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
+  const ids = new Set((html.match(/id="[^"]+"/g) || []).map(function (m) { return m.slice(4, -1); }));
+  const refs = new Set((app.match(/\$\('[^']+'\)/g) || []).map(function (m) { return m.slice(3, -2); }));
+  const missing = Array.from(refs).filter(function (id) { return !ids.has(id); });
+  assert.deepStrictEqual(missing, [], 'the screen reaches for elements that are not in the page: ' + missing.join(', '));
+
+  /* go() runs before anything else and calls into the screens; those functions
+     have to be top-level, not nested inside init(). */
+  const topLevel = (app.match(/^(async )?function [a-zA-Z0-9_]+/gm) || []).map(function (m) {
+    return m.replace(/^(async )?function /, '');
+  });
+  ['go', 'pgRefresh', 'pgOpen', 'pgPlan', 'pgDo', 'pgClose', 'renderWorker', 'renderObserve'].forEach(function (fn) {
+    assert.ok(topLevel.indexOf(fn) >= 0, fn + ' is not defined at the top level of app.js');
+  });
+});
+
 async function run() {
   let pass = 0, fail = 0;
   for (let i = 0; i < CASES.length; i++) {

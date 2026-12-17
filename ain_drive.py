@@ -878,6 +878,45 @@ def do(title=None, pid=None, handle=None, control=None, action="click", text=Non
     return record
 
 
+def _log_action(action, answer):
+    """Every action the driver takes goes into the observatory.
+
+    He asked for a record he can check, so the log line is written here, next
+    to the action, rather than by whoever called it. A refusal is logged too:
+    what was not done is part of the record.
+    """
+    try:
+        import ain_obs
+    except Exception:
+        return
+    a = answer or {}
+    ok = bool(a.get("ok"))
+    window = a.get("window") or (a.get("plan") or {}).get("window") or {}
+    control = a.get("control") or ((a.get("plan") or {}).get("control")) or {}
+    subject = (window.get("title") or "") if isinstance(window, dict) else ""
+    if control:
+        subject = (subject + " / " + str(control.get("name") or "")).strip(" /")
+    inputs = {
+        "action": action,
+        "window_handle": (window or {}).get("handle"),
+        "window_pid": (window or {}).get("pid"),
+        "control": control.get("name") if isinstance(control, dict) else None,
+        "verified": a.get("verified"),
+        "code": a.get("code"),
+    }
+    if ok:
+        detail = "done" if action != "open" else "window found: %s" % (window.get("title") or "")
+        if action == "do":
+            detail = "verified" if a.get("verified") is True else "not verified"
+    else:
+        detail = (a.get("why") or a.get("code") or "refused")
+    try:
+        ain_obs.record("drive." + action, subject, {"name": "drive." + action,
+                       "value": 1 if ok else 0, "inputs": inputs}, detail)
+    except Exception:
+        pass
+
+
 def _emit(answer, as_json):
     if as_json:
         # In data mode the command did its job by answering: a refusal is an
@@ -907,52 +946,59 @@ def _emit(answer, as_json):
     return 1
 
 
+def _done(action, answer, as_json):
+    """Log the action, then answer: the record is written before anything is
+    reported, so a line exists for every action even if the caller goes away."""
+    _log_action(action, answer)
+    return _emit(answer, as_json)
+
+
 def cmd_drive(args):
     action = getattr(args, "action", "windows")
     as_json = getattr(args, "json", False)
     if action == "windows":
-        return _emit(windows(), as_json)
+        return _done(action, windows(), as_json)
     if action == "open":
-        return _emit(open_program(args.target, title=getattr(args, "title", None),
+        return _done(action, open_program(args.target, title=getattr(args, "title", None),
                                   timeout=getattr(args, "timeout", 20)), as_json)
     if action == "tree":
-        return _emit(tree(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+        return _done(action, tree(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                           handle=getattr(args, "handle", None)), as_json)
     if action == "click":
-        return _emit(click(args.name, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+        return _done(action, click(args.name, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                            automation_id=getattr(args, "automation_id", None),
                            handle=getattr(args, "handle", None)), as_json)
     if action == "type":
-        return _emit(type_text(args.text, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+        return _done(action, type_text(args.text, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                                name=getattr(args, "name", None), read_from=getattr(args, "read_from", None),
                                handle=getattr(args, "handle", None)), as_json)
     if action == "keys":
-        return _emit(keys(args.keys, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+        return _done(action, keys(args.keys, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                           name=getattr(args, "name", None), expect=getattr(args, "expect", None),
                           read_from=getattr(args, "read_from", None),
                           enter=bool(getattr(args, "enter", False)),
                           handle=getattr(args, "handle", None)), as_json)
     if action == "read":
-        return _emit(read(args.name, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+        return _done(action, read(args.name, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                           automation_id=getattr(args, "automation_id", None),
                           handle=getattr(args, "handle", None)), as_json)
     if action == "wait":
-        return _emit(wait_text(args.expect, name=getattr(args, "name", None), title=getattr(args, "title", None),
+        return _done(action, wait_text(args.expect, name=getattr(args, "name", None), title=getattr(args, "title", None),
                                pid=getattr(args, "pid", None), timeout=getattr(args, "timeout", 15)), as_json)
     if action == "close":
-        return _emit(close(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+        return _done(action, close(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                            handle=getattr(args, "handle", None)), as_json)
     if action == "probe":
-        return _emit(probe(), as_json)
+        return _done(action, probe(), as_json)
     if action == "plan":
         what = "keys" if getattr(args, "keys", None) else ("type" if getattr(args, "text", None) else "click")
-        return _emit(prepare(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+        return _done(action, prepare(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                              handle=getattr(args, "handle", None),
                              control=getattr(args, "name", None), action=what,
                              text=getattr(args, "text", None), expect=getattr(args, "expect", None)), as_json)
     if action == "do":
         what = "keys" if getattr(args, "keys", None) else ("type" if getattr(args, "text", None) else "click")
-        return _emit(do(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+        return _done(action, do(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                         handle=getattr(args, "handle", None),
                         control=getattr(args, "name", None), action=what,
                         text=getattr(args, "text", None), keys_text=getattr(args, "keys", None),

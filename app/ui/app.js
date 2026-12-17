@@ -72,7 +72,6 @@ function applyLang() {
   $('obs-h').textContent = tr('obs.title');
   $('btn-clear').textContent = tr('rail.clear');
   $('basis-head').textContent = tr('basis.head');
-  $('set-lang-h').textContent = tr('set.lang');
   $('set-model-h').textContent = tr('set.model');
   $('set-engine-h').textContent = tr('set.engine');
   $('set-update-h').textContent = tr('set.update');
@@ -90,6 +89,19 @@ function applyLang() {
   $('btn-stop').textContent = tr('btn.stop');
   $('btn-engine').textContent = tr('btn.engine');
   $('nav-worker').textContent = tr('nav.worker');
+  $('nav-programs').textContent = tr('nav.programs');
+  $('pg-h').textContent = tr('pg.h');
+  $('pg-hint').textContent = tr('pg.hint');
+  $('pg-winH').textContent = tr('pg.winH');
+  $('pg-typeH').textContent = tr('pg.typeH');
+  $('pg-resultH').textContent = tr('pg.resultH');
+  $('btn-pg-open').textContent = tr('pg.openBtn');
+  $('btn-pg-refresh').textContent = tr('pg.refresh');
+  $('btn-pg-plan').textContent = tr('pg.planBtn');
+  $('btn-pg-do').textContent = tr('pg.doBtn');
+  $('btn-pg-close').textContent = tr('pg.closeBtn');
+  $('pg-open').setAttribute('placeholder', tr('pg.openPh'));
+  $('pg-type').setAttribute('placeholder', tr('pg.typePh'));
   $('wk-h').textContent = tr('wk.h');
   $('btn-wk-stop').textContent = tr('wk.stop');
   $('btn-wk-start').textContent = tr('wk.start');
@@ -121,6 +133,111 @@ function renderSamples() {
   });
 }
 
+/* ---------- Programs: open one, name the control, then say what happened ----------
+   The screen keeps no truth of its own. Every line under "What happened" comes
+   from the engine's answer through programs.js, which is the same code the
+   tests run, so the page cannot drift into saying something the engine did
+   not say. */
+const PG = { windows: [], chosen: null, plan: null };
+
+function pgSay(op, answer) {
+  const d = window.programs.describeAnswer(op, answer);
+  const box = $('pg-result');
+  box.className = 'log pg-' + d.tone;
+  box.textContent = d.lines.join('\n');
+  return d;
+}
+
+function renderPgWindows() {
+  const box = $('pg-wins');
+  box.textContent = '';
+  if (!PG.windows.length) {
+    const row = document.createElement('div');
+    row.className = 'obs-row';
+    row.textContent = tr('pg.none');
+    box.appendChild(row);
+    return;
+  }
+  PG.windows.forEach(function (w) {
+    const row = document.createElement('div');
+    row.className = 'obs-row' + (PG.chosen && PG.chosen.handle === w.handle ? ' is-on' : '');
+    const what = document.createElement('div');
+    what.className = 'obs-what';
+    what.textContent = (w.title || '(no title)') + ' — ' + (w.process || '?') + ', pid ' + w.pid;
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-ghost';
+    btn.type = 'button';
+    btn.textContent = (PG.chosen && PG.chosen.handle === w.handle) ? tr('pg.chosen') : tr('pg.pick');
+    btn.addEventListener('click', function () {
+      PG.chosen = w;
+      PG.plan = null;
+      $('pg-plan').textContent = '';
+      renderPgWindows();
+    });
+    row.appendChild(what);
+    row.appendChild(btn);
+    box.appendChild(row);
+  });
+}
+
+function renderPgPlan() {
+  const box = $('pg-plan');
+  box.textContent = '';
+  if (!PG.plan) return;
+  const d = window.programs.describeAnswer('plan', PG.plan);
+  d.lines.forEach(function (line) {
+    const row = document.createElement('div');
+    row.className = 'obs-row';
+    const what = document.createElement('div');
+    what.className = 'obs-what';
+    what.textContent = line;
+    row.appendChild(what);
+    box.appendChild(row);
+  });
+}
+
+async function pgRefresh() {
+  const a = await ain.programs.windows();
+  PG.windows = (a && a.ok && a.windows) ? a.windows : [];
+  renderPgWindows();
+  if (!(a && a.ok)) pgSay('windows', a);
+}
+
+async function pgOpen() {
+  const name = $('pg-open').value;
+  if (!String(name || '').trim()) { pgSay('open', { ok: false, why: tr('pg.openPh') }); return; }
+  const a = await ain.programs.open(name);
+  pgSay('open', a);
+  if (a && a.ok && a.window) {
+    PG.chosen = a.window;
+    await pgRefresh();
+  }
+}
+
+async function pgPlan() {
+  if (!PG.chosen) { pgSay('plan', { ok: false, why: tr('pg.nowin') }); return; }
+  const a = await ain.programs.plan({ window: PG.chosen, text: $('pg-type').value });
+  PG.plan = a;
+  renderPgPlan();
+  pgSay('plan', a);
+}
+
+async function pgDo() {
+  if (!PG.chosen) { pgSay('do', { ok: false, why: tr('pg.nowin') }); return; }
+  const a = await ain.programs.run({ window: PG.chosen, text: $('pg-type').value });
+  pgSay('do', a);
+}
+
+async function pgClose() {
+  if (!PG.chosen) { pgSay('close', { ok: false, why: tr('pg.nowin') }); return; }
+  const a = await ain.programs.close(PG.chosen);
+  pgSay('close', a);
+  PG.chosen = null;
+  PG.plan = null;
+  $('pg-plan').textContent = '';
+  await pgRefresh();
+}
+
 function go(screen) {
   S.screen = screen;
   /* كل الشاشات بتتقفل من نفس المكان: قايمة مكتوبة بالإيد كانت بتنسى شاشة
@@ -130,6 +247,7 @@ function go(screen) {
   });
   if (screen === 'observe') renderObserve();
   if (screen === 'worker') renderWorker();
+  if (screen === 'programs') pgRefresh();
   document.querySelectorAll('.steps .tbtn').forEach(function (b) {
     b.classList.toggle('is-on', b.getAttribute('data-screen') === screen);
   });
@@ -911,6 +1029,11 @@ function bind() {
     $('ask-empty').hidden = false;
     toast(tr('toast.cleared'));
   });
+  $('btn-pg-open').addEventListener('click', pgOpen);
+  $('btn-pg-refresh').addEventListener('click', pgRefresh);
+  $('btn-pg-plan').addEventListener('click', pgPlan);
+  $('btn-pg-do').addEventListener('click', pgDo);
+  $('btn-pg-close').addEventListener('click', pgClose);
   $('btn-download').addEventListener('click', download);
   $('btn-pick-dir').addEventListener('click', async function () { await ain.model.pickDir(); await refreshSettings(); });
   $('btn-stop').addEventListener('click', async function () { await ain.model.stop(); await refreshModel(); });

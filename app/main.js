@@ -16,6 +16,7 @@ const storeMod = require('./store');
 const localmodel = require('./localmodel');
 const updater = require('./updater');
 const W = require('./workerlib');
+const programs = require('./ui/programs.js');
 const delta = require('./delta');
 const math = require('./math');
 const basisMod = require('./basis');
@@ -471,6 +472,46 @@ ipcMain.handle('worker:quit', function () {
   try { fs.writeFileSync(path.join(W.dirOf(WORKER_DIR), 'stop-request.json'), JSON.stringify({ quit: true, at: W.nowIso() }), 'utf8'); }
   catch (e) { return { ok: false, code: 'STOP_WRITE', error_en: 'Could not ask the worker to quit: ' + e.message }; }
   return { ok: true };
+});
+
+/* ---------- the Programs screen ----------
+   The window asks for a drive command by name, and only the ones the screen is
+   allowed to run get through: the list lives in programs.js and is checked
+   here as well, so a mistake in the page cannot turn into a shell. */
+async function runDrive(argv, timeoutMs) {
+  if (!programs.allowed(argv)) {
+    return { ok: false, code: 'NOT_ALLOWED', why: 'that is not a command the Programs screen may run' };
+  }
+  const r = await runAin(argv, timeoutMs || 60000);
+  const answer = lastJsonLine(r.out);
+  if (!answer) {
+    return { ok: false, code: 'NO_ANSWER',
+      why: (r && r.error) || 'the engine gave no answer',
+      raw: String((r && r.out) || '').slice(-600) };
+  }
+  return answer;
+}
+
+ipcMain.handle('programs:windows', function () { return runDrive(['drive', 'windows', '--json'], 90000); });
+ipcMain.handle('programs:open', function (evt, program) {
+  const argv = programs.buildOpenArgs(program);
+  if (!argv) return { ok: false, code: 'EMPTY', why: 'type the name of a program first' };
+  return runDrive(argv, 120000);
+});
+ipcMain.handle('programs:plan', function (evt, req) {
+  const argv = programs.buildPlanArgs(req && req.window, req && req.text);
+  if (!argv) return { ok: false, code: 'NO_WINDOW', why: 'choose a window first' };
+  return runDrive(argv, 120000);
+});
+ipcMain.handle('programs:do', function (evt, req) {
+  const argv = programs.buildDoArgs(req && req.window, req && req.text);
+  if (!argv) return { ok: false, code: 'NO_WINDOW', why: 'choose a window first' };
+  return runDrive(argv, 120000);
+});
+ipcMain.handle('programs:close', function (evt, win) {
+  const argv = programs.buildCloseArgs(win);
+  if (!argv) return { ok: false, code: 'NO_WINDOW', why: 'choose a window first' };
+  return runDrive(argv, 60000);
 });
 
 /* ---------- خطة على الجهاز من جملة ----------

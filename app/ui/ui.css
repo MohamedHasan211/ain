@@ -156,3 +156,18 @@ html[dir="ltr"] .working-steps{padding:0}
 .plan-undo{font-size:12px;color:var(--ink-2);background:var(--line-2);border-radius:8px;padding:8px 10px;margin:10px 0}
 .plan-actions{display:flex;gap:10px;margin-top:10px}
 .plan-out{max-height:220px;overflow:auto;font-size:12px;background:var(--line-2);border-radius:8px;padding:10px;white-space:pre-wrap;margin:8px 0}
+
+/* ---------- Programs ---------- */
+.field {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid #d8dee6;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  min-width: 220px;
+}
+#pg-result.pg-ok { border-left: 3px solid #2e8b57; }
+#pg-result.pg-refused { border-left: 3px solid #b4453a; }
+#pg-result.pg-unknown { border-left: 3px solid #b58a2e; }
+.obs-row.is-on { background: rgba(46, 139, 87, 0.08); }

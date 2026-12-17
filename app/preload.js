@@ -37,6 +37,14 @@ contextBridge.exposeInMainWorld('ain', {
 
   observe: function (limit) { return ipcRenderer.invoke('observe:recent', limit); },
 
+  programs: {
+    windows: function () { return ipcRenderer.invoke('programs:windows'); },
+    open: function (program) { return ipcRenderer.invoke('programs:open', program); },
+    plan: function (req) { return ipcRenderer.invoke('programs:plan', req); },
+    run: function (req) { return ipcRenderer.invoke('programs:do', req); },
+    close: function (win) { return ipcRenderer.invoke('programs:close', win); }
+  },
+
   engine: function () { return ipcRenderer.invoke('engine:status'); },
   onNav: function (fn) { ipcRenderer.on('nav:go', function (evt, screen) { fn(screen); }); },
   worker: {
