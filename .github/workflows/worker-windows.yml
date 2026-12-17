@@ -62,6 +62,17 @@ jobs:
           # text back out of its window. A skip on Windows is a red job, not a
           # pass, because the thing being measured is Windows-only.
           set +e
+          # First: what PowerShell this runner actually has, and what it says
+          # when asked for its version. A red job should explain itself.
+          python ain.py drive probe --json > probe.log 2>&1
+          cat probe.log
+          {
+            echo '### the driver on this runner'
+            echo ''
+            echo '```'
+            cat probe.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           python tests/run_tests.py drive_opens > drive.log 2>&1
           code=$?
           cat drive.log

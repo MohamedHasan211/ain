@@ -21,8 +21,10 @@ Honesty rules baked in here:
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 IS_WINDOWS = os.name == "nt"
 
@@ -353,37 +355,149 @@ def available():
     return {"ok": True}
 
 
-def _call(request, timeout=60):
-    if not IS_WINDOWS:
-        return dict(available(), op=request.get("op"))
+def _decode(raw):
+    """Read what PowerShell actually wrote.
+
+    Windows PowerShell writes in the console's encoding, which on a runner can
+    be UTF-16; reading that as UTF-8 turns the one message worth reading into
+    rubbish. Both are tried, and the shape of the bytes decides.
+    """
+    if not raw:
+        return ""
+    if b"\x00" in raw[:64]:
+        try:
+            return raw.decode("utf-16-le")
+        except UnicodeDecodeError:
+            pass
+    for enc in ("utf-8", "cp1252"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def _interpreters():
+    """Which PowerShell to use, best first.
+
+    PowerShell 7 is preferred where it exists: a single self-contained
+    executable that does not load the managed engine Windows PowerShell 5.1
+    needs. Windows PowerShell is the fallback, because it is always there.
+    """
+    found = []
+    for name in ("pwsh", "powershell"):
+        path = shutil.which(name)
+        if path:
+            found.append((name, path))
+    return found
+
+
+_SCRIPT_PATH = {"path": None}
+
+
+def _script_path():
+    if _SCRIPT_PATH["path"] and os.path.exists(_SCRIPT_PATH["path"]):
+        return _SCRIPT_PATH["path"]
+    fd, path = tempfile.mkstemp(prefix="ain-drive-", suffix=".ps1")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(PS_DRIVER)
+    _SCRIPT_PATH["path"] = path
+    return path
+
+
+def _invoke(name, exe, request, timeout):
     env = dict(os.environ)
     env["AIN_DRIVE_REQ"] = json.dumps(request, ensure_ascii=False)
+    # A script file rather than -Command: no quoting to get wrong and a short
+    # command line. stdin is closed off, because a PowerShell handed an
+    # unusable stdin can fail before it runs a line.
+    cmd = [exe, "-NoLogo", "-NoProfile", "-NonInteractive",
+           "-ExecutionPolicy", "Bypass", "-File", _script_path()]
     try:
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-Command", PS_DRIVER],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=env, timeout=timeout)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "code": "TIMEOUT",
+        return {"ok": False, "code": "TIMEOUT", "interpreter": name,
                 "why": "the driver did not answer within %ss" % timeout}
-    out = (proc.stdout or "").strip()
+    out = _decode(proc.stdout)
+    err = _decode(proc.stderr)
     line = ""
     for candidate in reversed(out.split("\n")):
         candidate = candidate.strip()
         if candidate.startswith("{") and candidate.endswith("}"):
             line = candidate
             break
-    if not line:
-        return {"ok": False, "code": "NO_ANSWER",
-                "why": "the driver printed nothing usable (exit %s): %s"
-                       % (proc.returncode, ((proc.stderr or out) or "")[-300:])}
-    try:
-        answer = json.loads(line)
-    except ValueError as exc:
-        return {"ok": False, "code": "BAD_ANSWER", "why": "%s: %s" % (exc, line[-300:])}
-    answer.setdefault("ok", False)
-    return answer
+    if line:
+        try:
+            answer = json.loads(line)
+        except ValueError as exc:
+            return {"ok": False, "code": "BAD_ANSWER", "interpreter": name,
+                    "why": "%s: %s" % (exc, line[-300:])}
+        answer.setdefault("ok", False)
+        answer["via"] = name
+        return answer
+    return {"ok": False, "code": "NO_ANSWER", "interpreter": name,
+            "exit": proc.returncode,
+            "why": "the driver printed nothing usable (exit %s): %s"
+                   % (proc.returncode, (err or out)[-300:]),
+            "stderr": err[-600:],
+            "stderr_hex": proc.stderr[:120].hex(),
+            "stdout_hex": proc.stdout[:120].hex()}
+
+
+def _call(request, timeout=60):
+    if not IS_WINDOWS:
+        return dict(available(), op=request.get("op"))
+    interpreters = _interpreters()
+    if not interpreters:
+        return {"ok": False, "code": "NO_POWERSHELL",
+                "why": "no PowerShell on this machine, so nothing can be driven"}
+    attempts = []
+    for name, exe in interpreters:
+        answer = _invoke(name, exe, request, timeout)
+        if answer.get("code") != "NO_ANSWER":
+            if attempts:
+                answer["earlier_attempts"] = attempts
+            return answer
+        attempts.append(answer)
+        # A managed-engine failure means this PowerShell cannot start at all
+        # here; the next one is tried instead of reporting that as the answer.
+        broke = ("managed Windows PowerShell" in (answer.get("stderr") or "")
+                 or answer.get("exit") in (-65536, 0xFFFF0000))
+        if not broke:
+            break
+    last = attempts[-1]
+    last["attempts"] = attempts
+    last["why"] = (last.get("why") or "") + " (tried: " + ", ".join(a.get("interpreter", "?") for a in attempts) + ")"
+    return last
+
+
+def probe():
+    """What the driver is running on, for a runner we cannot see."""
+    if not IS_WINDOWS:
+        return dict(available(), ok=False)
+    script = ('$v = $PSVersionTable.PSVersion.ToString(); '
+              '$e = $PSVersionTable.PSEdition; '
+              'Write-Output (ConvertTo-Json -Compress @{ ok = $true; version = $v; edition = $e })')
+    fd, path = tempfile.mkstemp(prefix="ain-probe-", suffix=".ps1")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(script)
+    out = []
+    for name, exe in _interpreters():
+        try:
+            proc = subprocess.run([exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                   "-File", path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=60)
+        except Exception as exc:
+            out.append({"interpreter": name, "ok": False, "why": str(exc)})
+            continue
+        out.append({"interpreter": name, "exit": proc.returncode,
+                    "stdout": _decode(proc.stdout)[-400:],
+                    "stderr": _decode(proc.stderr)[-400:],
+                    "stderr_hex": proc.stderr[:120].hex()})
+    return {"ok": any(a.get("exit") == 0 for a in out), "interpreters": out,
+            "env_home": os.environ.get("HOME", ""), "env_userprofile": os.environ.get("USERPROFILE", ""),
+            "psmodulepath": os.environ.get("PSModulePath", "")[:200]}
 
 
 # ---------- the operations the screen and the tests use ----------
@@ -604,6 +718,8 @@ def cmd_drive(args):
                                pid=getattr(args, "pid", None), timeout=getattr(args, "timeout", 15)), as_json)
     if action == "close":
         return _emit(close(title=getattr(args, "title", None), pid=getattr(args, "pid", None)), as_json)
+    if action == "probe":
+        return _emit(probe(), as_json)
     if action == "plan":
         what = "keys" if getattr(args, "keys", None) else ("type" if getattr(args, "text", None) else "click")
         return _emit(prepare(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
@@ -624,7 +740,7 @@ def add_subcommands(sub):
     p = sub.add_parser("drive", help="Open a program, read it, press it and type into it")
     p.add_argument("action", nargs="?", default="windows",
                    choices=["windows", "open", "tree", "click", "type", "keys", "read", "wait", "close",
-                            "plan", "do"])
+                            "plan", "do", "probe"])
     p.add_argument("target", nargs="?", default=None, help="for open: a program name or a path")
     p.add_argument("--title", default=None, help="which window: part of its title")
     p.add_argument("--pid", type=int, default=None, help="which window: its process id")

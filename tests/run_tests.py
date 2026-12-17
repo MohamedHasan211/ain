@@ -897,6 +897,13 @@ def test_profile_files_are_deletable_but_the_profile_root_is_not():
     os.environ["AIN_HOME"] = h
     fake_profile = os.path.join(h, "Users", "Fantastic")
     os.makedirs(os.path.join(fake_profile, "Downloads"), exist_ok=True)
+    # SystemRoot is saved and put back, not just set: it was left pointing at a
+    # temp folder that gets deleted, and every PowerShell started afterwards on
+    # that machine failed to load its managed engine - which is exactly how the
+    # Windows run lost the program-driving test.
+    keep = {}
+    for name in ("USERPROFILE", "SystemRoot", "APPDATA", "LOCALAPPDATA"):
+        keep[name] = os.environ.get(name)
     os.environ["USERPROFILE"] = fake_profile
     os.environ["SystemRoot"] = os.path.join(h, "Windows")
     try:
@@ -911,7 +918,11 @@ def test_profile_files_are_deletable_but_the_profile_root_is_not():
         check(ain_do.is_system_folder(os.path.join(h, "Windows", "System32")),
               "Windows\\System32 is deletable")
     finally:
-        os.environ.pop("USERPROFILE", None)
+        for name, value in keep.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         shutil.rmtree(h, ignore_errors=True)
 
 
@@ -3790,8 +3801,10 @@ def test_every_static_label_in_the_page_gets_a_translation():
     i18n = open(os.path.join(ROOT, "app", "ui", "i18n.js"), encoding="utf-8").read()
     for el_id in _re.findall(r"\$\('([a-z0-9-]+)'\)\.textContent = tr\('([^']+)'\)", ui):
         key = el_id[1]
-        check(i18n.count("'%s':" % key) == 2,
-              "the key %r is not in both languages" % key)
+        # The app is English only now: a key is defined exactly once. Twice
+        # would mean a second language came back in through the table.
+        check(i18n.count("'%s':" % key) == 1,
+              "the key %r is not defined exactly once in the string table" % key)
 
 
 @test
@@ -4348,8 +4361,8 @@ def test_the_estimate_and_the_measure_are_recorded_as_a_pair():
         check("createObserver({ file: OBS_FILE," in main_js,
               "the window reads a different file than the one it hands the engine")
         i18n = open(os.path.join(ROOT, "app", "ui", "i18n.js"), encoding="utf-8").read()
-        check(i18n.count("'obs.kind.download.size'") == 2,
-              "the screen has no name for the download size row in both languages")
+        check(i18n.count("'obs.kind.download.size'") == 1,
+              "the screen has no name for the download size row")
     finally:
         if old is None:
             os.environ.pop("AIN_OBS_FILE", None)
@@ -8509,6 +8522,17 @@ def test_the_windows_scheduler_lines_speak_english_without_a_windows_runner():
         check(expected in got, "the English line is not the one expected: %r" % got)
 
 
+# Variables every process on the machine depends on. A test may set them while
+# it runs, but it has to put them back: a stale SystemRoot made every PowerShell
+# afterwards fail to load its managed engine, and the Windows run lost a whole
+# test to a message that had nothing to do with the code under test.
+MACHINE_ENV = {
+    "SystemRoot", "windir", "SYSTEMDRIVE", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "PATH", "Path", "COMSPEC", "TEMP", "TMP", "HOME", "PSModulePath",
+    "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "SystemDrive",
+}
+
+
 def main():
     wanted = sys.argv[1].lower() if len(sys.argv) > 1 else ""
     passed = failed = 0
@@ -8519,8 +8543,23 @@ def main():
         if wanted and wanted not in fn.__name__.lower():
             continue
         name = fn.__name__
+        # A test that leaves the environment changed poisons every test after
+        # it. That is not hypothetical: one test left SystemRoot pointing at a
+        # deleted folder and every PowerShell started afterwards failed to load
+        # its engine, which is how the Windows run lost the program-driving test
+        # with a message that had nothing to do with the driver.
+        before = dict(os.environ)
         try:
             fn()
+            # Only machine-level variables count as a leak worth failing for.
+            # A test that points AIN_HOME at its own temp folder and leaves it
+            # there is normal; a test that leaves SystemRoot or PATH pointing
+            # somewhere that no longer exists breaks every process started
+            # afterwards, and that is the bug this catches.
+            changed = [k for k in (set(before) | set(os.environ))
+                       if before.get(k) != os.environ.get(k) and k in MACHINE_ENV]
+            if changed:
+                raise AssertionError("the test left the machine environment changed: " + ", ".join(sorted(changed)))
             print("ok    %s" % name)
             passed += 1
         except AssertionError as exc:
@@ -8531,6 +8570,15 @@ def main():
             print("ERROR %s\n%s" % (name, traceback.format_exc()))
             bad.append((name, "raised " + traceback.format_exc().strip().splitlines()[-1]))
             failed += 1
+        finally:
+            # Put it back whatever happened, so one leak is reported once
+            # instead of failing everything downstream.
+            for key in list(os.environ):
+                if key not in before:
+                    os.environ.pop(key, None)
+            for key, value in before.items():
+                if os.environ.get(key) != value:
+                    os.environ[key] = value
     if bad:
         print("")
         print("=" * 70)
@@ -8580,7 +8628,11 @@ def test_find_and_status_speak_json_for_the_files_screen():
     h = home()
     work = tempfile.mkdtemp(prefix="ain_findjson_")
     try:
-        with open(os.path.join(work, "contract-acme.txt"), "w") as fh:
+        # اسم فيه بصمة عشوائية: البحث لازم يلاقي الملف ده بالظبط، مهما كان
+        # اللي فاضل من اختبارات تانية في نفس الفولدر.
+        token = "zq" + str(os.getpid()) + str(int(__import__("time").time()))[-6:]
+        mine = "contract-" + token + ".txt"
+        with open(os.path.join(work, mine), "w") as fh:
             fh.write("lease 2026")
         os.makedirs(os.path.join(work, "sub"))
         with open(os.path.join(work, "sub", "notes.md"), "w") as fh:
@@ -8595,14 +8647,14 @@ def test_find_and_status_speak_json_for_the_files_screen():
             check(bool(lines), "no json line in the output: %s" % text[-400:])
             return _json.loads(lines[-1])
 
-        code, out = run(["find", "contract", "--json"], h)
+        code, out = run(["find", token, "--json"], h)
         check(code == 0, "find --json failed: %s" % out[-300:])
         d = last_json(out)
         check(d.get("cmd") == "find", "the json is not a find result: %r" % d.get("cmd"))
-        check(d.get("count") == 1, "find counted %r hits, expected 1" % d.get("count"))
-        check(d["hits"] and d["hits"][0]["path"] == os.path.join(work, "contract-acme.txt"),
+        check(d.get("count") == 1, "find counted %r hits for a name only one file has" % d.get("count"))
+        check(d["hits"] and d["hits"][0]["path"] == os.path.join(work, mine),
               "the hit path is not the real file: %r" % (d.get("hits"),))
-        check(d["hits"][0]["name"] == "contract-acme.txt", "the hit carries no name: %r" % (d["hits"][0],))
+        check(d["hits"][0]["name"] == mine, "the hit carries no name: %r" % (d["hits"][0],))
         check(bool(d.get("index_at")), "the result does not say when the index was made")
 
         code, out = run(["find", "zzz-nothing-matches", "--json"], h)
@@ -8620,7 +8672,7 @@ def test_find_and_status_speak_json_for_the_files_screen():
         check(work in st.get("roots", []), "status does not list the folder that was added: %r" % (st.get("roots"),))
 
         # من غير العلامة، المخرج البشري زي ما هو: مفيش سطر JSON بيتسلل
-        code, out = run(["find", "contract"], h)
+        code, out = run(["find", token], h)
         check(code == 0, "plain find failed: %s" % out[-200:])
         check(not any(l.strip().startswith("{") and l.strip().endswith("}") for l in out.split("\n")),
               "plain find now prints a json line too: %s" % out[-300:])
