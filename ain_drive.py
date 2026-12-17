@@ -596,20 +596,50 @@ def prepare(title=None, pid=None, control=None, action="click", text=None, expec
     if not found.get("ok"):
         return {"ok": False, "code": found.get("code", "NO_WINDOWS"), "why": found.get("why", ""),
                 "stage": "survey"}
+    windows_seen = found.get("windows", [])
+
+    def area(w):
+        r = w.get("rect") or {}
+        return int(r.get("w") or 0) * int(r.get("h") or 0)
+
     candidates = []
-    for w in found.get("windows", []):
-        if pid is not None and int(w.get("pid") or 0) == int(pid):
-            candidates.append(w)
-        elif pid is None and title and title.lower() in (w.get("title") or "").lower():
-            candidates.append(w)
+    matched = ""
+    if pid is not None:
+        # The process this run started is the strongest signal there is: a
+        # console can own more than one top-level window, and the agent running
+        # the test may have another console open. The started process narrows
+        # it to the right window before anything else is considered.
+        candidates = [w for w in windows_seen if int(w.get("pid") or 0) == int(pid)]
+        if len(candidates) > 1:
+            ranked = sorted(candidates, key=area, reverse=True)
+            if area(ranked[0]) > area(ranked[1]):
+                candidates = [ranked[0]]
+                matched = ("the largest window of the process this run started (pid %s, %d windows)"
+                           % (pid, len(ranked)))
+            else:
+                return {"ok": False, "code": "AMBIGUOUS_WINDOW", "stage": "survey",
+                        "why": "%d windows belong to pid %s and none is clearly the main one; say which"
+                               % (len(candidates), pid),
+                        "candidates": [{"title": c.get("title"), "pid": c.get("pid"),
+                                        "process": c.get("process"), "rect": c.get("rect")}
+                                       for c in candidates]}
+        elif candidates:
+            matched = "the window of the process this run started (pid %s)" % pid
+    else:
+        candidates = [w for w in windows_seen if title and title.lower() in (w.get("title") or "").lower()]
+        if len(candidates) > 1:
+            return {"ok": False, "code": "AMBIGUOUS_WINDOW", "stage": "survey",
+                    "why": "%d windows match %r; say which" % (len(candidates), title),
+                    "candidates": [{"title": c.get("title"), "pid": c.get("pid"),
+                                    "process": c.get("process"), "rect": c.get("rect")}
+                                   for c in candidates]}
+        if candidates:
+            matched = "the window whose title contains %r" % title
     if not candidates:
         return {"ok": False, "code": "NO_WINDOW", "stage": "survey",
                 "why": "no open window matches %s" % (("pid %s" % pid) if pid is not None else repr(title)),
-                "windows_seen": [w.get("title") for w in found.get("windows", [])]}
-    if len(candidates) > 1:
-        return {"ok": False, "code": "AMBIGUOUS_WINDOW", "stage": "survey",
-                "why": "%d windows match; say which" % len(candidates),
-                "candidates": [{"title": c.get("title"), "pid": c.get("pid")} for c in candidates]}
+                "windows_seen": [{"title": w.get("title"), "pid": w.get("pid"), "process": w.get("process")}
+                                 for w in windows_seen]}
     window = candidates[0]
     survey = tree(title=None, pid=window["pid"])
     if not survey.get("ok"):
@@ -634,6 +664,7 @@ def prepare(title=None, pid=None, control=None, action="click", text=None, expec
     before = (target or {}).get("value")
     plan = {
         "ok": True,
+        "matched": matched,
         "window": {"title": window.get("title"), "pid": window.get("pid"), "process": window.get("process")},
         "control": ({"name": target.get("name"), "type": target.get("type"),
                      "automationId": target.get("automationId")} if target else None),

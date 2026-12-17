@@ -8727,6 +8727,10 @@ def test_drive_opens_a_program_types_into_it_and_reads_it_back():
         check(plan["window"]["pid"] == int(pid), "the plan picked another window: %r" % (plan.get("window"),))
         check(any("no expected change" in w for w in plan.get("warnings", [])),
               "a plan with no expectation did not say it cannot judge the result: %r" % (plan.get("warnings"),))
+        # A pass has to be a statement about how the window was found, not just
+        # that something happened: the plan names the rule it used.
+        check("started" in (plan.get("matched") or ""),
+              "the plan does not say it matched the window of the process it started: %r" % plan.get("matched"))
 
         if kind == "console":
             code, out = run(["drive", "keys", "--pid", pid, "--keys", "echo " + marker,
@@ -8739,9 +8743,10 @@ def test_drive_opens_a_program_types_into_it_and_reads_it_back():
         tree = answer(out)
         values = [n.get("value") or "" for n in (tree.get("nodes") or [])]
         found = any(marker in v for v in values)
-        attempts.append({"program": program, "window": win, "acted": acted, "seen": found})
+        attempts.append({"program": program, "window": win, "matched": plan.get("matched"),
+                         "acted": acted, "seen": found})
         if acted.get("ok") is True and found:
-            proved = program
+            proved = "%s, window matched as: %s" % (program, plan.get("matched"))
             break
         run(["drive", "close", "--pid", pid, "--json"], h, timeout=120)
 
