@@ -181,6 +181,11 @@ function traySentence(st) {
   const s = st || {};
   if (s.workerAlive) {
     if (s.runningNow) return 'Ain: working on ' + s.runningNow.kind;
+    /* عامل شغال ومفيش شغل دلوقتي مش معناها إن آخر شغلانة عدّت: لو آخر
+       شغلانة اتقطعت أو فشلت، السطر بيقولها. السطر الأخضر من غير كلام عن
+       اللي وقع هو اللي بيخلي حد يفتكر إن كل حاجة تمام. */
+    const bad = (s.rows || []).filter(function (r) { return r.state === 'interrupted' || r.state === 'failed'; })[0];
+    if (bad) return 'Ain: running, last job ' + bad.state + (bad.why ? ' (' + bad.why + ')' : '');
     return 'Ain: running, nothing waiting';
   }
   const age = s.heartbeatAgeMs;

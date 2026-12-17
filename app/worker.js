@@ -24,6 +24,7 @@ const appDir = arg('app', __dirname);
 const resources = arg('resources', '');
 const version = arg('version', '0.0.0');
 const idleExitMs = Number(arg('idle-exit-ms', String(10 * 60 * 1000)));
+const STALE_MS = Number(arg('stale-ms', '15000'));
 const stopFile = path.join(W.dirOf(root), 'stop-request.json');
 const lockPath = W.lockFile(root);
 
@@ -179,10 +180,25 @@ function stop(reason, extra) {
 function boot() {
   if (!root) { console.error('worker: no --dir'); process.exit(2); }
   W.ensureDir(root);
+  /* القفل لوحده مش دليل: على ويندوز رقم العملية بياخده برنامج تاني بعد
+     إعادة تشغيل، فـ«العملية دي عايشة» تبقى صح والقفل بتاع عامل مات من
+     ساعات. القفل بيتحسب صح بس لو صاحبه عايش وقلبه لسه بينبض. غير كده
+     بيتاخد، والسطر بيقول مين كان صاحبه وليه اتاخد. */
   const prev = W.readJson(lockPath, null);
   if (prev && prev.pid && prev.pid !== process.pid && alive(prev.pid)) {
-    W.appendEvent(root, 'start', { pid: process.pid, note: 'already running', other: prev.pid });
-    process.exit(0);
+    const age = W.heartbeatAgeMs(root);
+    const hb = W.readJson(W.heartbeatFile(root), null);
+    const fresh = !!(hb && hb.pid === prev.pid && age !== null && age <= STALE_MS);
+    if (fresh) {
+      W.appendEvent(root, 'start', { pid: process.pid, note: 'already running', other: prev.pid });
+      process.exit(0);
+    }
+    W.appendEvent(root, 'lock.stale', {
+      pid: prev.pid,
+      why: 'the lock names pid ' + prev.pid + ', which is alive, but ' +
+        (age === null ? 'there is no heartbeat' : 'its heartbeat is ' + Math.round(age / 1000) + 's old') +
+        (hb && hb.pid ? ' (last heartbeat pid ' + hb.pid + ')' : '') + ', so it is not this worker'
+    });
   }
   try { fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: W.nowIso() }), 'utf8'); } catch (e) {}
 

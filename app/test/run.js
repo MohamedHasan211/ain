@@ -1175,6 +1175,38 @@ test('main.js: كل دالة بينادي عليها الشريط موجودة �
   assert.deepStrictEqual(missing, [], 'these functions are called by the tray but not defined: ' + missing.join(', '));
 });
 
+test('مفيش أخضر فاضي: آخر شغلانة اتقطعت بتتقال حتى والعامل شغال', function () {
+  const alive = { workerAlive: true, runningNow: null, heartbeatAgeMs: 800, lastStop: null,
+    rows: [{ state: 'interrupted', why: 'the app was closed while it ran' }, { state: 'done', why: 'exit 0' }] };
+  const line = W.traySentence(alive);
+  assert.ok(/last job interrupted/.test(line), 'the tray does not mention the interrupted job: ' + line);
+  assert.ok(/the app was closed while it ran/.test(line), 'the tray does not give the reason: ' + line);
+  const clean = { workerAlive: true, runningNow: null, heartbeatAgeMs: 800, lastStop: null, rows: [{ state: 'done', why: 'exit 0' }] };
+  assert.strictEqual(W.traySentence(clean), 'Ain: running, nothing waiting');
+  const failed = { workerAlive: true, runningNow: null, heartbeatAgeMs: 800, rows: [{ state: 'failed', why: 'exit 2' }] };
+  assert.ok(/last job failed \(exit 2\)/.test(W.traySentence(failed)), 'a failed job is not named: ' + W.traySentence(failed));
+});
+
+test('القفل: رقم عملية اتعاد استخدامه مابيمنعش العامل، والقفل بيتاخد بسبب مكتوب', function () {
+  /* على ويندوز الرقم بيتاخد من برنامج تاني بعد إعادة تشغيل، فالقفل القديم
+     بيبان «عايش». العامل لازم يفرّق بالق heartbeat: صاحبه عايش بس قلبه واقف
+     من ساعات يعني مش هو. */
+  const d = wdir();
+  W.ensureDir(d);
+  const old = '2026-12-16T10:00:00Z';
+  fs.writeFileSync(W.lockFile(d), JSON.stringify({ pid: process.pid, at: old }), 'utf8');
+  fs.writeFileSync(W.heartbeatFile(d), JSON.stringify({ pid: process.pid, at: old, jobId: '' }), 'utf8');
+  W.saveQueue(d, { version: 1, jobs: [] });
+  spawnSync(process.execPath, [path.join(ROOT, 'worker.js'), '--dir', d, '--app', ROOT,
+    '--version', '0.0.0', '--resources', d, '--idle-exit-ms', '1200', '--source', 'test'],
+    { encoding: 'utf8', timeout: 30000 });
+  const lines = W.tailEvents(d, 60);
+  assert.ok(lines.some(function (l) { return /lock\.stale/.test(l); }), 'no lock.stale line: ' + lines.join(' | '));
+  assert.ok(lines.some(function (l) { return /its heartbeat is \d+s old/.test(l); }), 'the takeover line does not say why: ' + lines.join(' | '));
+  assert.ok(!lines.some(function (l) { return /already running/.test(l); }), 'the worker gave up because of a reused pid');
+  assert.ok(lines.some(function (l) { return /start pid=/.test(l); }), 'the worker never started: ' + lines.join(' | '));
+});
+
 async function run() {
   let pass = 0, fail = 0;
   for (let i = 0; i < CASES.length; i++) {

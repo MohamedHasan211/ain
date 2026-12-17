@@ -144,6 +144,9 @@ function bgLine(st) {
   if (st.workerAlive) {
     const run = st.runningNow;
     if (run) return tr('bg.running', { v: run.kind + ' (' + run.id + ')' });
+    /* شغال ومفيش شغل مستني، بس آخر شغلانة وقعت: بنقولها بدل الأخضر الفاضي. */
+    const bad = (st.rows || []).filter(function (r) { return r.state === 'interrupted' || r.state === 'failed'; })[0];
+    if (bad) return tr('bg.lastBad', { v: bad.state, w: bad.why || tr('wk.whyNone') });
     return tr('bg.idle');
   }
   const age = st.heartbeatAgeMs;
