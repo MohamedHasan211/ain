@@ -8629,5 +8629,70 @@ def test_find_and_status_speak_json_for_the_files_screen():
         shutil.rmtree(work, ignore_errors=True)
 
 
+@test
+def test_drive_opens_a_program_types_into_it_and_reads_it_back():
+    """Opens a real program, writes into it, and proves the text landed.
+
+    This is the stage-1 proof: "opened" means a real window with its title,
+    process and pid, and "typed" means the text was read back out of the
+    window afterwards. It only runs on Windows, because that is where the
+    accessibility interface it uses exists; elsewhere it says so and returns
+    rather than pretending to pass.
+    """
+    if os.name != "nt":
+        print("      (skipped here: driving programs needs Windows accessibility)")
+        return
+    import json as _json
+    h = home()
+
+    def answer(out):
+        lines = [l for l in out.split("\n") if l.strip().startswith("{") and l.strip().endswith("}")]
+        check(bool(lines), "the driver printed no answer: %s" % out[-400:])
+        return _json.loads(lines[-1])
+
+    code, out = run(["drive", "windows", "--json"], h, timeout=120)
+    check(code == 0, "ain drive windows failed: %s" % out[-300:])
+    d = answer(out)
+    check(d.get("ok") is True, "the driver could not list windows: %s" % d.get("why"))
+
+    code, out = run(["drive", "open", "notepad", "--timeout", "30", "--json"], h, timeout=180)
+    check(code == 0, "ain drive open failed: %s" % out[-300:])
+    opened = answer(out)
+    check(opened.get("ok") is True, "notepad did not produce a window: %s" % opened.get("why"))
+    win = opened["window"]
+    check(bool(win.get("title")), "the window came back with no title")
+    check("notepad" in (win.get("process") or "").lower(),
+          "the window belongs to %r, not notepad" % win.get("process"))
+    pid = str(win["pid"])
+
+    # القرار قبل الفعل: الخطة بتقول أي نافذة وأي عنصر وإيه اللي متوقع يتغير
+    code, out = run(["drive", "plan", "--pid", pid, "--text", "ain was here", "--json"], h, timeout=180)
+    check(code == 0, "ain drive plan failed: %s" % out[-300:])
+    plan = answer(out)
+    check(plan.get("ok") is True, "the plan was refused: %s" % plan.get("why"))
+    check(plan["window"]["pid"] == int(pid), "the plan picked another window: %r" % (plan.get("window"),))
+    check(any("no expected change" in w for w in plan.get("warnings", [])),
+          "a plan with no expectation did not say it cannot judge the result: %r" % (plan.get("warnings"),))
+
+    text = "ain was here"
+    code, out = run(["drive", "do", "--pid", pid, "--text", text, "--expect", text, "--json"], h, timeout=180)
+    check(code == 0, "ain drive do failed: %s" % out[-300:])
+    typed = answer(out)
+    check(typed.get("ok") is True, "typing was refused: %s" % (typed.get("why") or typed.get("acted")))
+    check(typed.get("verified") is True,
+          "the action was not verified: expected %r, the control reads %r"
+          % (text, typed.get("after")))
+
+    code, out = run(["drive", "tree", "--pid", pid, "--json"], h, timeout=180)
+    check(code == 0, "ain drive tree failed: %s" % out[-300:])
+    tree = answer(out)
+    check(tree.get("ok") is True, "the tree could not be read: %s" % tree.get("why"))
+    values = [n.get("value") or "" for n in tree.get("nodes", [])]
+    check(any(text in v for v in values),
+          "the typed text is not in the window: %r" % (values[:10],))
+
+    run(["drive", "close", "--pid", pid, "--json"], h, timeout=120)
+
+
 if __name__ == "__main__":
     sys.exit(main())

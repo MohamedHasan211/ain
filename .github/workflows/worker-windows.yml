@@ -16,6 +16,7 @@ on:
   push:
     branches:
       - 'worker-*'
+      - 'stage*'
   workflow_dispatch:
 
 jobs:
@@ -53,6 +54,27 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           exit $code
+
+      - name: drive a program on a real Windows runner
+        shell: bash
+        run: |
+          # Stage-1 proof: open a real program, write into it, and read the
+          # text back out of its window. A skip on Windows is a red job, not a
+          # pass, because the thing being measured is Windows-only.
+          set +e
+          python tests/run_tests.py drive_opens > drive.log 2>&1
+          code=$?
+          cat drive.log
+          {
+            echo '### driving a program'
+            echo ''
+            echo '```'
+            tail -20 drive.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          if [ "$code" != "0" ]; then echo "the driving test failed (exit $code)"; exit 1; fi
+          if grep -q 'skipped here' drive.log; then echo "the driving test skipped on Windows, which is not a proof"; exit 1; fi
+          if ! grep -q '1 passed' drive.log; then echo "the driving test did not report a pass"; exit 1; fi
 
       - name: install electron
         shell: bash
