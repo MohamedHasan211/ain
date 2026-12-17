@@ -202,29 +202,55 @@ try {
     'open' {
       $before = @{}
       foreach ($w in (TopWindows)) { try { $before[[string]$w.Current.NativeWindowHandle] = $true } catch {} }
-      $target = $req.target
-      if ($req.path) { Start-Process -FilePath $req.path | Out-Null }
-      else { Start-Process -FilePath $target | Out-Null }
+      $proc = $null
+      try {
+        if ($req.path) { $proc = Start-Process -FilePath $req.path -PassThru }
+        else { $proc = Start-Process -FilePath $req.target -PassThru }
+      } catch {
+        $answer = @{ ok = $false; code = 'LAUNCH_FAILED'; why = ($_.Exception.Message -replace '"','') }
+        break
+      }
+      $startedPid = 0
+      $startedName = ''
+      if ($proc) { $startedPid = [int]$proc.Id; $startedName = (ProcName $startedPid) }
       $deadline = (Get-Date).AddSeconds([double]$req.timeout)
       $found = $null
+      $how = ''
+      # A program can hand its window to another process - a packaged app opens
+      # through ApplicationFrameHost, a launcher exits and something else draws.
+      # So the window is matched three ways, in order: the process we started,
+      # another process with the same name, and finally any window that was not
+      # open before the launch.
       while ((Get-Date) -lt $deadline -and -not $found) {
         Start-Sleep -Milliseconds 300
         foreach ($w in (TopWindows)) {
           try {
             $c = $w.Current
-            $h = [string]$c.NativeWindowHandle
-            if ($before.ContainsKey($h)) { continue }
             if (-not $c.Name) { continue }
             if ($req.title -and -not $c.Name.ToLower().Contains(([string]$req.title).ToLower())) { continue }
-            $found = $w
-            break
+            if ($startedPid -and [int]$c.ProcessId -eq $startedPid) { $found = $w; $how = 'pid'; break }
+            if ($startedName -and (ProcName $c.ProcessId) -eq $startedName) { $found = $w; $how = 'process-name'; break }
+            if (-not $before.ContainsKey([string]$c.NativeWindowHandle)) { $found = $w; $how = 'new-window'; break }
           } catch {}
         }
       }
       if ($found) {
-        $answer = @{ ok = $true; window = (Describe $found); waited_ms = [int]((Get-Date) - $deadline.AddSeconds(-[double]$req.timeout)).TotalMilliseconds }
+        $answer = @{ ok = $true; window = (Describe $found); matched = $how;
+                     started_pid = $startedPid; started_process = $startedName }
       } else {
-        $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "the program started but no window appeared within $($req.timeout)s" }
+        $alive = $false
+        if ($startedPid) { try { $alive = -not (Get-Process -Id $startedPid -ErrorAction Stop).HasExited } catch { $alive = $false } }
+        $answer = @{
+          ok = $false
+          code = 'NO_WINDOW'
+          why = "the program started but no window appeared within $($req.timeout)s"
+          started_pid = $startedPid
+          started_process = $startedName
+          started_alive = $alive
+          looked_for = $(if ($req.title) { "a window whose title contains '$($req.title)'" }
+                         else { "a window from pid $startedPid, one from a process named '$startedName', or any window that was not open before the launch" })
+          windows_seen = (VisibleWindows)
+        }
       }
     }
     'tree' {
@@ -300,6 +326,7 @@ try {
         if ($el) { try { $el.SetFocus() } catch {} }
       }
       SendText ([string]$req.keys)
+      if ($req.enter) { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
       Start-Sleep -Milliseconds ([int]$req.settle)
       $answer = @{ ok = $true; sent = [string]$req.keys }
       if ($req.readFrom) {
@@ -530,9 +557,9 @@ def type_text(text, title=None, pid=None, name=None, automation_id=None, read_fr
                   "name": name, "automationId": automation_id, "readFrom": read_from})
 
 
-def keys(keys_text, title=None, pid=None, name=None, expect=None, read_from=None, settle=400):
+def keys(keys_text, title=None, pid=None, name=None, expect=None, read_from=None, settle=400, enter=False):
     return _call({"op": "keys", "keys": keys_text, "title": title, "pid": pid, "name": name,
-                  "expect": expect, "readFrom": read_from, "settle": settle})
+                  "expect": expect, "readFrom": read_from, "settle": settle, "enter": enter})
 
 
 def read(name, title=None, pid=None, automation_id=None):
@@ -709,7 +736,8 @@ def cmd_drive(args):
     if action == "keys":
         return _emit(keys(args.keys, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                           name=getattr(args, "name", None), expect=getattr(args, "expect", None),
-                          read_from=getattr(args, "read_from", None)), as_json)
+                          read_from=getattr(args, "read_from", None),
+                          enter=bool(getattr(args, "enter", False))), as_json)
     if action == "read":
         return _emit(read(args.name, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                           automation_id=getattr(args, "automation_id", None)), as_json)
@@ -750,6 +778,7 @@ def add_subcommands(sub):
     p.add_argument("--keys", default=None, help="for keys: what to send, e.g. 7*8=")
     p.add_argument("--read-from", dest="read_from", default=None, help="read the result from this control")
     p.add_argument("--expect", default=None, help="for keys/wait: the text that must appear")
+    p.add_argument("--enter", action="store_true", help="for keys: press Enter after the text")
     p.add_argument("--timeout", type=float, default=20)
     p.add_argument("--json", action="store_true", help="the answer as data")
     p.set_defaults(func=cmd_drive)
