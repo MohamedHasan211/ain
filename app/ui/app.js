@@ -94,6 +94,8 @@ function applyLang() {
   $('btn-wk-stop').textContent = tr('wk.stop');
   $('btn-wk-start').textContent = tr('wk.start');
   $('wk-log-h').textContent = tr('wk.log');
+  const engOut = $('engine-out');
+  if (engOut && !String(engOut.textContent || '').trim()) engOut.textContent = tr('engine.idle');
   $('btn-update').textContent = tr('btn.update');
   $('btn-get').textContent = tr('btn.get');
   $('btn-get-full').textContent = tr('btn.full');
@@ -654,11 +656,18 @@ async function download() {
   }
 }
 
+/* قراية المحرّك: أول حاجة بتتكتب على الشاشة إنها بتقرا، عشان الخانة ما تقفش
+   على نقط من غير كلمة. ولو الطلب نفسه اتضرب (مش رجع بكود)، الخانة بتقول كده
+   في جملة — ما بيفضلش فيها «…» أبداً. */
 async function readEngine() {
   const out = $('engine-out');
-  out.textContent = '…';
-  const r = await ain.engine();
-  out.textContent = ((r.out || '') + (r.err ? '\n' + r.err : '')) || (r.error || '');
+  out.textContent = tr('engine.reading');
+  let r = null;
+  try { r = await ain.engine(); }
+  catch (e) { out.textContent = tr('engine.fail', { v: String((e && e.message) || e) }); return; }
+  const text = String((r && r.out) || '') + ((r && r.err) ? '\n' + r.err : '');
+  if (text.trim()) { out.textContent = text; return; }
+  out.textContent = r && r.error ? tr('engine.fail', { v: why(r) }) : tr('engine.empty', { v: why(r) });
 }
 
 /* خانة التحديث: كل سطر فيها بيقول حالة اتأكدت، مش حالة متوقعة. مفيش
