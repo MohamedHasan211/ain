@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
-<title>عين — ain</title>
+<title>Ain</title>
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="ui.css">
 </head>
@@ -12,18 +12,18 @@
 
   <header class="top">
     <div class="brand">
-      <div class="mark">ع</div>
+      <div class="mark">A</div>
       <div class="brand-text">
-        <div class="bn" id="brand-name">عين</div>
-        <div class="bs" id="brand-sub">الحس على اللابتوب</div>
+        <div class="bn" id="brand-name">Ain</div>
+        <div class="bs" id="brand-sub">Your laptop, accounted for</div>
       </div>
     </div>
 
     <nav class="steps" id="nav">
-      <button class="tbtn is-on" data-screen="ask" type="button" id="nav-ask">اسأل</button>
-      <button class="tbtn" data-screen="worker" type="button" id="nav-worker">العامل</button>
-      <button class="tbtn" data-screen="observe" type="button" id="nav-observe">المرصد</button>
-      <button class="tbtn" data-screen="settings" type="button" id="nav-settings">الإعدادات</button>
+      <button class="tbtn is-on" data-screen="ask" type="button" id="nav-ask">Ask</button>
+      <button class="tbtn" data-screen="worker" type="button" id="nav-worker">Worker</button>
+      <button class="tbtn" data-screen="observe" type="button" id="nav-observe">Observatory</button>
+      <button class="tbtn" data-screen="settings" type="button" id="nav-settings">Settings</button>
     </nav>
 
     <div class="top-actions">
@@ -48,8 +48,8 @@
           <div class="ask-box">
             <textarea id="q" rows="3" spellcheck="false"></textarea>
             <div class="ask-row">
-              <div class="hint" id="ask-hint">الحساب بيتحسب هنا بالظبط، والموديل بيكتب الكلام.</div>
-              <button class="btn btn-primary" id="btn-ask" type="button">اسأل</button>
+              <div class="hint" id="ask-hint">Arithmetic is computed here exactly; the model only writes prose.</div>
+              <button class="btn btn-primary" id="btn-ask" type="button">Ask</button>
             </div>
           </div>
 
@@ -57,23 +57,23 @@
             <div class="answer-q" id="answer-q"></div>
             <div class="answer-a" id="answer-a"></div>
             <div class="basis" id="basis" hidden>
-              <div class="basis-head" id="basis-head">الأساس</div>
+              <div class="basis-head" id="basis-head">Basis</div>
               <div class="basis-rows" id="basis-rows"></div>
             </div>
             <div class="answer-foot" id="answer-foot"></div>
           </div>
 
           <div class="empty" id="ask-empty">
-            <div class="empty-title" id="empty-title">اكتب سؤالك</div>
-            <div class="empty-sub" id="empty-sub">حساب، برمجة، لغة — واللي تسأله بيتحفظ في الجنب.</div>
+            <div class="empty-title" id="empty-title">Type your question</div>
+            <div class="empty-sub" id="empty-sub">Maths, programming, language — everything you ask is kept on the side.</div>
             <div class="samples" id="samples"></div>
           </div>
         </div>
 
         <aside class="rail">
           <div class="rail-head">
-            <span id="rail-title">اللي سألته</span>
-            <button class="linkbtn" id="btn-clear" type="button">مسح</button>
+            <span id="rail-title">What you asked</span>
+            <button class="linkbtn" id="btn-clear" type="button">Clear</button>
           </div>
           <div class="rail-list" id="rail-list"></div>
         </aside>
@@ -83,16 +83,16 @@
     <section class="screen" id="screen-worker" hidden>
       <div class="settings">
         <div class="card">
-          <div class="card-h" id="wk-h">العامل</div>
+          <div class="card-h" id="wk-h">Background worker</div>
           <div class="note" id="wk-line"></div>
           <div class="row wrap" id="wk-actions">
-            <button class="btn btn-ghost" id="btn-wk-stop" type="button">وقّف الشغلانة</button>
-            <button class="btn btn-ghost" id="btn-wk-start" type="button">شغّل العامل</button>
+            <button class="btn btn-ghost" id="btn-wk-stop" type="button">Stop the job</button>
+            <button class="btn btn-ghost" id="btn-wk-start" type="button">Start the worker</button>
           </div>
           <div class="obs" id="wk-rows"></div>
         </div>
         <div class="card">
-          <div class="card-h" id="wk-log-h">آخر السطور</div>
+          <div class="card-h" id="wk-log-h">Last lines</div>
           <pre class="engine" id="wk-log"></pre>
         </div>
       </div>
@@ -101,7 +101,7 @@
     <section class="screen" id="screen-observe" hidden>
       <div class="settings">
         <div class="card">
-          <div class="card-h" id="obs-h">المرصد</div>
+          <div class="card-h" id="obs-h">Observatory</div>
           <div class="note" id="obs-hint"></div>
           <div class="obs" id="obs-list"></div>
         </div>
@@ -112,52 +112,44 @@
       <div class="settings">
 
         <div class="card">
-          <div class="card-h" id="set-lang-h">اللغة</div>
-          <div class="row">
-            <button class="seg is-on" data-lang="ar" type="button">عربي</button>
-            <button class="seg" data-lang="en" type="button">English</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h" id="set-model-h">الموديل</div>
-          <div class="kv"><span id="k-model">الموديل</span><b id="v-model">—</b></div>
-          <div class="kv"><span id="k-fit">بيدخل على الجهاز؟</span><b id="v-fit">—</b></div>
-          <div class="kv"><span id="k-ram">رام الجهاز</span><b id="v-ram">—</b></div>
-          <div class="kv"><span id="k-disk">مساحة فاضية</span><b id="v-disk">—</b></div>
-          <div class="kv"><span id="k-dir">فولدر الموديلات</span><b id="v-dir" class="path">—</b></div>
+          <div class="card-h" id="set-model-h">Model</div>
+          <div class="kv"><span id="k-model">Model</span><b id="v-model">—</b></div>
+          <div class="kv"><span id="k-fit">Fits this machine?</span><b id="v-fit">—</b></div>
+          <div class="kv"><span id="k-ram">Machine RAM</span><b id="v-ram">—</b></div>
+          <div class="kv"><span id="k-disk">Free space</span><b id="v-disk">—</b></div>
+          <div class="kv"><span id="k-dir">Model folder</span><b id="v-dir" class="path">—</b></div>
           <div class="row wrap" id="model-actions">
-            <button class="btn" id="btn-download" type="button">نزّل الموديل</button>
-            <button class="btn btn-ghost" id="btn-pick-dir" type="button">غيّر الفولدر</button>
-            <button class="btn btn-ghost" id="btn-stop" type="button">اقفل الموديل</button>
+            <button class="btn" id="btn-download" type="button">Download model</button>
+            <button class="btn btn-ghost" id="btn-pick-dir" type="button">Change folder</button>
+            <button class="btn btn-ghost" id="btn-stop" type="button">Stop model</button>
           </div>
           <div class="note" id="model-note"></div>
           <div class="models" id="model-list"></div>
         </div>
 
         <div class="card">
-          <div class="card-h" id="set-engine-h">المحرّك (ain.py)</div>
+          <div class="card-h" id="set-engine-h">Engine (ain.py)</div>
           <pre class="engine" id="engine-out"></pre>
-          <div class="row"><button class="btn btn-ghost" id="btn-engine" type="button">اقرا الحالة</button></div>
+          <div class="row"><button class="btn btn-ghost" id="btn-engine" type="button">Read status</button></div>
         </div>
 
         <div class="card">
-          <div class="card-h" id="set-update-h">التحديث</div>
-          <div class="kv"><span id="k-ver">النسخة</span><b id="v-ver">—</b></div>
-          <div class="kv"><span id="k-upd">آخر فحص</span><b id="v-upd">—</b></div>
+          <div class="card-h" id="set-update-h">Update</div>
+          <div class="kv"><span id="k-ver">Version</span><b id="v-ver">—</b></div>
+          <div class="kv"><span id="k-upd">Last check</span><b id="v-upd">—</b></div>
           <div class="note" id="upd-note"></div>
           <div class="row wrap">
-            <button class="btn btn-ghost" id="btn-update" type="button">شوف تحديث</button>
-            <button class="btn" id="btn-get" type="button" hidden>نزّل التحديث</button>
-            <button class="btn btn-ghost" id="btn-get-full" type="button" hidden>نزّل الملف الكامل</button>
-            <button class="btn btn-primary" id="btn-apply" type="button" hidden>ثبّت التحديث</button>
+            <button class="btn btn-ghost" id="btn-update" type="button">Check for update</button>
+            <button class="btn" id="btn-get" type="button" hidden>Download the update</button>
+            <button class="btn btn-ghost" id="btn-get-full" type="button" hidden>Download the full file</button>
+            <button class="btn btn-primary" id="btn-apply" type="button" hidden>Install the update</button>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-h" id="set-data-h">البيانات</div>
-          <div class="kv"><span id="k-data">فولدر البرنامج</span><b id="v-data" class="path">—</b></div>
-          <div class="row"><button class="btn btn-ghost" id="btn-open-data" type="button">افتح الفولدر</button></div>
+          <div class="card-h" id="set-data-h">Data</div>
+          <div class="kv"><span id="k-data">App folder</span><b id="v-data" class="path">—</b></div>
+          <div class="row"><button class="btn btn-ghost" id="btn-open-data" type="button">Open folder</button></div>
         </div>
 
       </div>
@@ -168,10 +160,10 @@
   <div class="toast" id="toast" hidden></div>
   <div class="modal" id="modal" hidden>
     <div class="modal-box">
-      <h3 id="modal-title">لحظة…</h3>
+      <h3 id="modal-title">One moment...</h3>
       <p id="modal-text"></p>
       <div class="bar"><i id="modal-bar"></i></div>
-      <div class="modal-actions"><button class="btn btn-ghost" id="modal-close" type="button">اقفل</button></div>
+      <div class="modal-actions"><button class="btn btn-ghost" id="modal-close" type="button">Close</button></div>
     </div>
   </div>
 

@@ -1,160 +1,11 @@
 'use strict';
-/* عين — الكلام اللي على الشاشة في مكان واحد، عربي وإنجليزي. العربي هو الأصل:
-   كل مفتاح لازم يكون له نص عربي، والإنجليزي ترجمة. الاختبار بيفشل لو مفتاح
-   ناقص في أي لغة، عشان ما تطلعش شاشة نصها فاضي. */
+/* Ain - every word the app shows, in one place, in English.
+
+   The app is English only: there is one table, there is no second language to
+   fall back to, and a key that is missing shows its own name rather than
+   quietly borrowing a translation. The test below fails if any string carries
+   a non-Latin script, so a stray translation cannot creep back in. */
 const STRINGS = {
-  ar: {
-    'brand.name': 'عين',
-    'brand.sub': 'الحس على اللابتوب',
-    'nav.ask': 'اسأل',
-    'nav.settings': 'الإعدادات',
-    'nav.observe': 'المرصد',
-    'obs.title': 'المرصد',
-    'obs.hint': 'كل سطر هنا حاجة عين شافتها أو قررتها، ومعاها الرقم اللي وراها. المرصد بيسجل بس، مابيعملش حاجة.',
-    'obs.empty': 'لسه مفيش حاجة مسجلة.',
-    'obs.col': 'الوقت',
-    'obs.measure': 'الرقم',
-    'obs.inputs': 'المدخلات',
-    'obs.kind.update.check': 'فحص تحديث',
-    'obs.kind.ask.route': 'مسار سؤال',
-    'obs.kind.model.fit': 'اختيار الموديل',
-    'obs.kind.machine.state': 'حالة الجهاز',
-    'obs.kind.download.size': 'حجم التنزيل',
-    'plan.more': 'و{n} غيرهم',
-    'plan.newDirs': 'فولدرات هتتعمل:',
-    'plan.readOnly': 'ده بيقرا بس — مابيغيّرش حاجة.',
-    'plan.undo': 'الترجيع:',
-    'plan.undoAfter': 'أمر الترجيع بيطلع آخر التنفيذ.',
-    'plan.confirm': 'نفّذ الخطة',
-    'plan.cancel': 'إلغاء',
-    'plan.running': 'بنفّذ...',
-    'plan.done': 'اتنفّذت.',
-    'plan.failed': 'مش اتنفّذت: {v}',
-    'plan.undoNow': 'ترجيع اللي اتعمل',
-    'plan.undone': 'اترجّع.',
-    'ask.placeholder': 'اكتب سؤالك… مثال: ١٢ × ٧ كام؟ أو اشرح الفرق بين list و tuple',
-    'ask.hint': 'الحساب بيتحسب هنا بالظبط، والموديل بيكتب الكلام.',
-    'ask.btn': 'اسأل',
-    'ask.working': 'بيسأل…',
-    'ask.loading': 'بيحمّل الموديل أول مرة، خد دقيقة…',
-    'empty.title': 'اكتب سؤالك',
-    'empty.sub': 'حساب، برمجة، لغة — وكل اللي تسأله بيتحفظ في الجنب.',
-    'rail.title': 'اللي سألته',
-    'rail.clear': 'مسح',
-    'rail.empty': 'لسه مفيش حاجة.',
-    'basis.head': 'الأساس',
-    'basis.computation': 'حساب اتعمل هنا',
-    'basis.model': 'موديل كتب الكلام',
-    'basis.memory': 'مقاطع من الذاكرة',
-    'basis.action': 'حركة حصلت',
-    'basis.engine': 'من المحرّك',
-    'basis.confidence': 'الثقة',
-    'work.exact': 'الناتج بالظبط: {v}',
-    'work.approx': 'الناتج {v} — مقرّب، والقيمة بالظبط {f}',
-    'work.neg': 'سالب',
-    'answer.model': 'الموديل: {v}',
-    'answer.noModel': 'من غير موديل',
-    'answer.mathOnly': 'الحساب بس',
-    'set.lang': 'اللغة',
-    'set.model': 'الموديل',
-    'set.engine': 'المحرّك (ain.py)',
-    'set.update': 'التحديث',
-    'set.data': 'البيانات',
-    'k.model': 'الموديل',
-    'k.fit': 'بيدخل على الجهاز؟',
-    'k.ram': 'رام الجهاز',
-    'k.disk': 'مساحة فاضية',
-    'k.dir': 'فولدر الموديلات',
-    'k.ver': 'النسخة',
-    'k.upd': 'آخر فحص',
-    'k.data': 'فولدر البرنامج',
-    'btn.download': 'نزّل الموديل',
-    'btn.resume': 'كمّل التنزيل',
-    'model.partial': 'نزل {mb} من {total}. دوس «كمّل التنزيل» وهو بيكمّل من مكانه، مش من الأول.',
-    'btn.pickDir': 'غيّر الفولدر',
-    'btn.stop': 'اقفل الموديل',
-    'btn.engine': 'اقرا الحالة',
-    'nav.worker': 'العامل',
-    'wk.h': 'العامل في الخلفية',
-    'wk.stop': 'وقّف الشغلانة',
-    'wk.start': 'شغّل العامل',
-    'wk.log': 'آخر السطور',
-    'wk.nolog': 'مفيش سطور لسه.',
-    'wk.whyRunning': 'لسه شغّالة',
-    'wk.whyWaiting': 'مستنية دورها',
-    'wk.whyNone': 'مفيش سبب مسجّل',
-    'wk.whenUnknown': 'الوقت مش مسجّل',
-    'bg.running': 'الخلفية: بيشتغل {v}',
-    'bg.idle': 'الخلفية: شغال، ومفيش شغل مستني',
-    'bg.lastBad': 'الخلفية: شغال، وآخر شغلانة {v} — {w}',
-    'bg.stopped': 'الخلفية: واقف من {v} — {w}',
-    'bg.unknown': 'الخلفية: مش عارف — {v}',
-    'bg.noanswer': 'العامل مردّش',
-    'bg.noheartbeat': 'مفيش نبضة لسه',
-    'bg.noreason': 'مفيش سبب متسجل',
-    'bg.nostop': 'العامل مقفولش وكتب سطر وقوف',
-    'plan.queued': 'اتحطت للعامل في الخلفية ({v}). شاشة العامل بتوريها وهي شغالة.',
-    'engine.idle': 'دوس «اقرا الحالة» تسأل المحرّك عن حالته.',
-    'engine.reading': 'بقرا من المحرّك…',
-    'engine.empty': 'المحرّك رد ومفيش كلام ({v}).',
-    'engine.fail': 'مقدرتش أقرا المحرّك: {v}',
-    'btn.update': 'شوف تحديث',
-    'btn.openData': 'افتح الفولدر',
-    'btn.choose': 'اختار',
-    'btn.chosen': 'مختار',
-    'chip.ready': 'الموديل شغال: {v}',
-    'chip.readyToStart': 'الموديل موجود، هيشتغل من أول سؤال',
-    'chip.needsModel': 'الموديل مش متسطّب',
-    'chip.needsRunner': 'محتاج مشغّل llama.cpp',
-    'chip.nothingFits': 'مفيش موديل بيدخل الجهاز ده',
-    'fit.yes': 'أيوه، {g} رام تكفي',
-    'row.ram': '{g} رام',
-    'row.noFit': 'مش بيدخل على الجهاز ده',
-    'row.activeNoFit': 'ده أصغر موديل في القايمة، ولسه مش داخل على الجهاز ده',
-    'row.noFitTitle': 'رام الجهاز أقل من اللي الموديل ده محتاجه',
-    'fit.no': 'لأ — محتاج {g} رام على الأقل',
-    'model.none': 'مفيش موديل متسطّب. اختار واحد من اللي تحت، أو نزّل اللي بيدخل.',
-    'model.need': 'أصغر موديل في القايمة محتاج {g} جيجا رام و{mb} ميجا مساحة. الجهاز ده فيه {ram} جيجا.',
-    'model.dl.progress': 'بينزّل {what}: {pct}% ({mb} من {total} ميجا)',
-    'model.dl.done': 'نزل واتأكد بالبصمة.',
-    'model.dl.fail': 'التنزيل مافيش: {v}',
-    'model.dl.start': 'بيبدأ التنزيل…',
-    'toast.saved': 'اتحفظ.',
-    'toast.cleared': 'اتمسح.',
-    'toast.askFail': 'السؤال مافيش: {v}',
-    'toast.updateNone': 'مفيش تحديث جديد (النسخة {v}).',
-    'toast.updateFound': 'فيه تحديث: {v}',
-    'toast.updateFail': 'الفحص مافيش: {v}',
-    'upd.checking': 'بنفحص…',
-    'upd.current': 'انت على آخر إصدار ({v}).',
-    'upd.newer': 'فيه إصدار جديد {v} (عندك {cur}).',
-    'upd.noFeed': 'مفيش خلاصة تحديث منشورة لسه، فالفحص مالوش حاجة يقارن بيها.',
-    'upd.fail': 'الفحص مافيش: {v}',
-    'upd.downloading': 'بنزّل {pct}% ({mb} من {total} ميجا)',
-    'upd.resumed': 'كمّل من {mb} ميجا بدل ما يبدأ من الأول.',
-    'upd.verified': 'اتنزّل واتحقق من البصمة.',
-    'upd.staged': 'اتفك في مجلد التحضير واتحقق ({n} ملف، {h} بالبصمة). التبديل مش متفعل في النسخة دي لسه، والتطبيق اللي شغال زي ما هو.',
-    'upd.downloadFail': 'التنزيل مافيش: {v}',
-    'upd.applying': 'بيقفل البرنامج، بيبدّل النسخة، وبيرجع يفتح لوحده…',
-    'upd.applyFail': 'التبديل مافيش: {v}',
-    'upd.confirmed': 'اتحدّث لـ{v}، والنسخة الشغالة بتقول كده.',
-    'upd.unchanged': 'التبديل حصل بس النسخة الشغالة لسه {v}، فالتحديث فشل.',
-    'upd.rolledBack': 'التحديث فشل ورجّعنا النسخة {v} ({why}).',
-    'btn.get': 'نزّل التحديث',
-    'btn.full': 'نزّل الملف الكامل',
-    'upd.delta': '{n} ملف، {mb} ميجا',
-    'upd.preparing': 'بشوف إيه اللي اتغير…',
-    'btn.apply': 'ثبّت التحديث',
-    'mix.banner': 'الملفات اللي على الديسك إصدار {files}، والنافذة دي شغالة من إصدار {running}. اقفل عين وافتحها تاني عشان تشتغل النسخة الجديدة.',
-    'mix.version': '{running} (الملفات على الديسك {files})',
-    'toast.langSet': 'اللغة اتغيرت.',
-    'modal.download': 'بينزّل الموديل',
-    'modal.close': 'اقفل',
-    'sample.1': '١٢ × ٧ كام؟',
-    'sample.2': '(٢٤٠ + ٦٠) ÷ ٣',
-    'sample.3': 'الفرق بين list و tuple في بايثون؟'
-  },
-  en: {
     'brand.name': 'Ain',
     'brand.sub': 'Your laptop, accounted for',
     'nav.ask': 'Ask',
@@ -304,13 +155,10 @@ const STRINGS = {
     'sample.1': 'What is 12 × 7?',
     'sample.2': '(240 + 60) ÷ 3',
     'sample.3': 'Difference between a list and a tuple in Python?'
-  }
 };
 
 function t(lang, key, vars) {
-  const table = STRINGS[lang === 'en' ? 'en' : 'ar'];
-  let s = table[key];
-  if (s === undefined) s = STRINGS.ar[key];
+  let s = STRINGS[key];
   if (s === undefined) return key;
   if (vars) {
     Object.keys(vars).forEach(function (k) { s = s.split('{' + k + '}').join(String(vars[k])); });
@@ -318,18 +166,19 @@ function t(lang, key, vars) {
   return s;
 }
 
-/* اسم الموديل بلغة الشاشة: القايمة فيها label عربي وlabel_en إنجليزي،
-   والصفوف كانت بتفضل عربية في وضع الإنجليزي. */
+/* Any key the interface asks for that has no string. The test runs this. */
+function missingKeys(keys) {
+  const wanted = keys || Object.keys(STRINGS);
+  return wanted.filter(function (k) { return !STRINGS[k]; });
+}
+
+/* Model labels arrive in both languages from the engine; the app shows the
+   English one and falls back to whatever single label it got. */
 function labelFor(lang, m) {
   if (!m) return '';
-  return (lang === 'en' && m.label_en) ? m.label_en : (m.label || '');
+  return m.label_en || m.label || '';
 }
 
-function missingKeys() {
-  const out = [];
-  Object.keys(STRINGS.ar).forEach(function (k) { if (STRINGS.en[k] === undefined) out.push('en:' + k); });
-  Object.keys(STRINGS.en).forEach(function (k) { if (STRINGS.ar[k] === undefined) out.push('ar:' + k); });
-  return out;
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { STRINGS: STRINGS, t: t, missingKeys: missingKeys, labelFor: labelFor };
 }
-
-if (typeof module !== 'undefined' && module.exports) module.exports = { STRINGS: STRINGS, t: t, missingKeys: missingKeys, labelFor: labelFor };

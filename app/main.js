@@ -183,7 +183,7 @@ function engine() { return engineMod.resolveEngine(__dirname); }
 
 function runAin(args, timeoutMs) {
   const eng = engine();
-  const lang = settings().lang === 'en' ? 'en' : 'ar';
+  const lang = 'en';
   const interp = engineMod.resolveInterpreter(__dirname);
   if (!eng.script) {
     return Promise.resolve({
@@ -251,7 +251,7 @@ function workingLines(working, lang) {
 
 async function handleAsk(req) {
   const q = String((req && req.question) || '').trim();
-  const lang = settings().lang === 'en' ? 'en' : 'ar';
+  const lang = 'en';
   if (!q) return { ok: false, error: lang === 'en' ? 'Type a question first.' : 'اكتب سؤال الأول.' };
 
   const working = math.findExpression(q);

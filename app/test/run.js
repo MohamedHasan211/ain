@@ -161,18 +161,19 @@ test('كل موديل في القايمة له بصمة وحجم وترخيص و
 });
 
 /* ---------- الإعدادات واللي اتسأل ---------- */
-test('الإعدادات: الإنجليزي هو الأصل، واللي بيتكتب بيرجع زي ما هو', function () {
+test('Settings: the app is English only, and a stored setting comes back as written', function () {
   const dir = tmp();
   const st = storeMod.createStore({ dir: dir });
-  /* عين إنجليزي: الافتراضي إنجليزي، والعربي اختيار لو هو عايزه. */
+  /* He asked for English only, so the language is not a choice any more: a
+     request for another language is stored as English, and nothing reads it. */
   assert.strictEqual(st.settings().lang, 'en');
   st.setSettings({ lang: 'ar', modelDir: 'D:\\models' });
   const again = storeMod.createStore({ dir: dir }).settings();
-  assert.strictEqual(again.lang, 'ar');
+  assert.strictEqual(again.lang, 'en', 'the app accepted a second language');
   assert.strictEqual(again.modelDir, 'D:\\models');
   st.setSettings({ lang: 'en' });
   assert.strictEqual(storeMod.createStore({ dir: dir }).settings().lang, 'en');
-  assert.ok(!fs.existsSync(path.join(dir, 'settings.json.tmp')), 'ملف مؤقت فضل مكانه');
+  assert.ok(!fs.existsSync(path.join(dir, 'settings.json.tmp')), 'a temporary file was left behind');
 });
 
 test('اللي اتسأل بيتحفظ بترتيبه، والقديم بيتشال عند الحد', function () {
@@ -321,12 +322,35 @@ test('سطر الترجيع على الكارت بيقول العلامة مرة
     'السطر البديل فيه العلامة مرتين: ' + bare);
 });
 
-test('مفيش نص عربي في نسخة الإنجليزي', function () {
-  const ar = i18n.STRINGS.ar;
-  Object.keys(ar).forEach(function (k) {
-    const en = i18n.STRINGS.en[k];
-    assert.ok(!/[\u0600-\u06FF]/.test(en), 'الإنجليزي بتاع ' + k + ' فيه عربي: ' + en);
+test('English only: no other script in anything the app shows, and no key left empty', function () {
+  /* He asked for English only. The table is the app's whole vocabulary, so
+     this is where it is checked: every value is non-empty and carries no
+     Arabic (or any other non-Latin script), and every key the interface asks
+     for exists. Comments in the source are not shown to anyone and are not
+     part of this. */
+  const KEYS = Object.keys(i18n.STRINGS);
+  assert.ok(KEYS.length > 100, 'the string table looks truncated: ' + KEYS.length + ' keys');
+  KEYS.forEach(function (k) {
+    const v = i18n.STRINGS[k];
+    assert.ok(String(v).trim().length > 0, 'empty string for ' + k);
+    assert.ok(!/[\u0600-\u06FF\u0590-\u05FF\u0400-\u04FF]/.test(String(v)),
+      k + ' is not English: ' + v);
   });
+  /* every key the code asks for exists: tr('x') in the screen and the page */
+  const src = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8') +
+    fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
+  const asked = new Set();
+  const re = /tr\('([a-zA-Z0-9_.]+)'/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    /* a key built at runtime ends with a dot: tr('obs.kind.' + kind). Those
+       are checked by the table itself, not by this scan. */
+    if (m[1].charAt(m[1].length - 1) === '.') continue;
+    asked.add(m[1]);
+  }
+  const missing = i18n.missingKeys(Array.from(asked));
+  assert.deepStrictEqual(missing, [], 'the interface asks for strings that do not exist: ' + missing.join(', '));
+  assert.ok(asked.size > 50, 'the key scan found too few keys to be meaningful: ' + asked.size);
 });
 
 /* ---------- الحارس: النسخة ما تجيبش اسم راكزا معاها ---------- */
@@ -712,9 +736,11 @@ test('اسم الموديل بيتقال بلغة الشاشة في الصف و�
     const m = man.models[id];
     assert.ok(m.label_en && /^[\x20-\x7E]+$/.test(m.label_en), 'موديل ' + id + ' مفيش له اسم إنجليزي');
   });
-  assert.strictEqual(i18n.labelFor('en', { label: 'عربي', label_en: 'English' }), 'English');
-  assert.strictEqual(i18n.labelFor('ar', { label: 'عربي', label_en: 'English' }), 'عربي');
-  assert.strictEqual(i18n.labelFor('en', { label: 'عربي' }), 'عربي', 'لو مفيش إنجليزي بنرجع العربي مش الفراغ');
+  assert.strictEqual(i18n.labelFor('en', { label: 'x', label_en: 'English' }), 'English');
+  assert.strictEqual(i18n.labelFor('ar', { label: 'x', label_en: 'English' }), 'English',
+    'a request for another language still gets the English label');
+  assert.strictEqual(i18n.labelFor('en', { label: 'only one' }), 'only one',
+    'with no English label the single label it has is shown, not an empty line');
   assert.strictEqual(i18n.labelFor('en', null), '');
 });
 
@@ -1205,6 +1231,21 @@ test('القفل: رقم عملية اتعاد استخدامه مابيمنعش
   assert.ok(lines.some(function (l) { return /its heartbeat is \d+s old/.test(l); }), 'the takeover line does not say why: ' + lines.join(' | '));
   assert.ok(!lines.some(function (l) { return /already running/.test(l); }), 'the worker gave up because of a reused pid');
   assert.ok(lines.some(function (l) { return /start pid=/.test(l); }), 'the worker never started: ' + lines.join(' | '));
+});
+
+test('English only: the page itself carries no other script before any script runs', function () {
+  /* The screenshot that started this showed Arabic headings in Settings while
+     the rest of the screen was English: the page's own text was Arabic and
+     only the labels the script rewrote became English. So the page is checked
+     directly, with its comments stripped, because comments are never shown. */
+  const html = fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8');
+  const visible = html.replace(/<!--[\s\S]*?-->/g, '');
+  const bad = visible.match(/[\u0600-\u06FF\u0590-\u05FF\u0400-\u04FF]/g) || [];
+  assert.strictEqual(bad.length, 0, 'the page still shows ' + bad.length + ' characters of another script');
+  assert.ok(/<title>Ain<\/title>/.test(visible), 'the window title is not the app name');
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'ui', 'i18n.js'), 'utf8');
+  assert.ok(!/[\u0600-\u06FF]/.test(i18nSrc.split('const STRINGS = {')[1].split('\n};')[0]),
+    'the string table still carries another script');
 });
 
 async function run() {

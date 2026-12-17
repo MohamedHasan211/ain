@@ -4,7 +4,7 @@
    بتتمسح أو بتتبعت لحد من هنا: الأفعال (اللي بتغيّر ملفات أو تكلّم حد)
    ليها شاشتها وقواعدها بعد كده، ومش مدموجة في دي. */
 
-const S = { lang: 'ar', screen: 'ask', settings: null, status: null, models: null,
+const S = { lang: 'en', screen: 'ask', settings: null, status: null, models: null,
   history: [], busy: false, info: null };
 
 function $(id) { return document.getElementById(id); }
@@ -102,9 +102,6 @@ function applyLang() {
   $('btn-apply').textContent = tr('btn.apply');
   $('btn-open-data').textContent = tr('btn.openData');
   $('modal-close').textContent = tr('modal.close');
-  document.querySelectorAll('.seg').forEach(function (b) {
-    b.classList.toggle('is-on', b.getAttribute('data-lang') === S.lang);
-  });
   renderSamples();
   renderHistory();
   renderChip();
@@ -913,14 +910,6 @@ function bind() {
     $('answer').hidden = true;
     $('ask-empty').hidden = false;
     toast(tr('toast.cleared'));
-  });
-  document.querySelectorAll('.seg').forEach(function (b) {
-    b.addEventListener('click', async function () {
-      S.lang = b.getAttribute('data-lang');
-      S.settings = await ain.setSettings({ lang: S.lang });
-      applyLang();
-      toast(tr('toast.langSet'));
-    });
   });
   $('btn-download').addEventListener('click', download);
   $('btn-pick-dir').addEventListener('click', async function () { await ain.model.pickDir(); await refreshSettings(); });

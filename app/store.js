@@ -31,7 +31,7 @@ function createStore(opts) {
 
   function settings() {
     const s = readJson(settingsFile, {}) || {};
-    if (s.lang !== 'ar') s.lang = 'en';           /* الإنجليزي هو الأصل */
+    s.lang = 'en';                                /* English only, by his instruction */
     if (!s.model || typeof s.model !== 'object') s.model = null;
     if (typeof s.modelDir !== 'string') s.modelDir = '';
     if (typeof s.ctx !== 'number' || !(s.ctx > 0)) s.ctx = 0;
@@ -41,7 +41,7 @@ function createStore(opts) {
   function setSettings(patch) {
     const cur = settings();
     const next = Object.assign({}, cur, patch || {});
-    if (next.lang !== 'ar') next.lang = 'en';
+    next.lang = 'en';
     if (next.model && typeof next.model !== 'object') next.model = null;
     if (typeof next.modelDir !== 'string') next.modelDir = '';
     writeJsonAtomic(settingsFile, next);
@@ -62,7 +62,7 @@ function createStore(opts) {
       answer: String(rec.answer || ''),
       basis: require('./basis').normalizeBasis(rec.basis),
       model: String(rec.model || ''),
-      lang: rec.lang === 'ar' ? 'ar' : 'en'
+      lang: 'en'
     };
     items.push(row);
     while (items.length > MAX_EXCHANGES) items.shift();
