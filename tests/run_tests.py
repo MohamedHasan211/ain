@@ -8569,5 +8569,65 @@ def test_the_delta_update_is_wired_in_the_workflow_and_the_manifest():
     assert "Ain-update.json" in wf, "the update feed is gone"
 
 
+@test
+def test_find_and_status_speak_json_for_the_files_screen():
+    """الشاشة بتاخد المسار من الفهرسة كبيانات، مش من تخمين الموديل.
+
+    --json بيضيف سطر بيانات في آخر المخرج. الكلام البشري بيفضل زي ما هو
+    لما العلامة مش موجودة، عشان أي حد بيستخدم الأمر من الكونسول مايتغيرش عليه.
+    """
+    import json as _json
+    h = home()
+    work = tempfile.mkdtemp(prefix="ain_findjson_")
+    try:
+        with open(os.path.join(work, "contract-acme.txt"), "w") as fh:
+            fh.write("lease 2026")
+        os.makedirs(os.path.join(work, "sub"))
+        with open(os.path.join(work, "sub", "notes.md"), "w") as fh:
+            fh.write("notes")
+        code, out = run(["roots", "add", work], h)
+        check(code == 0, "roots add failed: %s" % out[-300:])
+        code, out = run(["index"], h)
+        check(code == 0, "index failed: %s" % out[-300:])
+
+        def last_json(text):
+            lines = [l for l in text.split("\n") if l.strip().startswith("{") and l.strip().endswith("}")]
+            check(bool(lines), "no json line in the output: %s" % text[-400:])
+            return _json.loads(lines[-1])
+
+        code, out = run(["find", "contract", "--json"], h)
+        check(code == 0, "find --json failed: %s" % out[-300:])
+        d = last_json(out)
+        check(d.get("cmd") == "find", "the json is not a find result: %r" % d.get("cmd"))
+        check(d.get("count") == 1, "find counted %r hits, expected 1" % d.get("count"))
+        check(d["hits"] and d["hits"][0]["path"] == os.path.join(work, "contract-acme.txt"),
+              "the hit path is not the real file: %r" % (d.get("hits"),))
+        check(d["hits"][0]["name"] == "contract-acme.txt", "the hit carries no name: %r" % (d["hits"][0],))
+        check(bool(d.get("index_at")), "the result does not say when the index was made")
+
+        code, out = run(["find", "zzz-nothing-matches", "--json"], h)
+        check(code == 0, "an empty find is not exit 0: %s" % out[-200:])
+        empty = last_json(out)
+        check(empty.get("count") == 0 and empty.get("hits") == [],
+              "an empty find did not say zero: %r" % (empty.get("count"),))
+
+        code, out = run(["status", "--json"], h)
+        check(code == 0, "status --json failed: %s" % out[-300:])
+        st = last_json(out)
+        check(st.get("cmd") == "status", "the json is not a status result: %r" % st.get("cmd"))
+        check(st.get("files", 0) >= 2, "status counted %r files, expected at least 2" % st.get("files"))
+        check(bool(st.get("index_at")), "status does not say when the index was made")
+        check(work in st.get("roots", []), "status does not list the folder that was added: %r" % (st.get("roots"),))
+
+        # من غير العلامة، المخرج البشري زي ما هو: مفيش سطر JSON بيتسلل
+        code, out = run(["find", "contract"], h)
+        check(code == 0, "plain find failed: %s" % out[-200:])
+        check(not any(l.strip().startswith("{") and l.strip().endswith("}") for l in out.split("\n")),
+              "plain find now prints a json line too: %s" % out[-300:])
+        check("hits=" in out, "plain find lost its summary line: %s" % out[-300:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     sys.exit(main())

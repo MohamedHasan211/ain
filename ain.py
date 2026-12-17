@@ -572,6 +572,21 @@ def cmd_find(args):
             name_hit = all(w in name for w in words)
             hits.append((0 if name_hit else 1, -info["s"], path, info))
     hits.sort()
+    if getattr(args, "json", False):
+        # الشاشة بتقرا آخر سطر JSON. المسار نفسه هو اللي بيتبعت، مش تخمين
+        # من الموديل: اللي بيجاوب هو الفهرسة.
+        payload = {
+            "cmd": "find",
+            "words": list(args.words),
+            "count": len(hits),
+            "index_at": index.get("scanned_at_text", ""),
+            "hits": [
+                {"path": path, "name": os.path.basename(path), "size": info.get("s", 0), "mtime": info.get("m", 0)}
+                for _, _, path, info in hits[: args.limit]
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
     say("لقيت %s في فهرسة %s." % (files_word(len(hits)), index["scanned_at_text"]))
     fact("hits", len(hits))
     if hits:
@@ -747,6 +762,20 @@ def cmd_dup(args):
 def cmd_status(args):
     index = read_json(INDEX_PATH)
     cfg = load_config()
+    if getattr(args, "json", False):
+        idx = index or {}
+        payload = {
+            "cmd": "status",
+            "home": HOME,
+            "roots": cfg.get("roots", []),
+            "files": idx.get("file_count", 0),
+            "size": idx.get("total_bytes", 0),
+            "index_at": idx.get("scanned_at_text", ""),
+            "roots_indexed": idx.get("roots", []),
+            "missing_roots": idx.get("missing_roots", []),
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
     say("عين — الحالة")
     say("  البيانات: %s" % HOME)
     say("  الإعدادات: %s" % CONFIG_PATH)
@@ -1150,6 +1179,8 @@ def build_parser():
     pf = sub.add_parser("find", help="يدوّر في الأسماء والمسارات")
     pf.add_argument("words", nargs="+")
     pf.add_argument("--limit", type=int, default=20)
+    pf.add_argument("--json", action="store_true",
+                    help="النتيجة كبيانات للشاشة: المسارات والأحجام ووقت الفهرسة")
     pf.set_defaults(func=cmd_find)
 
     pb = sub.add_parser("big", help="أكبر الملفات")
@@ -1163,6 +1194,8 @@ def build_parser():
     pd.set_defaults(func=cmd_dup)
 
     ps = sub.add_parser("status", help="آخر فهرسة وحجم البيانات")
+    ps.add_argument("--json", action="store_true",
+                    help="الحالة كبيانات للشاشة: المسارات وعدد الملفات ووقت آخر فهرسة")
     ps.set_defaults(func=cmd_status)
 
     pb2 = sub.add_parser("bench", help="يقارن مسار البايثون والووكر بالرست على نفس الشجرة")
