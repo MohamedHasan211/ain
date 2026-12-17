@@ -10,6 +10,11 @@ on:
         description: 'Version to publish, like v0.1.0'
         required: true
         type: string
+      publish:
+        description: 'Create the tag and the release. Only a literal true publishes; a missing or any other value builds and stops before publishing.'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -286,6 +291,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_VERSION: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           $ver = "$env:INPUT_VERSION".Trim().TrimStart('v')
           $name = "Ain-App-$ver.zip"
@@ -351,6 +357,20 @@ jobs:
 
           # install.ps1 بيتنشر مع الملفات: السطر في الملاحظات بياخده من هنا،
           # فمفيش نسخة تانية منه في الريبو تختلف عن اللي الناس بتشغّله.
+          # النشر مقفول افتراضياً: القيمة لازم تكون true الحرفية، وأي حاجة تانية
+          # (فاضية، غلط، أو مُدخل مش موجود) بتبني وتطبع الأرقام وتقف قبل أي نشر.
+          $assetDir = Join-Path $env:RUNNER_TEMP 'ain-files'
+          $assets = @(Get-ChildItem -Path $assetDir -File -ErrorAction SilentlyContinue)
+          $assetBytes = 0
+          foreach ($a in $assets) { $assetBytes += $a.Length }
+          Write-Host "publish input: '$env:PUBLISH'"
+          Write-Host "version: $ver"
+          Write-Host "zip: $name — $size bytes — sha256 $sha"
+          Write-Host "delta assets: $($assets.Count) files, $assetBytes bytes"
+          if ($env:PUBLISH -ne 'true') {
+            Write-Host 'NOT PUBLISHED: the publish input is not true. The build and its numbers are above; no tag and no release were created.'
+            exit 0
+          }
           gh release create "$env:INPUT_VERSION" "$name" "$name.sha256" "Ain-update.json" "install.ps1" --title "عين $ver" --notes-file release-notes.md
           $code = $LASTEXITCODE
           if ($null -eq $code) { throw 'the release step never ran' }
@@ -362,6 +382,7 @@ jobs:
       # بس، وبتتحقق من بصمة كل واحد قبل ما تكتبه. الـzip بيفضل للتركيب الأول
       # ولأي نسخة الفرق معاها مش منشور.
       - name: Upload the per-file assets (the delta)
+        if: ${{ inputs.publish == true }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
