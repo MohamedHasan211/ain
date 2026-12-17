@@ -8682,15 +8682,14 @@ def test_find_and_status_speak_json_for_the_files_screen():
 
 
 @test
-def test_drive_opens_a_program_types_into_it_and_reads_it_back():
-    """Opens a real program, uses it, and proves the effect inside the window.
+def test_drive_opens_a_program_and_writes_into_it():
+    """Two claims, two programs, each proved on its own.
 
-    The program is chosen by what the machine actually has, not by what we wish
-    it had: a console (cmd.exe) is a plain Win32 window that always shows up in
-    a session, and notepad is tried after it. Whatever opens, the proof is the
-    same - type into the window, then read the text back out of its own control
-    tree. If nothing opens, the failure carries what the driver started, what
-    it looked for, and every window it saw meanwhile.
+    Claim one: it opens a program - cmd.exe, a plain Win32 console that always
+    appears in a session. Claim two: it writes into a program and reads the
+    text back out of the window - notepad, whose editor is a real edit control.
+    The window is never re-guessed: the handle an open returns is handed back
+    to the plan, so a pass is also a statement about which window was used.
     """
     if os.name != "nt":
         print("      (skipped here: driving programs needs Windows accessibility)")
@@ -8708,52 +8707,56 @@ def test_drive_opens_a_program_types_into_it_and_reads_it_back():
     listed = answer(out)
     check(listed.get("ok") is True, "the driver could not list windows: %s" % listed.get("why"))
 
-    marker = "ain-was-here-%d" % os.getpid()
-    attempts = []
-    proved = None
-    for program, kind in (("cmd.exe", "console"), ("notepad.exe", "edit")):
+    def open_program(program):
         code, out = run(["drive", "open", program, "--timeout", "25", "--json"], h, timeout=180)
         opened = answer(out)
-        if not opened.get("ok"):
-            attempts.append({"program": program, "answer": opened})
-            continue
+        check(opened.get("ok") is True,
+              "%s did not produce a window; the driver said: %s" % (program, _json.dumps(opened, ensure_ascii=False)))
         win = opened["window"]
-        pid = str(win["pid"])
-        # The decision before the act: the plan names the window, the control
-        # and what is expected to change.
-        code, out = run(["drive", "plan", "--pid", pid, "--text", marker, "--json"], h, timeout=180)
-        plan = answer(out)
-        check(plan.get("ok") is True, "the plan for %s was refused: %s" % (program, plan.get("why")))
-        check(plan["window"]["pid"] == int(pid), "the plan picked another window: %r" % (plan.get("window"),))
-        check(any("no expected change" in w for w in plan.get("warnings", [])),
-              "a plan with no expectation did not say it cannot judge the result: %r" % (plan.get("warnings"),))
-        # A pass has to be a statement about how the window was found, not just
-        # that something happened: the plan names the rule it used.
-        check("started" in (plan.get("matched") or ""),
-              "the plan does not say it matched the window of the process it started: %r" % plan.get("matched"))
+        check(bool(win.get("title")), "%s opened a window with no title" % program)
+        check(win.get("handle"), "%s opened a window with no handle, so it cannot be addressed" % program)
+        return win, opened
 
-        if kind == "console":
-            code, out = run(["drive", "keys", "--pid", pid, "--keys", "echo " + marker,
-                             "--enter", "--json"], h, timeout=180)
-        else:
-            code, out = run(["drive", "do", "--pid", pid, "--text", marker,
-                             "--expect", marker, "--json"], h, timeout=180)
-        acted = answer(out)
-        code, out = run(["drive", "tree", "--pid", pid, "--json"], h, timeout=180)
-        tree = answer(out)
-        values = [n.get("value") or "" for n in (tree.get("nodes") or [])]
-        found = any(marker in v for v in values)
-        attempts.append({"program": program, "window": win, "matched": plan.get("matched"),
-                         "acted": acted, "seen": found})
-        if acted.get("ok") is True and found:
-            proved = "%s, window matched as: %s" % (program, plan.get("matched"))
-            break
-        run(["drive", "close", "--pid", pid, "--json"], h, timeout=120)
+    # ---- claim one: it opens a program
+    win, opened = open_program("cmd.exe")
+    check("cmd" in (win.get("process") or "").lower() or "conhost" in (win.get("process") or "").lower(),
+          "the window belongs to %r, which is not the console that was started" % win.get("process"))
+    print("      (opens a program: %s, pid %s, matched as %s)"
+          % (win.get("title"), win.get("pid"), opened.get("matched")))
+    run(["drive", "close", "--handle", str(win["handle"]), "--json"], h, timeout=120)
 
-    check(proved is not None,
-          "no program could be driven on this machine; what was tried: %s"
-          % _json.dumps(attempts, ensure_ascii=False)[:1500])
-    print("      (driven and read back: %s)" % proved)
+    # ---- claim two: it writes into a program and reads it back
+    marker = "ain-was-here-%d" % os.getpid()
+    win, opened = open_program("notepad.exe")
+    pid = str(win["pid"])
+    handle = str(win["handle"])
+
+    code, out = run(["drive", "plan", "--handle", handle, "--pid", pid, "--text", marker, "--json"], h, timeout=180)
+    plan = answer(out)
+    check(plan.get("ok") is True, "the plan was refused: %s" % plan.get("why"))
+    check(plan["window"]["handle"] == int(handle), "the plan did not use the window it was given")
+    check("given to it" in (plan.get("matched") or ""),
+          "the plan does not say it used the window it was handed: %r" % plan.get("matched"))
+    check(any("no expected change" in w for w in plan.get("warnings", [])),
+          "a plan with no expectation did not say it cannot judge the result: %r" % (plan.get("warnings"),))
+
+    code, out = run(["drive", "do", "--handle", handle, "--pid", pid, "--text", marker,
+                     "--expect", marker, "--json"], h, timeout=180)
+    acted = answer(out)
+    check(acted.get("ok") is True,
+          "typing was refused or not verified: %s" % _json.dumps(acted, ensure_ascii=False)[:600])
+    check(acted.get("verified") is True,
+          "the action was not verified: expected %r, the control reads %r" % (marker, acted.get("after")))
+
+    code, out = run(["drive", "tree", "--handle", handle, "--json"], h, timeout=180)
+    tree = answer(out)
+    values = [n.get("value") or "" for n in (tree.get("nodes") or [])]
+    check(any(marker in v for v in values),
+          "the typed text is not in the window: %r" % (values[:10],))
+    print("      (writes and reads back: %s, window %r, verified %s)"
+          % (win.get("process"), win.get("title"), acted.get("verified")))
+
+    run(["drive", "close", "--handle", handle, "--json"], h, timeout=120)
 
 
 if __name__ == "__main__":

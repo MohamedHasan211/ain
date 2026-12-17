@@ -82,6 +82,7 @@ function Describe($el) {
     type = $c.ControlType.ProgrammaticName -replace 'ControlType\.',''
     automationId = $c.AutomationId
     className = $c.ClassName
+    handle = [long]$c.NativeWindowHandle
     pid = $c.ProcessId
     process = (ProcName $c.ProcessId)
     enabled = $c.IsEnabled
@@ -107,11 +108,21 @@ function VisibleWindows() {
   return $out
 }
 
-function MatchWindow($title, $procId) {
+function MatchWindow($title, $procId, $handle) {
+  # A caller that already knows which window it means - the one an open just
+  # returned - says so with its handle, and that is used directly. No guessing
+  # between two windows that look alike.
   foreach ($w in (TopWindows)) {
     try {
       $c = $w.Current
-      if ($procId -and [int]$c.ProcessId -eq [int]$procId) { return $w }
+      if ($handle) {
+        if ([long]$c.NativeWindowHandle -eq [long]$handle) { return $w }
+        continue
+      }
+      if ($procId) {
+        if ([int]$c.ProcessId -eq [int]$procId) { return $w }
+        continue
+      }
       if ($title -and $c.Name -and $c.Name.ToLower().Contains($title.ToLower())) { return $w }
     } catch {}
   }
@@ -254,7 +265,7 @@ try {
       }
     }
     'tree' {
-      $win = MatchWindow $req.title $req.pid
+      $win = MatchWindow $req.title $req.pid $req.handle
       if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
       $max = [int]$req.depth
       $nodes = @()
@@ -277,7 +288,7 @@ try {
       $answer = @{ ok = $true; window = (Describe $win); nodes = $nodes; count = $nodes.Count }
     }
     'click' {
-      $win = MatchWindow $req.title $req.pid
+      $win = MatchWindow $req.title $req.pid $req.handle
       if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
       FocusWindow $win
       $el = FindControl $win $req.name $req.automationId
@@ -288,7 +299,7 @@ try {
       if ($how -eq 'none') { $answer.code = 'NOT_PRESSABLE'; $answer.why = 'the control exposes no way to press it and has no size on screen' }
     }
     'type' {
-      $win = MatchWindow $req.title $req.pid
+      $win = MatchWindow $req.title $req.pid $req.handle
       if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
       FocusWindow $win
       $el = $null
@@ -318,7 +329,7 @@ try {
       if ($null -ne $readback -and -not $matches) { $answer.code = 'READBACK_DIFFERS'; $answer.why = 'the control does not show the text that was sent' }
     }
     'keys' {
-      $win = MatchWindow $req.title $req.pid
+      $win = MatchWindow $req.title $req.pid $req.handle
       if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
       FocusWindow $win
       if ($req.name -or $req.automationId) {
@@ -336,7 +347,7 @@ try {
       }
     }
     'read' {
-      $win = MatchWindow $req.title $req.pid
+      $win = MatchWindow $req.title $req.pid $req.handle
       if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
       $el = FindControl $win $req.name $req.automationId
       if (-not $el) { $answer = @{ ok = $false; code = 'NO_CONTROL'; why = "no control named '$($req.name)' in that window" }; break }
@@ -347,7 +358,7 @@ try {
       $found = $false
       $last = ''
       while ((Get-Date) -lt $deadline) {
-        $win = MatchWindow $req.title $req.pid
+        $win = MatchWindow $req.title $req.pid $req.handle
         if ($win) {
           $el = FindControl $win $req.name $null
           if ($el) {
@@ -361,7 +372,7 @@ try {
       if (-not $found) { $answer.code = 'TIMEOUT'; $answer.why = "no control showed '$($req.expect)' within $($req.timeout)s" }
     }
     'close' {
-      $win = MatchWindow $req.title $req.pid
+      $win = MatchWindow $req.title $req.pid $req.handle
       if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
       try { $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() ; $answer = @{ ok = $true } }
       catch { $answer = @{ ok = $false; code = 'NO_CLOSE'; why = 'the window refused to close' } }
@@ -544,26 +555,30 @@ def open_program(target, title=None, timeout=20):
     return _call(req, timeout=timeout + 30)
 
 
-def tree(title=None, pid=None, depth=6):
-    return _call({"op": "tree", "title": title, "pid": pid, "depth": depth})
+def tree(title=None, pid=None, depth=6, handle=None):
+    return _call({"op": "tree", "title": title, "pid": pid, "depth": depth, "handle": handle})
 
 
-def click(name, title=None, pid=None, automation_id=None):
-    return _call({"op": "click", "name": name, "title": title, "pid": pid, "automationId": automation_id})
+def click(name, title=None, pid=None, automation_id=None, handle=None):
+    return _call({"op": "click", "name": name, "title": title, "pid": pid,
+                  "automationId": automation_id, "handle": handle})
 
 
-def type_text(text, title=None, pid=None, name=None, automation_id=None, read_from=None):
-    return _call({"op": "type", "text": text, "title": title, "pid": pid,
+def type_text(text, title=None, pid=None, name=None, automation_id=None, read_from=None, handle=None):
+    return _call({"op": "type", "text": text, "title": title, "pid": pid, "handle": handle,
                   "name": name, "automationId": automation_id, "readFrom": read_from})
 
 
-def keys(keys_text, title=None, pid=None, name=None, expect=None, read_from=None, settle=400, enter=False):
+def keys(keys_text, title=None, pid=None, name=None, expect=None, read_from=None, settle=400,
+         enter=False, handle=None):
     return _call({"op": "keys", "keys": keys_text, "title": title, "pid": pid, "name": name,
-                  "expect": expect, "readFrom": read_from, "settle": settle, "enter": enter})
+                  "expect": expect, "readFrom": read_from, "settle": settle, "enter": enter,
+                  "handle": handle})
 
 
-def read(name, title=None, pid=None, automation_id=None):
-    return _call({"op": "read", "name": name, "title": title, "pid": pid, "automationId": automation_id})
+def read(name, title=None, pid=None, automation_id=None, handle=None):
+    return _call({"op": "read", "name": name, "title": title, "pid": pid,
+                  "automationId": automation_id, "handle": handle})
 
 
 def wait_text(expect, name=None, title=None, pid=None, timeout=15):
@@ -571,8 +586,8 @@ def wait_text(expect, name=None, title=None, pid=None, timeout=15):
                   "pid": pid, "timeout": timeout}, timeout=timeout + 30)
 
 
-def close(title=None, pid=None):
-    return _call({"op": "close", "title": title, "pid": pid})
+def close(title=None, pid=None, handle=None):
+    return _call({"op": "close", "title": title, "pid": pid, "handle": handle})
 
 
 # ---------- prepare, then act, then prove it changed ----------
@@ -581,7 +596,7 @@ def _norm(value):
     return " ".join(str(value or "").split())
 
 
-def prepare(title=None, pid=None, control=None, action="click", text=None, expect=None):
+def prepare(title=None, pid=None, handle=None, control=None, action="click", text=None, expect=None):
     """Study the machine before touching it, and decide exactly what to do.
 
     His rule: no step and no decision until the thing has been looked at from
@@ -598,48 +613,48 @@ def prepare(title=None, pid=None, control=None, action="click", text=None, expec
                 "stage": "survey"}
     windows_seen = found.get("windows", [])
 
-    def area(w):
-        r = w.get("rect") or {}
-        return int(r.get("w") or 0) * int(r.get("h") or 0)
+    def describe_window(w):
+        return {"title": w.get("title"), "pid": w.get("pid"), "process": w.get("process"),
+                "handle": w.get("handle"), "rect": w.get("rect")}
 
     candidates = []
     matched = ""
-    if pid is not None:
-        # The process this run started is the strongest signal there is: a
-        # console can own more than one top-level window, and the agent running
-        # the test may have another console open. The started process narrows
-        # it to the right window before anything else is considered.
+    if handle is not None:
+        # The caller already knows which window it means, because an open just
+        # returned it. That is used directly: no rule, no tiebreak, no guess
+        # between two windows that look alike.
+        candidates = [w for w in windows_seen if int(w.get("handle") or 0) == int(handle)]
+        if candidates:
+            matched = "the window given to it (pid %s, handle %s)" % (candidates[0].get("pid"), handle)
+        else:
+            return {"ok": False, "code": "NO_WINDOW", "stage": "survey",
+                    "why": "the window it was given (handle %s) is not open any more" % handle,
+                    "windows_seen": [describe_window(w) for w in windows_seen]}
+    elif pid is not None:
         candidates = [w for w in windows_seen if int(w.get("pid") or 0) == int(pid)]
         if len(candidates) > 1:
-            ranked = sorted(candidates, key=area, reverse=True)
-            if area(ranked[0]) > area(ranked[1]):
-                candidates = [ranked[0]]
-                matched = ("the largest window of the process this run started (pid %s, %d windows)"
-                           % (pid, len(ranked)))
-            else:
-                return {"ok": False, "code": "AMBIGUOUS_WINDOW", "stage": "survey",
-                        "why": "%d windows belong to pid %s and none is clearly the main one; say which"
-                               % (len(candidates), pid),
-                        "candidates": [{"title": c.get("title"), "pid": c.get("pid"),
-                                        "process": c.get("process"), "rect": c.get("rect")}
-                                       for c in candidates]}
-        elif candidates:
-            matched = "the window of the process this run started (pid %s)" % pid
+            # Two windows from one process: a console and the window its host
+            # draws, for example. Which one is meant is not something to guess
+            # at, so it is refused and the caller is asked to say.
+            return {"ok": False, "code": "AMBIGUOUS_WINDOW", "stage": "survey",
+                    "why": "%d windows belong to pid %s; give the handle of the one you mean"
+                           % (len(candidates), pid),
+                    "candidates": [describe_window(c) for c in candidates]}
+        if candidates:
+            matched = "the only window of pid %s" % pid
     else:
         candidates = [w for w in windows_seen if title and title.lower() in (w.get("title") or "").lower()]
         if len(candidates) > 1:
             return {"ok": False, "code": "AMBIGUOUS_WINDOW", "stage": "survey",
-                    "why": "%d windows match %r; say which" % (len(candidates), title),
-                    "candidates": [{"title": c.get("title"), "pid": c.get("pid"),
-                                    "process": c.get("process"), "rect": c.get("rect")}
-                                   for c in candidates]}
+                    "why": "%d windows match %r; give the handle of the one you mean" % (len(candidates), title),
+                    "candidates": [describe_window(c) for c in candidates]}
         if candidates:
             matched = "the window whose title contains %r" % title
     if not candidates:
         return {"ok": False, "code": "NO_WINDOW", "stage": "survey",
-                "why": "no open window matches %s" % (("pid %s" % pid) if pid is not None else repr(title)),
-                "windows_seen": [{"title": w.get("title"), "pid": w.get("pid"), "process": w.get("process")}
-                                 for w in windows_seen]}
+                "why": "no open window matches %s" % ("handle %s" % handle if handle is not None
+                                                      else ("pid %s" % pid if pid is not None else repr(title))),
+                "windows_seen": [describe_window(w) for w in windows_seen]}
     window = candidates[0]
     survey = tree(title=None, pid=window["pid"])
     if not survey.get("ok"):
@@ -665,7 +680,8 @@ def prepare(title=None, pid=None, control=None, action="click", text=None, expec
     plan = {
         "ok": True,
         "matched": matched,
-        "window": {"title": window.get("title"), "pid": window.get("pid"), "process": window.get("process")},
+        "window": {"title": window.get("title"), "pid": window.get("pid"),
+                   "process": window.get("process"), "handle": window.get("handle")},
         "control": ({"name": target.get("name"), "type": target.get("type"),
                      "automationId": target.get("automationId")} if target else None),
         "action": action,
@@ -683,19 +699,21 @@ def prepare(title=None, pid=None, control=None, action="click", text=None, expec
     return plan
 
 
-def do(title=None, pid=None, control=None, action="click", text=None, keys_text=None, expect=None,
-       read_from=None, settle=400):
+def do(title=None, pid=None, handle=None, control=None, action="click", text=None, keys_text=None,
+       expect=None, read_from=None, settle=400):
     """Prepare, act, then read the result back and say whether it changed."""
-    plan = prepare(title=title, pid=pid, control=control, action=action, text=text, expect=expect)
+    plan = prepare(title=title, pid=pid, handle=handle, control=control, action=action, text=text, expect=expect)
     if not plan.get("ok"):
         return plan
     win_pid = plan["window"]["pid"]
+    win_handle = plan["window"].get("handle")
     if action == "click":
-        acted = click(control, pid=win_pid)
+        acted = click(control, pid=win_pid, handle=win_handle)
     elif action == "type":
-        acted = type_text(text or "", pid=win_pid, name=control, read_from=read_from)
+        acted = type_text(text or "", pid=win_pid, handle=win_handle, name=control, read_from=read_from)
     elif action == "keys":
-        acted = keys(keys_text or "", pid=win_pid, name=control, read_from=read_from, settle=settle)
+        acted = keys(keys_text or "", pid=win_pid, handle=win_handle, name=control,
+                     read_from=read_from, settle=settle)
     else:
         return {"ok": False, "code": "UNKNOWN_ACTION", "why": action, "plan": plan}
     record = {"ok": bool(acted.get("ok")), "plan": plan, "acted": acted, "verified": None}
@@ -705,7 +723,7 @@ def do(title=None, pid=None, control=None, action="click", text=None, keys_text=
         return record
     after = None
     if read_from or control:
-        read_back = read(read_from or control, pid=win_pid)
+        read_back = read(read_from or control, pid=win_pid, handle=win_handle)
         after = read_back.get("value") if read_back.get("ok") else None
     elif acted.get("readback") is not None:
         after = acted.get("readback")
@@ -757,36 +775,44 @@ def cmd_drive(args):
         return _emit(open_program(args.target, title=getattr(args, "title", None),
                                   timeout=getattr(args, "timeout", 20)), as_json)
     if action == "tree":
-        return _emit(tree(title=getattr(args, "title", None), pid=getattr(args, "pid", None)), as_json)
+        return _emit(tree(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+                          handle=getattr(args, "handle", None)), as_json)
     if action == "click":
         return _emit(click(args.name, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
-                           automation_id=getattr(args, "automation_id", None)), as_json)
+                           automation_id=getattr(args, "automation_id", None),
+                           handle=getattr(args, "handle", None)), as_json)
     if action == "type":
         return _emit(type_text(args.text, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
-                               name=getattr(args, "name", None), read_from=getattr(args, "read_from", None)), as_json)
+                               name=getattr(args, "name", None), read_from=getattr(args, "read_from", None),
+                               handle=getattr(args, "handle", None)), as_json)
     if action == "keys":
         return _emit(keys(args.keys, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
                           name=getattr(args, "name", None), expect=getattr(args, "expect", None),
                           read_from=getattr(args, "read_from", None),
-                          enter=bool(getattr(args, "enter", False))), as_json)
+                          enter=bool(getattr(args, "enter", False)),
+                          handle=getattr(args, "handle", None)), as_json)
     if action == "read":
         return _emit(read(args.name, title=getattr(args, "title", None), pid=getattr(args, "pid", None),
-                          automation_id=getattr(args, "automation_id", None)), as_json)
+                          automation_id=getattr(args, "automation_id", None),
+                          handle=getattr(args, "handle", None)), as_json)
     if action == "wait":
         return _emit(wait_text(args.expect, name=getattr(args, "name", None), title=getattr(args, "title", None),
                                pid=getattr(args, "pid", None), timeout=getattr(args, "timeout", 15)), as_json)
     if action == "close":
-        return _emit(close(title=getattr(args, "title", None), pid=getattr(args, "pid", None)), as_json)
+        return _emit(close(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+                           handle=getattr(args, "handle", None)), as_json)
     if action == "probe":
         return _emit(probe(), as_json)
     if action == "plan":
         what = "keys" if getattr(args, "keys", None) else ("type" if getattr(args, "text", None) else "click")
         return _emit(prepare(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+                             handle=getattr(args, "handle", None),
                              control=getattr(args, "name", None), action=what,
                              text=getattr(args, "text", None), expect=getattr(args, "expect", None)), as_json)
     if action == "do":
         what = "keys" if getattr(args, "keys", None) else ("type" if getattr(args, "text", None) else "click")
         return _emit(do(title=getattr(args, "title", None), pid=getattr(args, "pid", None),
+                        handle=getattr(args, "handle", None),
                         control=getattr(args, "name", None), action=what,
                         text=getattr(args, "text", None), keys_text=getattr(args, "keys", None),
                         expect=getattr(args, "expect", None),
@@ -803,6 +829,8 @@ def add_subcommands(sub):
     p.add_argument("target", nargs="?", default=None, help="for open: a program name or a path")
     p.add_argument("--title", default=None, help="which window: part of its title")
     p.add_argument("--pid", type=int, default=None, help="which window: its process id")
+    p.add_argument("--handle", type=int, default=None,
+                   help="which window: the handle an open returned (the surest answer)")
     p.add_argument("--name", default=None, help="a control's name")
     p.add_argument("--automation-id", dest="automation_id", default=None)
     p.add_argument("--text", default=None, help="for type: what to write")

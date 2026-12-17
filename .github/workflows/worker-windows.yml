@@ -73,7 +73,7 @@ jobs:
             cat probe.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
-          python tests/run_tests.py drive_opens > drive.log 2>&1
+          python tests/run_tests.py drive_opens_a_program > drive.log 2>&1
           code=$?
           cat drive.log
           {
