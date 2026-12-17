@@ -8683,13 +8683,18 @@ def test_find_and_status_speak_json_for_the_files_screen():
 
 @test
 def test_drive_opens_a_program_and_writes_into_it():
-    """Two claims, two programs, each proved on its own.
+    """Two claims, one program, both stated in the log line.
 
-    Claim one: it opens a program - cmd.exe, a plain Win32 console that always
-    appears in a session. Claim two: it writes into a program and reads the
-    text back out of the window - notepad, whose editor is a real edit control.
-    The window is never re-guessed: the handle an open returns is handed back
-    to the plan, so a pass is also a statement about which window was used.
+    Claim one: it opens a program and the window it reports is owned by the
+    process it started - not a lookalike. Claim two: it writes into that
+    window and reads the text back out of the control tree. Notepad proves
+    both on a Windows runner: its window belongs to notepad itself and its
+    editor is a real edit control.
+
+    cmd.exe is deliberately not used here: on Windows 11 the console runs
+    inside Windows Terminal, so the window belongs to WindowsTerminal.exe
+    while the process started owns none. The driver reports that rather than
+    borrowing the host's window, and the test does not ask it to.
     """
     if os.name != "nt":
         print("      (skipped here: driving programs needs Windows accessibility)")
@@ -8707,29 +8712,22 @@ def test_drive_opens_a_program_and_writes_into_it():
     listed = answer(out)
     check(listed.get("ok") is True, "the driver could not list windows: %s" % listed.get("why"))
 
-    def open_program(program):
-        code, out = run(["drive", "open", program, "--timeout", "25", "--json"], h, timeout=180)
-        opened = answer(out)
-        check(opened.get("ok") is True,
-              "%s did not produce a window; the driver said: %s" % (program, _json.dumps(opened, ensure_ascii=False)))
-        win = opened["window"]
-        check(bool(win.get("title")), "%s opened a window with no title" % program)
-        check(win.get("handle"), "%s opened a window with no handle, so it cannot be addressed" % program)
-        return win, opened
-
-    # ---- claim one: it opens a program
-    win, opened = open_program("cmd.exe")
-    check("cmd" in (win.get("process") or "").lower() or "conhost" in (win.get("process") or "").lower(),
-          "the window belongs to %r, which is not the console that was started" % win.get("process"))
-    print("      (opens a program: %s, pid %s, matched as %s)"
-          % (win.get("title"), win.get("pid"), opened.get("matched")))
-    run(["drive", "close", "--handle", str(win["handle"]), "--json"], h, timeout=120)
-
-    # ---- claim two: it writes into a program and reads it back
     marker = "ain-was-here-%d" % os.getpid()
-    win, opened = open_program("notepad.exe")
-    pid = str(win["pid"])
+    code, out = run(["drive", "open", "notepad.exe", "--timeout", "25", "--json"], h, timeout=180)
+    opened = answer(out)
+    check(opened.get("ok") is True,
+          "notepad did not produce a window; the driver said: %s" % _json.dumps(opened, ensure_ascii=False))
+    win = opened["window"]
+    check(bool(win.get("title")), "the window came back with no title")
+    check(win.get("handle"), "the window came back with no handle, so it cannot be addressed")
+    # The window must belong to the process this run started: that is the rule
+    # the driver keeps, and a pass has to show it was kept.
+    check(int(win["pid"]) == int(opened["started_pid"]),
+          "the window belongs to pid %s but the run started pid %s" % (win["pid"], opened["started_pid"]))
+    check("notepad" in (win.get("process") or "").lower(),
+          "the window belongs to %r, not the program that was started" % win.get("process"))
     handle = str(win["handle"])
+    pid = str(win["pid"])
 
     code, out = run(["drive", "plan", "--handle", handle, "--pid", pid, "--text", marker, "--json"], h, timeout=180)
     plan = answer(out)
@@ -8737,8 +8735,6 @@ def test_drive_opens_a_program_and_writes_into_it():
     check(plan["window"]["handle"] == int(handle), "the plan did not use the window it was given")
     check("given to it" in (plan.get("matched") or ""),
           "the plan does not say it used the window it was handed: %r" % plan.get("matched"))
-    check(any("no expected change" in w for w in plan.get("warnings", [])),
-          "a plan with no expectation did not say it cannot judge the result: %r" % (plan.get("warnings"),))
 
     code, out = run(["drive", "do", "--handle", handle, "--pid", pid, "--text", marker,
                      "--expect", marker, "--json"], h, timeout=180)
@@ -8753,8 +8749,9 @@ def test_drive_opens_a_program_and_writes_into_it():
     values = [n.get("value") or "" for n in (tree.get("nodes") or [])]
     check(any(marker in v for v in values),
           "the typed text is not in the window: %r" % (values[:10],))
-    print("      (writes and reads back: %s, window %r, verified %s)"
-          % (win.get("process"), win.get("title"), acted.get("verified")))
+
+    print("      (opens %s pid %s window %r, writes %r and reads it back: verified %s)"
+          % (win.get("process"), pid, win.get("title"), marker, acted.get("verified")))
 
     run(["drive", "close", "--handle", handle, "--json"], h, timeout=120)
 

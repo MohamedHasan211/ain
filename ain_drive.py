@@ -239,9 +239,12 @@ try {
             $c = $w.Current
             if (-not $c.Name) { continue }
             if ($req.title -and -not $c.Name.ToLower().Contains(([string]$req.title).ToLower())) { continue }
+            # One rule: the window must belong to the process this run started.
+            # Widening it would mean guessing between windows that look alike,
+            # which is what the refusals exist to prevent. When that process
+            # owns no window, the answer says which process owns the one that
+            # appeared - a fact, not a licence to use it.
             if ($startedPid -and [int]$c.ProcessId -eq $startedPid) { $found = $w; $how = 'pid'; break }
-            if ($startedName -and (ProcName $c.ProcessId) -eq $startedName) { $found = $w; $how = 'process-name'; break }
-            if (-not $before.ContainsKey([string]$c.NativeWindowHandle)) { $found = $w; $how = 'new-window'; break }
           } catch {}
         }
       }
@@ -251,15 +254,40 @@ try {
       } else {
         $alive = $false
         if ($startedPid) { try { $alive = -not (Get-Process -Id $startedPid -ErrorAction Stop).HasExited } catch { $alive = $false } }
+        # Who owns the window that did appear? On Windows 11 the console runs
+        # inside Windows Terminal, so the window belongs to WindowsTerminal.exe
+        # while the process we started owns none. Saying that is useful; using
+        # that window anyway would be guessing, so it is reported, not used.
+        $host = $null
+        foreach ($w in (TopWindows)) {
+          try {
+            $c = $w.Current
+            if (-not $c.Name) { continue }
+            $name = (ProcName $c.ProcessId)
+            $isNew = -not $before.ContainsKey([string]$c.NativeWindowHandle)
+            $isHost = $name -match '^(WindowsTerminal|conhost|OpenConsole)$'
+            if ($isNew -or $isHost) {
+              $host = @{ title = $c.Name; pid = $c.ProcessId; process = $name
+                         handle = [long]$c.NativeWindowHandle; appeared_after_launch = $isNew }
+              break
+            }
+          } catch {}
+        }
+        $note = ''
+        if ($host) {
+          $note = "the process started no window of its own; the window that appeared belongs to " +
+                  "$($host.process) (pid $($host.pid)), which hosts it"
+        }
         $answer = @{
           ok = $false
           code = 'NO_WINDOW'
-          why = "the program started but no window appeared within $($req.timeout)s"
+          why = "the process started, but it owns no window within $($req.timeout)s"
+          note = $note
+          host_window = $host
           started_pid = $startedPid
           started_process = $startedName
           started_alive = $alive
-          looked_for = $(if ($req.title) { "a window whose title contains '$($req.title)'" }
-                         else { "a window from pid $startedPid, one from a process named '$startedName', or any window that was not open before the launch" })
+          looked_for = "a window owned by pid $startedPid, the process this run started"
           windows_seen = (VisibleWindows)
         }
       }
