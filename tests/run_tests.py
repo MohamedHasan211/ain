@@ -8735,6 +8735,14 @@ def test_drive_opens_a_program_and_writes_into_it():
     check(plan["window"]["handle"] == int(handle), "the plan did not use the window it was given")
     check("given to it" in (plan.get("matched") or ""),
           "the plan does not say it used the window it was handed: %r" % plan.get("matched"))
+    # No control is named by the caller, so the plan has to resolve one and say
+    # which and why - typing into "whatever has focus" is what failed before.
+    check(plan.get("control") is not None,
+          "the plan named no control even though the window has one: %r" % (plan.get("control"),))
+    check(bool(plan.get("control_reason")),
+          "the plan does not say why it chose that control: %r" % (plan.get("control_reason"),))
+    check(any("resolved, not named" in w for w in plan.get("warnings", [])),
+          "the plan did not say the control was resolved rather than given: %r" % (plan.get("warnings"),))
 
     code, out = run(["drive", "do", "--handle", handle, "--pid", pid, "--text", marker,
                      "--expect", marker, "--json"], h, timeout=180)
@@ -8750,8 +8758,10 @@ def test_drive_opens_a_program_and_writes_into_it():
     check(any(marker in v for v in values),
           "the typed text is not in the window: %r" % (values[:10],))
 
-    print("      (opens %s pid %s window %r, writes %r and reads it back: verified %s)"
-          % (win.get("process"), pid, win.get("title"), marker, acted.get("verified")))
+    print("      (opens %s pid %s window %r, control %r (%s), writes %r and reads it back: verified %s)"
+          % (win.get("process"), pid, win.get("title"),
+             (plan.get("control") or {}).get("name"), plan.get("control_reason"),
+             marker, acted.get("verified")))
 
     run(["drive", "close", "--handle", handle, "--json"], h, timeout=120)
 

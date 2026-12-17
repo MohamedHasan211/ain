@@ -86,6 +86,7 @@ function Describe($el) {
     pid = $c.ProcessId
     process = (ProcName $c.ProcessId)
     enabled = $c.IsEnabled
+    hasFocus = $c.HasKeyboardFocus
     rect = (Rect $el)
   }
 }
@@ -143,6 +144,46 @@ function FindControl($root, $name, $automationId) {
     } catch {}
   }
   return $contains
+}
+
+function FocusedControl($win) {
+  try {
+    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::HasKeyboardFocusProperty, $true)
+    return $win.FindFirst($TS::Descendants, $cond)
+  } catch { return $null }
+}
+
+function EditCapable($win) {
+  # The controls that can hold text. Notepad on Windows 11 is not the old plain
+  # Edit control any more, so both the Edit and the Document kinds count.
+  $out = @()
+  try {
+    $all = $win.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($el in $all) {
+      try {
+        $t = $el.Current.ControlType.ProgrammaticName
+        if ($t -eq 'ControlType.Edit' -or $t -eq 'ControlType.Document') { $out += $el }
+      } catch {}
+    }
+  } catch {}
+  return $out
+}
+
+function ResolveTextControl($win) {
+  # Which control should the text go to? The one with the focus if there is
+  # one, otherwise the only text control in the window. More than one and it is
+  # refused: picking between them would be a guess.
+  $f = FocusedControl $win
+  if ($f) { return @{ ok = $true; el = $f; reason = 'the control with the keyboard focus' } }
+  $edits = @(EditCapable $win)
+  if ($edits.Count -eq 1) { return @{ ok = $true; el = $edits[0]; reason = 'the only text control in the window' } }
+  if ($edits.Count -gt 1) {
+    return @{ ok = $false; code = 'AMBIGUOUS_CONTROL'
+              why = "$($edits.Count) text controls in that window; name the one you mean"
+              candidates = @($edits | ForEach-Object { Describe $_ }) }
+  }
+  return @{ ok = $false; code = 'NO_CONTROL'
+            why = 'the window has no text control and nothing in it has the keyboard focus' }
 }
 
 function ReadValue($el) {
@@ -331,31 +372,57 @@ try {
       if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
       FocusWindow $win
       $el = $null
+      $reason = ''
       if ($req.name -or $req.automationId) {
         $el = FindControl $win $req.name $req.automationId
         if (-not $el) { $answer = @{ ok = $false; code = 'NO_CONTROL'; why = "no control named '$($req.name)' in that window" }; break }
-        try { $el.SetFocus() } catch {}
-        Start-Sleep -Milliseconds 150
+        $reason = 'the control it was told to use'
+      } else {
+        # Nothing was named, so the target is resolved here and said out loud:
+        # the focused control, or the window's only text control.
+        $r = ResolveTextControl $win
+        if (-not $r.ok) { $answer = $r; break }
+        $el = $r.el
+        $reason = $r.reason
       }
+      try { $el.SetFocus() } catch {}
+      Start-Sleep -Milliseconds 150
       $text = [string]$req.text
       $set = $false
-      if ($el) {
-        try {
-          $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-          $vp.SetValue($text)
-          $set = $true
-        } catch {}
-      }
+      try {
+        $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $vp.SetValue($text)
+        $set = $true
+      } catch {}
       if (-not $set) { SendText $text }
-      Start-Sleep -Milliseconds 250
-      $readback = $null
-      if ($el) { $readback = ReadValue $el }
-      elseif ($req.readFrom) { $r = FindControl $win $req.readFrom $null; if ($r) { $readback = ReadValue $r } }
+      Start-Sleep -Milliseconds 300
+      # Read the value back out of the same control the text went into: before
+      # and after are two readings of one element, not a guess about where the
+      # keyboard was pointing.
+      $readback = ReadValue $el
       $norm = { param($s) if ($null -eq $s) { return '' } return ($s -replace '\s+',' ').Trim() }
-      $matches = ((& $norm $readback) -eq (& $norm $text))
-      $answer = @{ ok = $true; typed = $text; method = $(if ($set) { 'value-pattern' } else { 'keys' }); readback = $readback; matches = $matches }
-      if ($null -ne $readback -and -not $matches) { $answer.code = 'READBACK_DIFFERS'; $answer.why = 'the control does not show the text that was sent' }
+      $answer = @{
+        ok = $true
+        typed = $text
+        method = $(if ($set) { 'value-pattern' } else { 'keys' })
+        target = (Describe $el)
+        target_reason = $reason
+        readback = $readback
+      }
+      if ($null -eq $readback) {
+        $answer.ok = $false
+        $answer.code = 'NOT_VERIFIED'
+        $answer.why = 'the text was typed, but this control exposes no value to read, so the result cannot be verified'
+        $answer.matches = $null
+      } else {
+        $answer.matches = ((& $norm $readback) -eq (& $norm $text))
+        if (-not $answer.matches) {
+          $answer.code = 'READBACK_DIFFERS'
+          $answer.why = 'the control does not show the text that was sent'
+        }
+      }
     }
+
     'keys' {
       $win = MatchWindow $req.title $req.pid $req.handle
       if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
@@ -373,6 +440,15 @@ try {
         if ($r) { $answer.readback = (ReadValue $r); $answer.matches = ((ReadValue $r) -like ('*' + $req.expect + '*')) }
         else { $answer.code = 'NO_CONTROL'; $answer.why = "the value should be read from '$($req.readFrom)' but that control is not there" }
       }
+    }
+    'target' {
+      # Which control would the text go to? Answered before anything is typed,
+      # so the plan can name it instead of hoping the keyboard lands right.
+      $win = MatchWindow $req.title $req.pid $req.handle
+      if (-not $win) { $answer = @{ ok = $false; code = 'NO_WINDOW'; why = "no window matching '$($req.title)' is open" }; break }
+      $r = ResolveTextControl $win
+      if (-not $r.ok) { $answer = $r; break }
+      $answer = @{ ok = $true; reason = $r.reason; control = (Describe $r.el); value = (ReadValue $r.el) }
     }
     'read' {
       $win = MatchWindow $req.title $req.pid $req.handle
@@ -604,6 +680,11 @@ def keys(keys_text, title=None, pid=None, name=None, expect=None, read_from=None
                   "handle": handle})
 
 
+def target(title=None, pid=None, handle=None):
+    """Which control the text would go to, and why that one."""
+    return _call({"op": "target", "title": title, "pid": pid, "handle": handle})
+
+
 def read(name, title=None, pid=None, automation_id=None, handle=None):
     return _call({"op": "read", "name": name, "title": title, "pid": pid,
                   "automationId": automation_id, "handle": handle})
@@ -689,29 +770,48 @@ def prepare(title=None, pid=None, handle=None, control=None, action="click", tex
         return {"ok": False, "code": survey.get("code", "NO_TREE"), "stage": "survey",
                 "why": survey.get("why", ""), "window": window}
     nodes = survey.get("nodes", [])
-    matches = [n for n in nodes if control and n.get("name") == control]
-    if not matches and control:
-        matches = [n for n in nodes if control and control.lower() in (n.get("name") or "").lower()]
-    if control and not matches:
-        return {"ok": False, "code": "NO_CONTROL", "stage": "survey", "window": window,
-                "why": "no control named %r in that window" % control,
-                "controls_seen": [n.get("name") for n in nodes if n.get("name")][:20]}
-    if control and len(matches) > 1:
-        exact = [n for n in matches if n.get("name") == control]
-        if len(exact) != 1:
+    resolved = None
+    control_reason = ""
+    if not control:
+        # Nothing was named. Rather than type into whatever happens to have the
+        # focus, the driver resolves the target now and the plan says which
+        # control it picked and why.
+        found_target = target(pid=window.get("pid"), handle=window.get("handle"))
+        if found_target.get("ok"):
+            resolved = found_target.get("control") or {}
+            control = resolved.get("name") or resolved.get("automationId") or ""
+            control_reason = found_target.get("reason") or ""
+        elif found_target.get("code") == "AMBIGUOUS_CONTROL":
             return {"ok": False, "code": "AMBIGUOUS_CONTROL", "stage": "survey", "window": window,
-                    "why": "%d controls match %r" % (len(matches), control),
-                    "candidates": [{"name": m.get("name"), "type": m.get("type")} for m in matches[:8]]}
-        matches = exact
-    target = matches[0] if matches else None
-    before = (target or {}).get("value")
+                    "why": found_target.get("why", ""), "candidates": found_target.get("candidates")}
+    matches = []
+    if resolved is not None:
+        matches = [resolved]
+    elif control:
+        matches = [n for n in nodes if n.get("name") == control]
+        if not matches:
+            matches = [n for n in nodes if control.lower() in (n.get("name") or "").lower()]
+        if not matches:
+            return {"ok": False, "code": "NO_CONTROL", "stage": "survey", "window": window,
+                    "why": "no control named %r in that window" % control,
+                    "controls_seen": [n.get("name") for n in nodes if n.get("name")][:20]}
+        if len(matches) > 1:
+            exact = [n for n in matches if n.get("name") == control]
+            if len(exact) != 1:
+                return {"ok": False, "code": "AMBIGUOUS_CONTROL", "stage": "survey", "window": window,
+                        "why": "%d controls match %r" % (len(matches), control),
+                        "candidates": [{"name": m.get("name"), "type": m.get("type")} for m in matches[:8]]}
+            matches = exact
+    target_node = matches[0] if matches else None
+    before = (target_node or {}).get("value")
     plan = {
         "ok": True,
         "matched": matched,
         "window": {"title": window.get("title"), "pid": window.get("pid"),
                    "process": window.get("process"), "handle": window.get("handle")},
-        "control": ({"name": target.get("name"), "type": target.get("type"),
-                     "automationId": target.get("automationId")} if target else None),
+        "control": ({"name": target_node.get("name"), "type": target_node.get("type"),
+                     "automationId": target_node.get("automationId")} if target_node else None),
+        "control_reason": control_reason,
         "action": action,
         "text": text,
         "before": before,
@@ -721,8 +821,10 @@ def prepare(title=None, pid=None, handle=None, control=None, action="click", tex
     warnings = []
     if expect is None:
         warnings.append("no expected change was stated, so the result can only be described, not judged")
-    if target is None:
-        warnings.append("no control was named, so the action goes to whatever has focus")
+    if target_node is None:
+        warnings.append("no text control could be resolved in that window, so the action goes to whatever has focus")
+    elif control_reason:
+        warnings.append("the control was resolved, not named: " + control_reason)
     plan["warnings"] = warnings
     return plan
 
@@ -735,12 +837,18 @@ def do(title=None, pid=None, handle=None, control=None, action="click", text=Non
         return plan
     win_pid = plan["window"]["pid"]
     win_handle = plan["window"].get("handle")
+    # The plan named the control; the action uses that same control, and the
+    # read-back reads it back - one element, two readings.
+    target_control = plan.get("control") or {}
+    target_name = target_control.get("name") or None
+    target_id = target_control.get("automationId") or None
     if action == "click":
-        acted = click(control, pid=win_pid, handle=win_handle)
+        acted = click(target_name, pid=win_pid, handle=win_handle, automation_id=target_id)
     elif action == "type":
-        acted = type_text(text or "", pid=win_pid, handle=win_handle, name=control, read_from=read_from)
+        acted = type_text(text or "", pid=win_pid, handle=win_handle, name=target_name,
+                          automation_id=target_id, read_from=read_from)
     elif action == "keys":
-        acted = keys(keys_text or "", pid=win_pid, handle=win_handle, name=control,
+        acted = keys(keys_text or "", pid=win_pid, handle=win_handle, name=target_name,
                      read_from=read_from, settle=settle)
     else:
         return {"ok": False, "code": "UNKNOWN_ACTION", "why": action, "plan": plan}
@@ -750,11 +858,16 @@ def do(title=None, pid=None, handle=None, control=None, action="click", text=Non
         record["why"] = acted.get("why", "")
         return record
     after = None
-    if read_from or control:
-        read_back = read(read_from or control, pid=win_pid, handle=win_handle)
-        after = read_back.get("value") if read_back.get("ok") else None
-    elif acted.get("readback") is not None:
+    # The value that matters is the one read out of the control the action went
+    # into. The type operation reads it itself; anything else is read here.
+    if acted.get("readback") is not None:
         after = acted.get("readback")
+    elif read_from:
+        read_back = read(read_from, pid=win_pid, handle=win_handle)
+        after = read_back.get("value") if read_back.get("ok") else None
+    elif target_name or target_id:
+        read_back = read(target_name, pid=win_pid, handle=win_handle, automation_id=target_id)
+        after = read_back.get("value") if read_back.get("ok") else None
     record["after"] = after
     if expect is not None:
         record["verified"] = expect in _norm(after)
